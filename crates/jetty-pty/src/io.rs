@@ -25,16 +25,13 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_core::TerminalId;
 use jetty_platform::{PidFd, Signal, dup_master_fd, poll_pty_and_child, poll_readable, proc_cwd};
-use jetty_term::{TermEvent, TermState};
+use jetty_term::TermState;
 use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::feed::{BATCH, Feeder, PtySource, WriterMsg};
+use crate::feed::{End, Feeder, Source, Wait, WriterMsg};
 use crate::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 
-/// Most output drained after the child has exited (a background job may keep
-/// the PTY open and flooding).
-const EXIT_DRAIN_LIMIT: usize = 4 * BATCH;
 /// How long to wait for late output once the child has exited and the PTY
 /// reads empty: the kernel moves PTY data to the master asynchronously.
 const EXIT_RECHECK: Duration = Duration::from_millis(50);
@@ -395,24 +392,40 @@ fn write_loop(mut writer: Box<dyn Write + Send>, rx: &Receiver<WriterMsg>, pendi
     }
 }
 
-/// What the reader does once the child has been seen to exit.
-enum AfterExit {
-    /// Read another batch.
-    Drain,
-    /// Stop reading; the exit is reported.
-    Finish,
+/// The PTY master and the child's pidfd, read without `O_NONBLOCK` (R3):
+/// readiness comes from `poll`.
+struct PtySource<'a> {
+    pty: &'a File,
+    child: &'a PidFd,
 }
 
-/// Decides whether to keep reading after the child exited. `recheck` waits
-/// briefly for late output and is asked only when the PTY reads empty.
-fn after_exit(pty_ready: bool, drained: usize, recheck: impl FnOnce() -> bool) -> AfterExit {
-    if drained >= EXIT_DRAIN_LIMIT {
-        return AfterExit::Finish;
+impl Source for PtySource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut &*self.pty, buf)
     }
-    if pty_ready || recheck() {
-        AfterExit::Drain
-    } else {
-        AfterExit::Finish
+
+    fn ready(&mut self) -> bool {
+        matches!(poll_readable(self.pty, Some(Duration::ZERO)), Ok(true))
+    }
+
+    fn wait(&mut self, timeout: Option<Duration>) -> Wait {
+        // `poll_pty_and_child` retries EINTR with the remaining time.
+        match poll_pty_and_child(self.pty, self.child, timeout) {
+            Ok(r) if r.pty || r.child => Wait::Ready {
+                pty: r.pty,
+                child: r.child,
+            },
+            Ok(_) => Wait::TimedOut,
+            Err(e) => Wait::Failed(e),
+        }
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn recheck(&mut self) -> bool {
+        matches!(poll_readable(self.pty, Some(EXIT_RECHECK)), Ok(true))
     }
 }
 
@@ -423,49 +436,14 @@ struct Reader {
 }
 
 impl Reader {
-    /// Reads until EOF or a fatal error. Never writes to the PTY itself.
+    /// Reads until EOF, the child's exit or a failed wait (`Feeder::run`).
     fn run(&self) {
-        let f = &self.feeder;
-        let mut buf = vec![0u8; BATCH];
-        let mut events: Vec<TermEvent> = Vec::new();
-        // Pending synchronized-update deadline, read under the same lock that fed.
-        let mut deadline: Option<Instant> = f.state.lock().sync_deadline();
-        // Output still drained after the child has been seen to exit.
-        let mut drained = 0usize;
-        loop {
-            let timeout = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-            let ready = match poll_pty_and_child(&self.fd, &self.pidfd, timeout) {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::debug!(terminal = f.id.get(), error = %e, "poll failed");
-                    return;
-                }
-            };
-            if !ready.pty && !ready.child {
-                {
-                    let mut s = f.state.lock();
-                    s.flush_sync();
-                    deadline = s.sync_deadline();
-                }
-                f.sink.damaged(f.id);
-                continue;
-            }
-            if ready.child {
-                let recheck = || matches!(poll_readable(&self.fd, Some(EXIT_RECHECK)), Ok(true));
-                if matches!(after_exit(ready.pty, drained, recheck), AfterExit::Finish) {
-                    return;
-                }
-            }
-            let batch = f.batch(&mut PtySource(&self.fd), &mut buf, &mut events);
-            if ready.child {
-                drained += batch.bytes;
-            }
-            if batch.bytes > 0 {
-                deadline = batch.deadline;
-            }
-            if batch.eof {
-                return;
-            }
+        let mut src = PtySource {
+            pty: &self.fd,
+            child: &self.pidfd,
+        };
+        if let End::WaitFailed(e) = self.feeder.run(&mut src) {
+            tracing::debug!(terminal = self.feeder.id.get(), error = %e, "poll failed");
         }
     }
 }
@@ -552,31 +530,5 @@ mod tests {
         assert!(reaped.recv_timeout(Duration::from_millis(100)).is_err());
         assert!(!killed.load(Ordering::SeqCst) && !waited.load(Ordering::SeqCst));
         drop(child);
-    }
-
-    #[test]
-    fn exit_with_late_output_is_drained() {
-        assert!(matches!(after_exit(false, 0, || true), AfterExit::Drain));
-    }
-
-    #[test]
-    fn exit_without_output_finishes_after_recheck() {
-        let mut asked = false;
-        assert!(matches!(
-            after_exit(false, 0, || {
-                asked = true;
-                false
-            }),
-            AfterExit::Finish
-        ));
-        assert!(asked);
-    }
-
-    #[test]
-    fn drain_limit_wins_without_recheck() {
-        assert!(matches!(
-            after_exit(true, EXIT_DRAIN_LIMIT, || panic!("no recheck")),
-            AfterExit::Finish
-        ));
     }
 }

@@ -1,7 +1,9 @@
-//! One batch of PTY output: read, parse, route events, signal damage.
+//! The reader's loop: wait for output, the child's exit or the pending
+//! synchronized-update deadline; read, parse, route events, signal damage.
 //!
-//! Split from the reader thread's loop (`io`) so the batch contract can be
-//! tested with a scripted [`Source`] instead of a real PTY.
+//! It runs against a [`Source`], so the loop and the batch contract are
+//! tested with a scripted source and a time the test controls instead of a
+//! real PTY and clock. `io` owns the descriptors, the threads and the child.
 
 use std::io;
 use std::sync::Arc;
@@ -10,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use jetty_core::TerminalId;
-use jetty_platform::poll_readable;
 use jetty_term::{TermEvent, TermState};
 use parking_lot::Mutex;
 
@@ -18,6 +19,9 @@ use crate::TerminalSink;
 
 /// Most bytes read (and parsed) per batch, that is per damage signal.
 pub(crate) const BATCH: usize = 1024 * 1024;
+/// Most output drained after the child has exited (a background job may keep
+/// the PTY open and flooding).
+pub(crate) const EXIT_DRAIN_LIMIT: usize = 4 * BATCH;
 /// Most terminal-generated reply bytes (DA/DSR answers) queued for the PTY.
 /// Further replies are dropped; user input is never dropped.
 pub(crate) const MAX_PENDING_REPLY_BYTES: usize = 64 * 1024;
@@ -30,28 +34,49 @@ pub(crate) enum WriterMsg {
     Reply(Vec<u8>),
 }
 
-/// Where the reader gets PTY output.
+/// What a [`Source::wait`] saw.
+#[derive(Debug)]
+pub(crate) enum Wait {
+    /// Output is readable (or the PTY hung up: a read reports it), the child
+    /// has exited, or both. At least one is true.
+    Ready { pty: bool, child: bool },
+    /// The timeout passed with neither.
+    TimedOut,
+    /// The wait itself failed (an interrupted wait is retried, not this).
+    Failed(io::Error),
+}
+
+/// Why [`Feeder::run`] returned.
+#[derive(Debug)]
+pub(crate) enum End {
+    /// The stream ended (EOF, or EIO once the slave closed).
+    Eof,
+    /// The child exited and its remaining output was drained, up to
+    /// [`EXIT_DRAIN_LIMIT`].
+    ChildExited,
+    /// The wait failed; the child may still be running.
+    WaitFailed(io::Error),
+}
+
+/// Where the reader gets PTY output, the child's exit and the time.
 pub(crate) trait Source {
     /// One read. Called only when output is readable: the first read of a
-    /// batch follows the reader's poll, later ones a [`ready`](Self::ready)
-    /// that returned true, so it does not block.
+    /// batch follows a [`wait`](Self::wait) that saw output, later ones a
+    /// [`ready`](Self::ready) that returned true, so it does not block.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// More output can be read now without blocking.
     fn ready(&mut self) -> bool;
-}
-
-/// The PTY master, read without `O_NONBLOCK` (R3): readiness comes from a
-/// zero-timeout poll.
-pub(crate) struct PtySource<'a>(pub(crate) &'a std::fs::File);
-
-impl Source for PtySource<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        io::Read::read(&mut &*self.0, buf)
-    }
-
-    fn ready(&mut self) -> bool {
-        matches!(poll_readable(self.0, Some(Duration::ZERO)), Ok(true))
-    }
+    /// Waits until output is readable or the child has exited, or `timeout`
+    /// passes (`None` waits without a timeout). An interrupted wait is
+    /// retried with the time that remains.
+    fn wait(&mut self, timeout: Option<Duration>) -> Wait;
+    /// The time now, given to the terminal with every parse and used for the
+    /// wait's timeout.
+    fn now(&self) -> Instant;
+    /// Once the child has exited and the PTY reads empty: waits briefly for
+    /// late output (the kernel moves PTY data to the master asynchronously)
+    /// and says whether some came.
+    fn recheck(&mut self) -> bool;
 }
 
 /// What one batch did.
@@ -75,7 +100,78 @@ pub(crate) struct Feeder {
     pub(crate) pending_reply: Arc<AtomicUsize>,
 }
 
+/// What the reader does once the child has been seen to exit.
+enum AfterExit {
+    /// Read another batch.
+    Drain,
+    /// Stop reading; the exit is reported.
+    Finish,
+}
+
+/// Decides whether to keep reading after the child exited. `recheck` waits
+/// briefly for late output and is asked only when the PTY reads empty.
+fn after_exit(pty_ready: bool, drained: usize, recheck: impl FnOnce() -> bool) -> AfterExit {
+    if drained >= EXIT_DRAIN_LIMIT {
+        return AfterExit::Finish;
+    }
+    if pty_ready || recheck() {
+        AfterExit::Drain
+    } else {
+        AfterExit::Finish
+    }
+}
+
 impl Feeder {
+    /// The reader's loop: reads batches until the stream ends, the child has
+    /// exited and its output is drained, or a wait fails. Never writes to the
+    /// PTY itself.
+    ///
+    /// The wait lasts no longer than the pending synchronized-update deadline,
+    /// and without a timeout when none is pending. The terminal ends an
+    /// overdue update itself when output is parsed, so steady output needs no
+    /// timeout; when the wait times out the reader ends the update and
+    /// signals damage once, so an idle program's held frame is shown.
+    pub(crate) fn run(&self, src: &mut impl Source) -> End {
+        let mut buf = vec![0u8; BATCH];
+        let mut events: Vec<TermEvent> = Vec::new();
+        // Pending synchronized-update deadline, read under the same lock that fed.
+        let mut deadline: Option<Instant> = self.state.lock().sync_deadline();
+        // Output still drained after the child has been seen to exit.
+        let mut drained = 0usize;
+        loop {
+            let timeout = deadline.map(|d| d.saturating_duration_since(src.now()));
+            let (pty, child) = match src.wait(timeout) {
+                Wait::Ready { pty, child } => (pty, child),
+                Wait::TimedOut => {
+                    {
+                        let mut s = self.state.lock();
+                        s.flush_sync();
+                        deadline = s.sync_deadline();
+                    }
+                    self.sink.damaged(self.id);
+                    continue;
+                }
+                Wait::Failed(e) => return End::WaitFailed(e),
+            };
+            if child {
+                let next = after_exit(pty, drained, || src.recheck());
+                if matches!(next, AfterExit::Finish) {
+                    return End::ChildExited;
+                }
+            }
+            let batch = self.batch(src, &mut buf, &mut events);
+            if child {
+                drained += batch.bytes;
+            }
+            if batch.bytes > 0 {
+                deadline = batch.deadline;
+            }
+            if batch.eof {
+                return End::Eof;
+            }
+        }
+    }
+
     /// One batch (R52): read once (`src` is readable) and parse that read
     /// under the state lock; read and parse again while more is immediately
     /// available, up to [`BATCH`] bytes. Then route the batch's events and
@@ -118,7 +214,7 @@ impl Feeder {
             };
             out.bytes += n;
             let mut s = self.state.lock();
-            s.feed(&buf[..n], Instant::now(), events);
+            s.feed(&buf[..n], src.now(), events);
             out.deadline = s.sync_deadline();
         }
         if out.bytes > 0 {
@@ -169,6 +265,7 @@ mod tests {
     use crossbeam_channel::{Receiver, unbounded};
 
     use jetty_protocol::{Pos, PosRange};
+    use jetty_term::DamageKind;
 
     use super::*;
 
@@ -202,11 +299,46 @@ mod tests {
         fn exited(&self, _t: TerminalId, _code: Option<i32>) {}
     }
 
+    /// What the scripted wait answers; output is queued for the reads.
+    enum Answer {
+        /// Output is readable.
+        Output(&'static [u8]),
+        /// The child exited; this output (if any) is still readable.
+        Exited(&'static [u8]),
+        /// The timeout passed.
+        TimedOut,
+        /// The stream ends: the PTY is readable and reads 0.
+        End,
+        /// The wait itself failed.
+        Failed,
+    }
+
+    /// One scripted wait: it returns at `start + at` with `answer`.
+    struct Step {
+        at: Duration,
+        answer: Answer,
+        /// Before answering, a session takes the damage at the new time, as
+        /// the server's snapshot does between the reader's waits.
+        session_takes: bool,
+    }
+
+    fn step(at_ms: u64, answer: Answer) -> Step {
+        Step {
+            at: Duration::from_millis(at_ms),
+            answer,
+            session_takes: false,
+        }
+    }
+
     /// Plays back chunks: each read returns the next chunk (`Ok(0)` once
     /// they run out, if `eof`), and `ready` says whether one is left.
     /// Every read first checks that the state is not locked across reads
     /// and, for short plain-text scripts (`check`), that every earlier chunk
     /// is already on screen, i.e. was parsed before this read.
+    ///
+    /// Each wait records its timeout, moves the time to the next step's and
+    /// answers it; a wait past the last step panics, so a loop that spins
+    /// fails. The time is a value the test controls.
     struct Script {
         chunks: VecDeque<Vec<u8>>,
         eof: bool,
@@ -214,6 +346,11 @@ mod tests {
         state: Arc<Mutex<TermState>>,
         check: bool,
         fed: String,
+        steps: VecDeque<Step>,
+        start: Instant,
+        now: Instant,
+        timeouts: Vec<Option<Duration>>,
+        rechecks: usize,
     }
 
     impl Source for Script {
@@ -247,6 +384,58 @@ mod tests {
 
         fn ready(&mut self) -> bool {
             !self.chunks.is_empty() || self.eof
+        }
+
+        fn wait(&mut self, timeout: Option<Duration>) -> Wait {
+            assert!(
+                self.state.try_lock().is_some(),
+                "state unlocked while waiting"
+            );
+            self.timeouts.push(timeout);
+            let step = self
+                .steps
+                .pop_front()
+                .unwrap_or_else(|| panic!("wait {} was not scripted", self.timeouts.len()));
+            self.now = self.start + step.at;
+            if step.session_takes {
+                let _ = self.state.lock().take_damage(self.now, &mut Vec::new());
+            }
+            match step.answer {
+                Answer::Output(b) => {
+                    self.chunks.push_back(b.to_vec());
+                    Wait::Ready {
+                        pty: true,
+                        child: false,
+                    }
+                }
+                Answer::Exited(b) => {
+                    if !b.is_empty() {
+                        self.chunks.push_back(b.to_vec());
+                    }
+                    Wait::Ready {
+                        pty: !b.is_empty(),
+                        child: true,
+                    }
+                }
+                Answer::TimedOut => Wait::TimedOut,
+                Answer::End => {
+                    self.eof = true;
+                    Wait::Ready {
+                        pty: true,
+                        child: false,
+                    }
+                }
+                Answer::Failed => Wait::Failed(io::Error::other("scripted wait failure")),
+            }
+        }
+
+        fn now(&self) -> Instant {
+            self.now
+        }
+
+        fn recheck(&mut self) -> bool {
+            self.rechecks += 1;
+            false
         }
     }
 
@@ -283,6 +472,7 @@ mod tests {
                 .flat_map(|c| c.iter())
                 .all(|&b| b == b' ' || b.is_ascii_graphic());
             let short = chunks.iter().map(|c| c.len()).sum::<usize>() < 80;
+            let start = Instant::now();
             Script {
                 chunks: chunks.iter().map(|c| c.to_vec()).collect(),
                 eof,
@@ -290,11 +480,38 @@ mod tests {
                 state: Arc::clone(&self.feeder.state),
                 check: plain && short,
                 fed: String::new(),
+                steps: VecDeque::new(),
+                start,
+                now: start,
+                timeouts: Vec::new(),
+                rechecks: 0,
             }
+        }
+
+        /// A script for the reader's loop: nothing is readable until a wait
+        /// answers.
+        fn waits(&self, steps: Vec<Step>) -> Script {
+            let mut src = self.script(&[], false);
+            src.check = false;
+            src.steps = steps.into();
+            src
         }
 
         fn batch(&mut self, src: &mut Script) -> Batch {
             self.feeder.batch(src, &mut self.buf, &mut self.events)
+        }
+
+        fn run(&self, src: &mut Script) -> End {
+            self.feeder.run(src)
+        }
+
+        fn damaged(&self) -> usize {
+            self.sink.damaged.load(Ordering::SeqCst)
+        }
+
+        /// What a session's damage take at `at` reports.
+        fn take(&self, at: Instant) -> DamageKind {
+            self.feeder.state.lock().take_damage(at, &mut Vec::new())
         }
 
         fn screen(&self) -> String {
@@ -377,5 +594,143 @@ mod tests {
         let mut src = f.script(&[b"a", b"\x1b[?2026h"], false);
         let b = f.batch(&mut src);
         assert!(b.deadline.is_some());
+    }
+
+    const BEGIN: &[u8] = b"\x1b[?2026h";
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_wait_that_times_out_releases_the_update_and_signals_damage() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"\x1b[?2026hheld")),
+            step(1000, Answer::TimedOut),
+            step(1000, Answer::End),
+        ]);
+        assert!(matches!(f.run(&mut src), End::Eof));
+        assert_eq!(f.damaged(), 2, "one for the batch, one for the timeout");
+        assert_eq!(src.timeouts, vec![None, Some(SECOND), None]);
+        assert_eq!(f.feeder.state.lock().sync_deadline(), None);
+        // A take before the old deadline shows the frame: the hold was released.
+        assert_ne!(f.take(src.start), DamageKind::None);
+    }
+
+    #[test]
+    fn steady_output_past_the_deadline_is_released_without_a_timeout() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"\x1b[?2026hframe")),
+            step(600, Answer::Output(b" more")),
+            step(1200, Answer::Output(b" more")),
+            step(1800, Answer::End),
+        ]);
+        assert!(matches!(f.run(&mut src), End::Eof));
+        assert_eq!(f.damaged(), 3, "one per batch, no timeout");
+        assert_eq!(
+            src.timeouts,
+            vec![None, Some(SECOND), Some(Duration::from_millis(400)), None],
+            "the batch at 1.2 s released the hold"
+        );
+        assert_eq!(f.feeder.state.lock().sync_deadline(), None);
+        assert_ne!(f.take(src.start), DamageKind::None);
+    }
+
+    #[test]
+    fn no_pending_update_means_a_wait_without_a_timeout() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"hello")),
+            // An update that ends in the same output leaves nothing pending.
+            step(10, Answer::Output(b"\x1b[?2026h world\x1b[?2026l")),
+            step(5000, Answer::End),
+        ]);
+        assert!(matches!(f.run(&mut src), End::Eof));
+        assert_eq!(src.timeouts, vec![None, None, None]);
+        assert_eq!(f.damaged(), 2);
+    }
+
+    #[test]
+    fn a_timeout_after_the_deadline_was_cleared_waits_without_a_timeout() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"\x1b[?2026hheld")),
+            // A session's take past the deadline ends the hold before the
+            // reader's wait times out.
+            Step {
+                session_takes: true,
+                ..step(1000, Answer::TimedOut)
+            },
+            step(3000, Answer::End),
+        ]);
+        assert!(matches!(f.run(&mut src), End::Eof));
+        assert_eq!(src.timeouts, vec![None, Some(SECOND), None]);
+        assert_eq!(f.damaged(), 2);
+    }
+
+    #[test]
+    fn a_deadline_already_past_at_the_first_wait_is_released_at_once() {
+        let f = fixture();
+        let mut src = f.waits(vec![step(5000, Answer::TimedOut), step(5000, Answer::End)]);
+        // The update began 2 s before the reader's first wait: its deadline
+        // passed a second ago.
+        src.now = src.start + Duration::from_secs(2);
+        f.feeder
+            .state
+            .lock()
+            .feed(BEGIN, src.start, &mut Vec::new());
+        assert!(matches!(f.run(&mut src), End::Eof));
+        assert_eq!(src.timeouts, vec![Some(Duration::ZERO), None]);
+        assert_eq!(f.damaged(), 1);
+        assert_eq!(f.feeder.state.lock().sync_deadline(), None);
+    }
+
+    #[test]
+    fn the_child_exiting_during_a_held_update_drains_and_ends() {
+        let f = fixture();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"\x1b[?2026hheld")),
+            step(100, Answer::Exited(b" last")),
+            step(100, Answer::Exited(b"")),
+        ]);
+        assert!(matches!(f.run(&mut src), End::ChildExited));
+        assert_eq!(src.timeouts.len(), 3);
+        assert!(src.timeouts.iter().skip(1).all(Option::is_some));
+        assert_eq!(src.rechecks, 1, "asked only once the PTY read empty");
+        assert_eq!(f.damaged(), 2);
+        assert!(f.screen().starts_with("held last"), "{}", f.screen());
+    }
+
+    #[test]
+    fn exit_with_late_output_is_drained() {
+        assert!(matches!(after_exit(false, 0, || true), AfterExit::Drain));
+    }
+
+    #[test]
+    fn exit_without_output_finishes_after_recheck() {
+        let mut asked = false;
+        assert!(matches!(
+            after_exit(false, 0, || {
+                asked = true;
+                false
+            }),
+            AfterExit::Finish
+        ));
+        assert!(asked);
+    }
+
+    #[test]
+    fn drain_limit_wins_without_recheck() {
+        assert!(matches!(
+            after_exit(true, EXIT_DRAIN_LIMIT, || panic!("no recheck")),
+            AfterExit::Finish
+        ));
+    }
+
+    #[test]
+    fn a_failed_wait_ends_the_loop() {
+        let f = fixture();
+        let mut src = f.waits(vec![step(0, Answer::Failed)]);
+        assert!(matches!(f.run(&mut src), End::WaitFailed(_)));
+        assert_eq!(f.damaged(), 0);
     }
 }
