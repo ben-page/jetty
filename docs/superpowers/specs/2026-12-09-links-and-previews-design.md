@@ -12,7 +12,8 @@ previews); spec §8 "Ctrl/Cmd+click file paths … URLs are clickable too".
   host means the other machine).
 - §4: an OSC 7 over 4096 bytes makes the folder unknown. A relative path uses the nearest prompt mark at or above its
   line; if that mark stored no folder, the terminal's current folder is used, never an older mark's folder.
-- §5: a template whose first word holds a placeholder is refused when the config loads and never runs the file.
+- §5: a template whose first word holds a placeholder, or that is a shell running a command string (`sh -c`), is
+  refused when the config loads and never runs the file.
 - §5 and §6: when the desktop opener opens a text file, the pill reads "Open · {path}" with no line.
 - §5: the desktop opener gets a text file only with no execute bit, no `#!`, no `.desktop` name or `[Desktop Entry]`
   line, and an `xdg-mime` type whose default app is the default `text/plain` app (not `text/html` or a desktop
