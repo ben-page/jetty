@@ -109,8 +109,9 @@ wait
 PROBE
 }
 # probe_signal NAME SIG: starts the probe under a private TMPDIR, sends SIG once it is ready, and waits (bounded) for it
-# to exit. Sets PRC (its exit code, or no-trap / killed when its trap never started / it never exited), PJROOT (its temp dir), PSLEEP (the tagged sleep's pid). A real INT needs a process
-# whose SIGINT is not ignored (a background job of a non-interactive shell ignores it): python resets it.
+# to exit. Sets PRC (its exit code, or no-trap / killed when its trap never started / it never exited), PJROOT
+# (its temp dir), PSLEEP (the tagged sleep's pid). A real INT needs a process whose SIGINT is not ignored (a background
+# job of a non-interactive shell ignores it): python resets it.
 probe_signal() {
   local name=$1 sig=$2 d="$TMP/$1" i
   mkdir -p "$d/tmp"; inside "$d/probe.sh"; write_probe "$d/probe.sh"
