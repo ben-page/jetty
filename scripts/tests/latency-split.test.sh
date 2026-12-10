@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/latency-split.sh against fixture logs in a temp directory.
-# Run: bash scripts/tests/latency-split.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/latency-split.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 #
 # The fixture is one launch's log as the `jetty` probe preset copies it: the server's lines, then the client's, with
 # lines on other targets around them. Three keys answered at seq 3, 4 and 6, with these stages (ms):
@@ -201,5 +201,5 @@ t_three_stages_ignore_key_in_and_painted_lines() {
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
-echo "PASS $PASS, FAIL $FAIL"
+echo "Passed: $PASS, Failed: $FAIL"
 [ "$FAIL" -eq 0 ] || { echo "failed: ${FAILED[*]}"; exit 1; }

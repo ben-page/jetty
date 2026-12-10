@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks over the scripts' own source (not throwaway repos): patterns that must not appear under scripts/.
-# Run: bash scripts/tests/repo.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/repo.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
@@ -77,5 +77,5 @@ FIX
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
-echo "Passed: $PASS, Failed: $FAIL, Total: $((PASS+FAIL))"
+echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }

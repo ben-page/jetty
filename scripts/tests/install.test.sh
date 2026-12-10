@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/install.sh, with stand-in `cargo` and `pgrep` and a throwaway XDG_DATA_HOME.
-# Run: bash scripts/tests/install.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/install.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/release-gate.sh against throwaway repos in a temp directory, with stub gate scripts.
-# Run: bash scripts/tests/release-gate.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/release-gate.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 #
 # Safety: release-gate.sh finds its repository from its own path (a copy in each throwaway repo), and the tests
 # also run it from inside another throwaway repo; every call runs inside the temp directory, the whole run starts inside the temp directory, and any path that is empty or outside it aborts the run
@@ -297,5 +297,5 @@ t_default_inhibitor_is_kde_inhibit_when_present() {
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
-echo "PASS $PASS, FAIL $FAIL"
+echo "Passed: $PASS, Failed: $FAIL"
 [ "$FAIL" -eq 0 ] || { echo "failed: ${FAILED[*]}"; exit 1; }

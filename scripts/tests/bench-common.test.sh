@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for own_pids in scripts/bench-common.sh against processes the test starts itself.
-# Run: bash scripts/tests/bench-common.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/bench-common.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 #
 # Safety: every process the test starts is recorded by pid and only those pids are ever signalled. bench-common.sh is
 # sourced in a subshell with BENCH_HEADLESS=1 and OUT inside the temp directory, as release-gate.sh does.
@@ -82,5 +82,5 @@ t_own_pids_filters_by_command_name() {
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
-echo "Passed: $PASS, Failed: $FAIL, Total: $((PASS+FAIL))"
+echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }

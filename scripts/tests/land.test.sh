@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/land.sh, scripts/new-worktree.sh and the git hooks, against throwaway repos in a temp directory.
-# Run: bash scripts/tests/land.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/land.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 #
 # Safety: the scripts under test find "their" repository from the current directory, so every call runs inside a
 # throwaway repo, the whole run starts inside the temp directory, and any path that is empty or outside it aborts the
@@ -152,5 +152,5 @@ t_scripts_are_committed_executable() {
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
-echo "Passed: $PASS, Failed: $FAIL, Total: $((PASS+FAIL))"
+echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }

@@ -15,7 +15,7 @@ Read when: landing a branch on `main`, or a landing that came back. Worktrees an
   6. fast-forwards `main` in the primary clone and prints `land: LANDED <sha> on main`.
 
   Exit codes: 0 landed, 2 precondition, 3 rebase conflict, 4 gate red, 5 primary clone not ready.
-  Enforced by: `scripts/tests/land.test.sh`.
+  Enforced by: `scripts/tests/land.test.sh`; `scripts/check.sh` runs every script suite (`scripts/tests/run-all.sh`).
 - **Call a branch landed only with the sha from `land: LANDED`, and check it with
   `git merge-base --is-ancestor <sha> main`.** Only then remove the worktree.
 - **A red gate or a conflict leaves `main` untouched: fix it on the branch and run `scripts/land.sh` again.** Nothing

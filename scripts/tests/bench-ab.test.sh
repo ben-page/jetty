@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/bench-ab.sh against throwaway repos in a temp directory, with stub build and headless commands.
-# Run: bash scripts/tests/bench-ab.test.sh   (prints PASS/FAIL per test and a total; exits non-zero on any failure)
+# Run: bash scripts/tests/bench-ab.test.sh   (prints PASS/FAIL per test and `Passed: N, Failed: M`; exits non-zero on any failure)
 #
 # Safety: bench-ab.sh finds "its" repository from the current directory, so every call runs inside a throwaway repo,
 # the whole run starts inside the temp directory, and any path that is empty or outside it aborts the run before a
@@ -103,5 +103,5 @@ t_headless_alternates_order_per_round() {
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
-echo "PASS $PASS, FAIL $FAIL"
+echo "Passed: $PASS, Failed: $FAIL"
 [ "$FAIL" -eq 0 ] || { echo "failed: ${FAILED[*]}"; exit 1; }
