@@ -4,9 +4,10 @@
 //!
 //! This crate is used by the tray helper, and by the UI only through `jetty-platform`'s feature `desktop-settings`
 //! (which only `jetty-ui` enables), to read the desktop's settings from the settings portal ([`read_setting`]).
-//! It is never a dependency of the server or `jetty-core` (ADR-0021, amended for #353). It depends on no other Jetty crate and holds no product string: the caller supplies the uid to authenticate as
-//! and the application's identity ([`AppIdentity`]). Each desktop service's bus name, object path and capability
-//! strings are written here once; callers ask through this crate's functions.
+//! It is never a dependency of the server or `jetty-core` (ADR-0021, amended for #353). It depends on no other
+//! Jetty crate and holds no product string: the caller supplies the uid to authenticate as and the application's
+//! identity ([`AppIdentity`]). Each desktop service's bus name, object path and capability strings are written here
+//! once; callers ask through this crate's functions.
 //!
 //! The wire layer (`address`, `auth`, `value`, `wire`, `message`) is pure. Decoding treats every byte as hostile: a
 //! truncated frame, a huge length, deep nesting or a wrong-endian header is a [`DbusError`], never a panic, and no
