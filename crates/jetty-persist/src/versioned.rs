@@ -245,5 +245,42 @@ fn whole_number(value: &Value) -> Option<u64> {
     (f.is_finite() && f >= 0.0 && f.fract() == 0.0).then_some(f as u64)
 }
 
+/// The shared check that a file newer than this build is reported, refused and left as it was: writes `newer`
+/// (version 2) to `dir/file_name`, then expects `load` and `save` to answer [`StoreError::Newer`] and the
+/// file to be unchanged, with nothing moved aside.
+#[cfg(test)]
+pub(crate) fn assert_newer_file_is_left_alone<T: std::fmt::Debug>(
+    dir: &std::path::Path,
+    file_name: &str,
+    newer: &str,
+    load: impl Fn() -> Result<T, StoreError>,
+    save: impl Fn() -> Result<(), StoreError>,
+) {
+    let file = dir.join(file_name);
+    std::fs::write(&file, newer).unwrap();
+    let loaded = load();
+    assert!(
+        matches!(
+            loaded,
+            Err(StoreError::Newer {
+                found: 2,
+                supported: 1,
+                ..
+            })
+        ),
+        "load reports it: {loaded:?}"
+    );
+    assert!(
+        matches!(save(), Err(StoreError::Newer { .. })),
+        "save refuses it"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    assert_eq!(
+        std::fs::read_dir(dir).unwrap().count(),
+        1,
+        "no .corrupt- file"
+    );
+}
+
 #[cfg(test)]
 mod tests;

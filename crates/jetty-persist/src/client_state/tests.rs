@@ -57,34 +57,13 @@ fn corrupt_client_state_is_moved_aside() {
 
     // A newer file is not corrupt: reported, and neither moved nor rewritten.
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("client-state.json");
-    let newer = r#"{"version": 2, "scratch_height": 0.5}"#;
-    fs::write(&file, newer).unwrap();
     let store = JsonClientStateStore::new(dir.path());
-    let loaded = store.load();
-    assert!(
-        matches!(
-            loaded,
-            Err(StoreError::Newer {
-                found: 2,
-                supported: 1,
-                ..
-            })
-        ),
-        "load reports it: {loaded:?}"
-    );
-    assert!(
-        matches!(
-            store.save(&ClientState::default()),
-            Err(StoreError::Newer { .. })
-        ),
-        "save refuses it"
-    );
-    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
-    assert_eq!(
-        fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "no .corrupt- file"
+    crate::versioned::assert_newer_file_is_left_alone(
+        dir.path(),
+        "client-state.json",
+        r#"{"version": 2, "scratch_height": 0.5}"#,
+        || store.load(),
+        || store.save(&ClientState::default()),
     );
 }
 

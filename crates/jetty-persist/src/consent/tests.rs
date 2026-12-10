@@ -44,30 +44,14 @@ fn consent_store_round_trips_and_quarantines_corrupt() {
     );
 
     // A newer file is not corrupt: reported, and neither moved nor rewritten.
-    let newer = r#"{"version": 2, "items": []}"#;
-    fs::write(&file, newer).unwrap();
-    let loaded = store.load();
-    assert!(
-        matches!(
-            loaded,
-            Err(StoreError::Newer {
-                found: 2,
-                supported: 1,
-                ..
-            })
-        ),
-        "load reports it: {loaded:?}"
+    crate::versioned::assert_newer_file_is_left_alone(
+        dir.path(),
+        "agent-consent.json",
+        r#"{"version": 2, "items": []}"#,
+        || store.load(),
+        || store.save(&items),
     );
-    assert!(
-        matches!(store.save(&items), Err(StoreError::Newer { .. })),
-        "save refuses it"
-    );
-    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
-    assert_eq!(
-        fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "no .corrupt- file"
-    );
+    let file = dir.path().join("agent-consent.json");
 
     // An adapter id core rejects drops that answer; the file is kept.
     let bad_id = r#"{"version": 1, "items": [{"adapter": "Bad Id", "state": "never"}]}"#;

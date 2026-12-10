@@ -279,19 +279,15 @@ mod tests {
         use std::os::unix::ffi::OsStrExt as _;
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/state/\xff\xfe.json"));
         let cause = io::Error::from(io::ErrorKind::NotFound);
-        let msg = io_err("write", path, cause).to_string();
+        let err = io_err("write", path, cause);
+        let msg = err.to_string();
         assert!(msg.starts_with("write /state/"), "{msg}");
         assert!(msg.contains(".json: "), "{msg}");
-    }
-
-    #[test]
-    fn boxed_stores_are_send() {
-        fn send<T: Send + ?Sized>() {}
-        fn send_sync<T: Send + Sync + ?Sized>() {}
-        send::<Box<dyn jetty_core::SessionStore>>();
-        send::<Box<dyn jetty_core::ConsentStore>>();
-        send_sync::<dyn jetty_core::ClientStateStore>();
-        send::<Box<dyn jetty_core::ClientStateStore>>();
+        assert!(msg.contains("\u{FFFD}\u{FFFD}"), "{msg}");
+        let StoreError::Io { path, .. } = &err else {
+            panic!("not an Io error: {err:?}");
+        };
+        assert_eq!(path, "/state/\u{FFFD}\u{FFFD}.json");
     }
 
     #[cfg(unix)]

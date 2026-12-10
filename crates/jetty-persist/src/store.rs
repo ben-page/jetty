@@ -125,34 +125,37 @@ impl From<RecordDto> for SessionRecord {
             cwd: r.cwd,
             title: r.title,
             closed_at_unix: r.closed_at_unix,
-            last_command: keep(r.last_command, jetty_core::is_valid_command_text, || {
-                dropped("last_command");
+            last_command: keep(
+                r.last_command,
+                text_if(jetty_core::is_valid_command_text),
+                || {
+                    dropped("last_command");
+                },
+            ),
+            agent: keep(r.agent, AgentSessionDto::into_core, || dropped("agent")),
+            profile: keep(r.profile, text_if(is_valid_profile_name), || {
+                dropped("profile");
             }),
-            agent: r.agent.and_then(|a| {
-                let core = a.into_core();
-                if core.is_none() {
-                    dropped("agent");
-                }
-                core
-            }),
-            profile: keep(r.profile, is_valid_profile_name, || dropped("profile")),
         }
     }
 }
 
-/// `value` if `valid` accepts it; otherwise `None`, after calling `on_drop`.
-fn keep(
-    value: Option<String>,
-    valid: impl Fn(&str) -> bool,
+/// `value` as `convert` makes it; `None` (after calling `on_drop`) when `value` is there but `convert` refuses it.
+fn keep<T, U>(
+    value: Option<T>,
+    convert: impl FnOnce(T) -> Option<U>,
     on_drop: impl FnOnce(),
-) -> Option<String> {
-    let value = value?;
-    if valid(&value) {
-        Some(value)
-    } else {
+) -> Option<U> {
+    let kept = convert(value?);
+    if kept.is_none() {
         on_drop();
-        None
     }
+    kept
+}
+
+/// A converter keeping the text only if `valid` accepts it.
+fn text_if(valid: impl Fn(&str) -> bool) -> impl FnOnce(String) -> Option<String> {
+    move |text| valid(&text).then_some(text)
 }
 
 impl SessionStore for JsonSessionStore {
@@ -375,31 +378,13 @@ mod tests {
 
         // A newer file is not corrupt: reported, and neither moved nor rewritten.
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("recently-closed.json");
-        let newer = r#"{"version": 2, "items": []}"#;
-        fs::write(&file, newer).unwrap();
         let store = JsonSessionStore::new(dir.path());
-        let loaded = store.load();
-        assert!(
-            matches!(
-                loaded,
-                Err(StoreError::Newer {
-                    found: 2,
-                    supported: 1,
-                    ..
-                })
-            ),
-            "load reports it: {loaded:?}"
-        );
-        assert!(
-            matches!(store.save(&[rec(1)]), Err(StoreError::Newer { .. })),
-            "save refuses it"
-        );
-        assert_eq!(fs::read_to_string(&file).unwrap(), newer);
-        assert_eq!(
-            fs::read_dir(dir.path()).unwrap().count(),
-            1,
-            "no .corrupt- file"
+        crate::versioned::assert_newer_file_is_left_alone(
+            dir.path(),
+            "recently-closed.json",
+            r#"{"version": 2, "items": []}"#,
+            || store.load(),
+            || store.save(&[rec(1)]),
         );
     }
 
