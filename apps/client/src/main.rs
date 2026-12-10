@@ -392,7 +392,6 @@ fn screenshot_saver(
 /// or the window closed before it was taken.
 fn screenshot_exit(asked: bool, taken: &AtomicBool) -> ExitCode {
     if asked && !taken.load(Ordering::SeqCst) {
-        tracing::error!("the window closed before a screenshot was taken");
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
