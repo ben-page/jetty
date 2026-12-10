@@ -389,10 +389,10 @@ fn rotate_log(path: &Path) -> std::io::Result<()> {
 }
 
 /// Opens `path` for appending, creating it private to the user. A log over [`LOG_MAX`] bytes
-/// becomes `<path>.1` first; if that fails the log is appended to as it is.
-fn open_log(path: &Path) -> anyhow::Result<File> {
+/// becomes `<path>.1` first; if that fails `warn` is told and the log is appended to as it is.
+fn open_log(path: &Path, warn: &mut impl FnMut(String)) -> anyhow::Result<File> {
     if let Err(e) = rotate_log(path) {
-        eprintln!("jetty-server: {} not rotated: {e}", path.display());
+        warn(format!("jetty-server: {} not rotated: {e}", path.display()));
     }
     OpenOptions::new()
         .create(true)
@@ -403,17 +403,31 @@ fn open_log(path: &Path) -> anyhow::Result<File> {
 }
 
 /// The server's stdout and stderr: the log at `path`, or `/dev/null` (with a warning on this
-/// process's stderr, still the caller's) when the log cannot be opened, so a bad log never
-/// stops the start.
-fn server_stdio(path: &Path) -> anyhow::Result<(Stdio, Stdio)> {
-    match open_log(path) {
-        Ok(log) => Ok((
-            log.try_clone().context("duplicate log handle")?.into(),
-            log.into(),
-        )),
+/// process's stderr, still the caller's) when the log cannot be opened or its handle duplicated,
+/// so a bad log never stops the start.
+fn server_stdio(path: &Path) -> (Stdio, Stdio) {
+    server_stdio_with(path, &mut |line| eprintln!("{line}"), File::try_clone)
+}
+
+/// [`server_stdio`] with its warnings going to `warn` and the handle duplicated by `dup`.
+fn server_stdio_with(
+    path: &Path,
+    warn: &mut impl FnMut(String),
+    dup: impl FnOnce(&File) -> std::io::Result<File>,
+) -> (Stdio, Stdio) {
+    match open_log(path, warn) {
+        Ok(log) => match dup(&log) {
+            Ok(copy) => (copy.into(), log.into()),
+            Err(e) => {
+                warn(format!(
+                    "jetty-server: no log, output discarded: duplicate log handle: {e}"
+                ));
+                (Stdio::null(), Stdio::null())
+            }
+        },
         Err(e) => {
-            eprintln!("jetty-server: no log, output discarded: {e:#}");
-            Ok((Stdio::null(), Stdio::null()))
+            warn(format!("jetty-server: no log, output discarded: {e:#}"));
+            (Stdio::null(), Stdio::null())
         }
     }
 }
@@ -423,7 +437,7 @@ fn server_stdio(path: &Path) -> anyhow::Result<(Stdio, Stdio)> {
 fn daemonize() -> anyhow::Result<()> {
     let dir = state_dir();
     create_private_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let (out, err) = server_stdio(&dir.join("server.log"))?;
+    let (out, err) = server_stdio(&dir.join("server.log"));
     let exe = std::env::current_exe().context("locate own executable")?;
     Command::new(exe)
         .arg("--foreground")
@@ -1155,20 +1169,20 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
 
         // No log yet: it is created, private, and nothing is rotated.
-        drop(open_log(&log).unwrap());
+        drop(open_log(&log, &mut |_| {}).unwrap());
         assert_eq!(mode(&log), 0o600);
         assert!(!old.exists());
 
         // Exactly at the limit: kept and appended to.
         std::fs::write(&log, big(0)).unwrap();
-        drop(open_log(&log).unwrap());
+        drop(open_log(&log, &mut |_| {}).unwrap());
         assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_MAX);
         assert!(!old.exists());
 
         // One byte over, with an older generation there: rotated, the old one replaced.
         std::fs::write(&old, b"older").unwrap();
         std::fs::write(&log, big(1)).unwrap();
-        drop(open_log(&log).unwrap());
+        drop(open_log(&log, &mut |_| {}).unwrap());
         assert_eq!(std::fs::metadata(&old).unwrap().len(), LOG_MAX + 1);
         assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
         assert_eq!(mode(&log), 0o600);
@@ -1184,8 +1198,18 @@ mod tests {
         std::fs::write(old.join("f"), b"x").unwrap();
         std::fs::write(&log, vec![b'x'; usize::try_from(LOG_MAX + 1).unwrap()]).unwrap();
         assert!(rotate_log(&log).is_err());
-        drop(open_log(&log).unwrap());
+        let mut warnings = Vec::new();
+        drop(open_log(&log, &mut |w| warnings.push(w)).unwrap());
         assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_MAX + 1);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("jetty-server: ") && warnings[0].contains("not rotated"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].contains(&log.display().to_string()),
+            "{warnings:?}"
+        );
     }
 
     #[test]
@@ -1202,12 +1226,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("server.log");
         std::fs::create_dir(&log).unwrap();
-        assert!(open_log(&log).is_err());
-        // The server's output goes to /dev/null instead, and the start goes on.
-        assert!(server_stdio(&log).is_ok());
+        assert!(open_log(&log, &mut |_| {}).is_err());
+        // The server's output goes to /dev/null instead, with one warning, and the start goes on.
+        let mut warnings = Vec::new();
+        let _ = server_stdio_with(&log, &mut |w| warnings.push(w), File::try_clone);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("jetty-server: no log, output discarded: "));
+        assert!(warnings[0].contains("open log"), "{warnings:?}");
         let ok = dir.path().join("ok.log");
-        assert!(server_stdio(&ok).is_ok());
+        let mut quiet = Vec::new();
+        let _ = server_stdio_with(&ok, &mut |w| quiet.push(w), File::try_clone);
+        assert!(quiet.is_empty(), "{quiet:?}");
         assert!(ok.is_file());
+    }
+
+    #[test]
+    fn a_log_handle_that_cannot_be_duplicated_does_not_stop_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        let mut warnings = Vec::new();
+        let _ = server_stdio_with(&log, &mut |w| warnings.push(w), |_| {
+            Err(std::io::Error::other("no handles left"))
+        });
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("duplicate log handle"), "{warnings:?}");
+        assert!(warnings[0].contains("no handles left"), "{warnings:?}");
     }
 
     fn taken() -> PlatformError {
