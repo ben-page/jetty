@@ -267,9 +267,9 @@ pub(crate) fn terminal_title(t: &OverviewTerminal, tab_title: &str) -> String {
 /// are listed in tab order with no group. The scratch terminal is last.
 ///
 /// By status: a heading per status that has terminals (see
-/// [`STATUS_ORDER`]), its terminals in workspace, tab, then pane order, and
-/// Quiet last for the idle ones; the filter, the scratch terminals and
-/// Recently closed are left out. `keep` lists its terminal under the status
+/// [`STATUS_ORDER`]), its terminals in workspace, tab, then pane order (a
+/// workspace's scratch terminal after its tabs), and Quiet last for the idle
+/// ones; the filter and Recently closed are left out. `keep` lists its terminal under the status
 /// it was selected in.
 ///
 /// A non-empty query opens every fold.
@@ -420,21 +420,26 @@ fn status_view(
     let mut placed: Vec<(StatusView, Row)> = Vec::new();
     for ws in order {
         let is_here = here.is_some() && ws.window == here;
-        for tab in &ws.tabs {
-            for t in &tab.terminals {
-                let title = terminal_title(t, &tab.title);
-                if !terminal_matches(query, ws, &title, t) {
-                    continue;
-                }
-                let under = match keep {
-                    Some(k) if k.term == t.view.id => k.status,
-                    _ => t.view.status,
-                };
-                placed.push((
-                    under,
-                    terminal_row(ws, Some(tab.id), &title, t, is_here, false),
-                ));
+        let tabs = ws.tabs.iter().flat_map(|tab| {
+            tab.terminals
+                .iter()
+                .map(|t| (t, Some(tab.id), terminal_title(t, &tab.title)))
+        });
+        // The scratch terminal follows its workspace's tabs: the badge
+        // counts it, so the view lists it.
+        let scratch = ws
+            .scratch_terminal
+            .iter()
+            .map(|t| (t, None, SCRATCH_TITLE.to_owned()));
+        for (t, tab, title) in tabs.chain(scratch) {
+            if !terminal_matches(query, ws, &title, t) {
+                continue;
             }
+            let under = match keep {
+                Some(k) if k.term == t.view.id => k.status,
+                _ => t.view.status,
+            };
+            placed.push((under, terminal_row(ws, tab, &title, t, is_here, false)));
         }
     }
 

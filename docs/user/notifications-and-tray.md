@@ -23,11 +23,11 @@ tray, so everything below is reachable without one.
   Recently closed session's title (Recently closed is in the workspace view only). It also finds sessions in folded
   sections. Outside the preview, Escape clears a search; with none, it closes the Overview. With the keyboard in the
   preview, Escape goes to the terminal.
-- **Group by Status** (the default) lists every tab's terminals under their status: Needs you, Failed, Done,
-  Working, Gone quiet, New output, in that order, each heading with its count. Empty headings are hidden. Idle
-  sessions are under **Quiet**, folded until you open it. Within a heading, sessions keep their workspace, tab and
-  pane order, so a row moves only when its status changes. Scratch terminals and Recently closed are listed only in
-  the workspace view.
+- **Group by Status** (the default) lists every terminal under its status: Needs you, Failed, Done, Working, Gone
+  quiet, New output, in that order, each heading with its count. Empty headings are hidden. Idle sessions are under
+  **Quiet**, folded until you open it. Within a heading, sessions keep their workspace, tab and pane order, so a row
+  moves only when its status changes. A workspace's scratch terminal is listed after its tabs, titled "scratch".
+  Recently closed is listed only in the workspace view.
 - In a wide list a row is one line: the workspace, the title, and at the right the folder (`~` for your home folder)
   and the branch. In a narrow list a row takes two lines: the title, then workspace · folder · branch. The
   [`[overview] rows`](settings.md#overview) setting can fix either.

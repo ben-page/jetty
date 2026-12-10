@@ -254,7 +254,7 @@ how to run it: `docs/rules/process/releasing.md`.
 - *Note (as built, UI refresh and UI feedback rounds; where it differs from the arrangement and filter above, it wins):*
   - The Overview is a panel centred over the dimmed window; a window opened with only the Overview fills with it.
   - **Group by Status** is the default: one heading per status in loudness order, idle terminals under a folded
-    **Quiet**. **Group by Workspace** shows each workspace as a card (its header: name, repo and branch, where it is
+    **Quiet**; scratch terminals are listed too, as the Needs-you badge counts them. **Group by Workspace** shows each workspace as a card (its header: name, repo and branch, where it is
     shown) with its terminals sub-grouped by worktree, and Recently closed. **Show** filters the workspace view to one
     status; **Clear all** marks every Done, Failed and New output terminal seen (`MarkAllSeen`).
   - A single click selects a row and previews it, and never switches or raises anything; a double click or Enter

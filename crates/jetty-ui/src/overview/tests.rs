@@ -1175,6 +1175,52 @@ fn status_view_quiet_opens_when_unfolded_or_searching() {
 }
 
 #[test]
+fn status_view_lists_the_scratch_terminal_under_its_status() {
+    // The badge counts a scratch terminal that needs you, so the default
+    // view must list it: titled "scratch", with no tab, after its
+    // workspace's tabs.
+    let mut v = sample();
+    v.workspaces[0].scratch_terminal = Some(term(6, "ignored", StatusView::NeedsYou));
+    v.workspaces[1].scratch_terminal = Some(term(7, "", StatusView::Idle));
+    let r = by_status(&v, &[], &status_list(""), &unfolded(), None);
+    let scratch = r
+        .iter()
+        .find(|row| matches!(row, Row::Terminal { id, .. } if id.0 == 6))
+        .expect("the scratch terminal is listed");
+    assert!(matches!(
+        scratch,
+        Row::Terminal { tab: None, title, status: StatusView::NeedsYou, .. } if title == "scratch"
+    ));
+    let needs_you = r
+        .iter()
+        .position(|row| {
+            matches!(
+                row,
+                Row::StatusHeader {
+                    status: StatusView::NeedsYou,
+                    ..
+                }
+            )
+        })
+        .expect("a Needs you heading");
+    assert!(r.contains(&Row::StatusHeader {
+        status: StatusView::NeedsYou,
+        count: 2
+    }));
+    assert!(r[needs_you..].iter().take(3).any(|row| row == scratch));
+    // The idle one under Quiet; a search finds it by its title.
+    assert!(ids(&r).contains(&7));
+    let found = by_status(
+        &v,
+        &[],
+        &status_list("scratch"),
+        &Collapsed::default(),
+        None,
+    );
+    assert_eq!(ids(&found), vec![6, 7]);
+}
+
+#[test]
 fn status_view_keep_holds_the_row_under_its_old_heading() {
     let mut v = sample();
     v.workspaces[1].tabs[0].terminals[0].view.status = StatusView::Idle;
