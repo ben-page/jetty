@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use super::lines::{Lines, TextCell, occupied_len};
+use super::lines::{Lines, TextCell};
 use super::{QueryError, active_point, to_position};
 use crate::grid::{Point, Position, Row};
 use crate::state::{Screen, Screens};
@@ -122,7 +122,7 @@ impl Writer<'_> {
     }
 
     /// Appends the text of `row` in `cols`. A stream segment keeps every cell it covers and drops only the blank
-    /// tail past the row's text (`occupied_len`, so a wrapping row has none); a block segment drops trailing
+    /// tail past the row's text (`Row::occupied_len`, so a wrapping row has none); a block segment drops trailing
     /// blanks unless it ends at the last column of a row that soft-wraps. A tab the segment cuts is dropped.
     fn segment(&self, out: &mut String, row: i64, cols: RangeInclusive<u16>, shape: TextShape) {
         let Some(found) = self.lines.row(row) else {
@@ -156,7 +156,7 @@ impl Writer<'_> {
         }
         let last_col = self.lines.cols().saturating_sub(1);
         let trim = match shape {
-            TextShape::Stream => usize::from(*cols.end()) >= occupied_len(found),
+            TextShape::Stream => usize::from(*cols.end()) >= found.occupied_len(),
             TextShape::Block => !(found.wraps() && *cols.end() >= last_col),
         };
         if trim {
@@ -175,7 +175,7 @@ impl Writer<'_> {
         }
         let last = self.lines.cols().saturating_sub(1);
         let stop = usize::from(self.screen.tabs.next(cell.point.col, last));
-        let end = stop.min(occupied_len(row));
+        let end = stop.min(row.occupied_len());
         (col + 1..end)
             .all(|next| row.is_blank_at(next))
             .then_some(end.max(col + 1))

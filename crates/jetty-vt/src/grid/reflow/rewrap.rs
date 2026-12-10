@@ -1,6 +1,6 @@
 //! Re-splitting logical lines into rows of a new width.
 
-use super::super::position::{LineOffset, content_len};
+use super::super::position::LineOffset;
 use super::super::{Cell, CellKind, MarkKinds, Row};
 
 /// Rows of the new width, with where each starts in its line.
@@ -74,18 +74,10 @@ impl Rewrapper {
         }
     }
 
-    /// Writes the cells a row adds to its line: all of them, less a trailing leading spacer on a wrapping row and
-    /// less trailing blanks on the last row of a line.
+    /// Writes the cells a row adds to its line ([`Row::reflow_len`]).
     fn copy_content(&mut self, row: &Row) {
         let cells = row.cells();
-        let end = if row.wraps() {
-            usize::try_from(content_len(row)).unwrap_or(cells.len())
-        } else {
-            cells
-                .iter()
-                .rposition(|cell| *cell != Cell::BLANK)
-                .map_or(0, |last| last + 1)
-        };
+        let end = row.reflow_len();
         for (col, &cell) in cells[..end].iter().enumerate() {
             match cell.kind() {
                 CellKind::Narrow => self.put(cell, row.zero_width(col)),

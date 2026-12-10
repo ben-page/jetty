@@ -4,18 +4,6 @@ use std::ops::RangeInclusive;
 
 use crate::grid::{CellKind, Grid, Point, Row};
 
-/// The cells of `row` that are text: all of them when the row wraps, else up to the last non-blank cell.
-#[must_use]
-pub(super) fn occupied_len(row: &Row) -> usize {
-    if row.wraps() {
-        return row.len();
-    }
-    (0..row.len())
-        .rev()
-        .find(|&col| !row.is_blank_at(col))
-        .map_or(0, |col| col + 1)
-}
-
 /// The column of the cell holding the character that `col` belongs to: a spacer's wide character.
 #[must_use]
 pub(super) fn head(row: &Row, col: usize) -> usize {
@@ -105,7 +93,7 @@ impl<'a> Lines<'a> {
                 occupied: 0,
             };
         };
-        let occupied = occupied_len(found);
+        let occupied = found.occupied_len();
         Edge {
             row,
             col: col(found, occupied),
@@ -239,7 +227,7 @@ mod tests {
     fn occupied_len_trims_blanks_unless_the_row_wraps() {
         let mut g = grid(4, 5, 100, &["ab", "ab+", "", " x", "a"]);
         g.row_mut(4).push_zero_width(3, '\u{301}');
-        let len = |row: usize| occupied_len(&g.rows()[row]);
+        let len = |row: usize| g.rows()[row].occupied_len();
         assert_eq!([len(0), len(1), len(2), len(3), len(4)], [2, 4, 0, 2, 4]);
     }
 

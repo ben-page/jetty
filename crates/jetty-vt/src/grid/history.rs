@@ -4,7 +4,7 @@ mod lines;
 
 use std::collections::VecDeque;
 
-use super::position::{LineOffset, content_len};
+use super::position::LineOffset;
 use super::{Cell, Grid, Row};
 use lines::LineIndex;
 
@@ -90,7 +90,7 @@ impl History {
         }
         let held = self.rows.len();
         let oldest = self.rows.pop_front()?;
-        self.lines.evict_oldest(held, content_len(&oldest));
+        self.lines.evict_oldest(held, oldest.content_len());
         Some(oldest)
     }
 
@@ -133,8 +133,13 @@ impl History {
         self.rows.clear();
     }
 
-    /// Moves live row 0's start to `at`, which must not precede any number already used.
+    /// Moves live row 0's start to `at`, which must not precede any number already used. The history must hold no
+    /// rows: held lines are numbered consecutively up to the live start ([`LineIndex`]), and a jump would break that.
     pub(in crate::grid) fn start_live_at(&mut self, at: LineOffset) {
+        debug_assert!(
+            self.rows.is_empty(),
+            "moving the live start needs an empty history: held lines are numbered consecutively"
+        );
         self.lines.skip(at);
     }
 
@@ -149,7 +154,7 @@ impl History {
             .lines
             .span_of_row(index, self.rows.len())
             .filter(|_| index < self.rows.len())?;
-        let before = self.rows.range(span.first..index).map(content_len);
+        let before = self.rows.range(span.first..index).map(Row::content_len);
         let offset = before.fold(span.base, u32::saturating_add);
         Some(LineOffset {
             line: span.line,
@@ -175,7 +180,7 @@ impl History {
                 break;
             }
             hit = span.first + index;
-            start = start.saturating_add(content_len(row));
+            start = start.saturating_add(row.content_len());
         }
         HistoryHit::Row(hit)
     }
@@ -214,7 +219,7 @@ impl Grid {
         let pushed = self
             .rows
             .iter()
-            .rposition(|row| !is_blank(row))
+            .rposition(|row| !row.is_blank())
             .map_or(0, |last| last + 1);
         if let (Some(last), Ok(n)) = (self.size.rows().checked_sub(1), u16::try_from(pushed)) {
             self.scroll_up(0..=last, n, blank);
@@ -251,14 +256,6 @@ impl Grid {
         }
         self.damage.mark_all();
     }
-}
-
-/// Whether the row is untouched: every cell blank, no marks, no exit status and not wrapping.
-pub(in crate::grid) fn is_blank(row: &Row) -> bool {
-    !row.wraps()
-        && row.marks().is_empty()
-        && row.exit_status().is_none()
-        && row.cells().iter().all(|cell| *cell == Cell::BLANK)
 }
 
 #[cfg(test)]

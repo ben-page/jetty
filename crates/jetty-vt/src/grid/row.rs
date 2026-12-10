@@ -126,16 +126,6 @@ impl Row {
         &mut self.cells
     }
 
-    /// Whether the cell at `col` is a space without zero-width marks; a column past the row counts as blank.
-    #[must_use]
-    pub(crate) fn is_blank_at(&self, col: usize) -> bool {
-        self.cells.get(col).is_none_or(|cell| {
-            cell.ch() == ' '
-                && matches!(cell.kind(), CellKind::Narrow | CellKind::LeadingSpacer)
-                && self.zero_width(col).is_empty()
-        })
-    }
-
     /// Sets the tab-start bit of the cell at `col`; a write to the cell clears it. A column past the row is ignored.
     pub(crate) fn set_tab_start(&mut self, col: usize) {
         if let Some(cell) = self.cells.get_mut(col) {
@@ -317,10 +307,83 @@ impl Row {
     }
 }
 
+/// Where a row's text ends. Five rules answer it, one per kind of caller, and they differ on style and flags:
+/// [`is_blank_at`](Self::is_blank_at) and [`occupied_len`](Self::occupied_len) ignore style, so a trailing blank
+/// with a background colour is not text for copy or search; [`reflow_len`](Self::reflow_len) and
+/// [`is_blank`](Self::is_blank) compare cells with [`Cell::BLANK`], so that blank, a blank holding a zero-width mark
+/// or a tab start counts, and a reflow carries it onto the new rows; [`content_len`](Self::content_len) counts every
+/// cell, text or not, and drops only a wrapping row's trailing leading spacer, so line offsets stay fixed. Only
+/// `is_blank` looks at shell marks and the exit status; a soft wrap makes `occupied_len` take the whole row and
+/// `reflow_len` take `content_len`. Unifying the rules would change what copy, search or reflow return, so each
+/// keeps its answer.
+impl Row {
+    /// Whether the cell at `col` is a space (narrow or a leading spacer) without zero-width marks, in any style; a
+    /// column past the row counts as blank. Copy, search and the tab-start rule use it.
+    #[must_use]
+    pub(crate) fn is_blank_at(&self, col: usize) -> bool {
+        self.cells.get(col).is_none_or(|cell| {
+            cell.ch() == ' '
+                && matches!(cell.kind(), CellKind::Narrow | CellKind::LeadingSpacer)
+                && self.zero_width(col).is_empty()
+        })
+    }
+
+    /// The cells that copy and search treat as text: all of them when the row wraps, else up to the last cell that
+    /// is not [`is_blank_at`](Self::is_blank_at).
+    #[must_use]
+    pub(crate) fn occupied_len(&self) -> usize {
+        if self.wraps {
+            return self.cells.len();
+        }
+        (0..self.cells.len())
+            .rev()
+            .find(|&col| !self.is_blank_at(col))
+            .map_or(0, |col| col + 1)
+    }
+
+    /// The cells a reflow carries into the row's line: [`content_len`](Self::content_len) when the row wraps, else
+    /// up to the last cell that is not exactly [`Cell::BLANK`].
+    #[must_use]
+    pub(crate) fn reflow_len(&self) -> usize {
+        if self.wraps {
+            return self.content_cells();
+        }
+        self.cells
+            .iter()
+            .rposition(|cell| *cell != Cell::BLANK)
+            .map_or(0, |last| last + 1)
+    }
+
+    /// The cells the row adds to its line's offsets: all of them, less a trailing leading spacer on a wrapping row.
+    #[must_use]
+    pub(crate) fn content_len(&self) -> u32 {
+        u32::try_from(self.content_cells()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the row is untouched: every cell exactly [`Cell::BLANK`], no shell marks, no exit status and not
+    /// wrapping. Pushing the screen into history and a reflow use it to find the last row worth keeping.
+    #[must_use]
+    pub(crate) fn is_blank(&self) -> bool {
+        !self.wraps
+            && self.marks.is_empty()
+            && self.exit_status().is_none()
+            && self.cells.iter().all(|cell| *cell == Cell::BLANK)
+    }
+
+    fn content_cells(&self) -> usize {
+        let spacer = self.wraps
+            && self
+                .cells
+                .last()
+                .is_some_and(|cell| cell.kind() == CellKind::LeadingSpacer);
+        self.cells.len() - usize::from(spacer)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::StyleId;
+    use crate::grid::{Color, Style, StyleId, Styles};
 
     fn row_of(text: &str) -> Row {
         let mut row = Row::new(text.chars().count(), Cell::BLANK);
@@ -332,6 +395,49 @@ mod tests {
 
     fn text(row: &Row) -> String {
         row.cells().iter().map(|cell| cell.ch()).collect()
+    }
+
+    #[test]
+    fn the_text_end_rules_differ_only_as_documented() {
+        let mut styles = Styles::new();
+        let blue = styles.intern(&Style {
+            bg: Color::Indexed(4),
+            ..Style::default()
+        });
+        let mut tinted = row_of("ab ");
+        tinted.put(2, Cell::new(' ', blue));
+        let mut wrapping = row_of("ab  ");
+        wrapping.put(3, Cell::BLANK.with_kind(CellKind::LeadingSpacer));
+        wrapping.set_wraps(true);
+        let mut zero_width = row_of("a  ");
+        assert!(zero_width.push_zero_width(2, '\u{301}'));
+        let mut marked = row_of("   ");
+        marked.set_marks(MarkKinds::PROMPT);
+        let untouched = row_of("   ");
+
+        // Per row: is_blank_at(last column), is_blank, reflow_len, content_len, occupied_len.
+        let rules = |row: &Row| {
+            (
+                row.is_blank_at(row.len() - 1),
+                row.is_blank(),
+                row.reflow_len(),
+                row.content_len(),
+                row.occupied_len(),
+            )
+        };
+        assert_eq!(
+            rules(&tinted),
+            (true, false, 3, 3, 2),
+            "a background-coloured blank"
+        );
+        assert_eq!(rules(&wrapping), (true, false, 3, 3, 4), "a wrapping row");
+        assert_eq!(
+            rules(&zero_width),
+            (false, false, 3, 3, 3),
+            "a zero-width mark on a blank"
+        );
+        assert_eq!(rules(&marked), (true, false, 0, 3, 0), "a shell mark");
+        assert_eq!(rules(&untouched), (true, true, 0, 3, 0), "an untouched row");
     }
 
     #[test]

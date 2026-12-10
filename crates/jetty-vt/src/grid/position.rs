@@ -1,7 +1,7 @@
 //! `Position`: a stable name for a place in a screen's text.
 
 use super::history::HistoryHit;
-use super::{CellKind, Grid, Point, Row, ScreenKind};
+use super::{Grid, Point, Row, ScreenKind};
 
 /// A place in a screen's text, named so that it survives scrolling until the text itself is gone.
 ///
@@ -68,7 +68,7 @@ impl LineOffset {
         if row.wraps() {
             Self {
                 line: self.line,
-                offset: self.offset.saturating_add(content_len(row)),
+                offset: self.offset.saturating_add(row.content_len()),
             }
         } else {
             Self {
@@ -77,17 +77,6 @@ impl LineOffset {
             }
         }
     }
-}
-
-/// The cells `row` adds to its line: all of them, less a trailing leading spacer on a wrapping row.
-pub(in crate::grid) fn content_len(row: &Row) -> u32 {
-    let spacer = row.wraps()
-        && row
-            .cells()
-            .last()
-            .is_some_and(|cell| cell.kind() == CellKind::LeadingSpacer);
-    let cells = row.len() - usize::from(spacer);
-    u32::try_from(cells).unwrap_or(u32::MAX)
 }
 
 impl Grid {
@@ -156,7 +145,7 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Cell;
+    use super::super::{Cell, CellKind};
     use super::*;
     use crate::grid::testing::{check_invariants, grid, row};
 

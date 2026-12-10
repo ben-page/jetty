@@ -4,7 +4,6 @@ mod rewrap;
 
 use std::mem;
 
-use super::history::is_blank;
 use super::{Cell, CellKind, Grid, LineOffset, Point, Row};
 use crate::config::Size;
 use rewrap::{Rewrapped, Rewrapper, take_row};
@@ -167,7 +166,7 @@ impl Grid {
     /// The number of top screen rows holding text: through the cursor row or the last row with content, and on
     /// through the rows that line wraps onto.
     fn used_rows(&self, cursor_row: u16) -> usize {
-        let content = self.rows.iter().rposition(|row| !is_blank(row));
+        let content = self.rows.iter().rposition(|row| !row.is_blank());
         let mut last = content.unwrap_or(0).max(usize::from(cursor_row));
         while self.rows[last].wraps() && last + 1 < self.rows.len() {
             last += 1;

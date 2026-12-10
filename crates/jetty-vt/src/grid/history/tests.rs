@@ -82,7 +82,7 @@ fn pushed_rows_are_numbered_from_the_live_line() {
 fn a_leading_spacer_is_not_counted() {
     let history = history(9, &["abcd>+", "中"]);
     assert_eq!(history.row_start(1), Some(at(0, 4)));
-    assert_eq!(content_len(history.get(0).expect("row 0")), 4);
+    assert_eq!(history.get(0).expect("row 0").content_len(), 4);
 }
 
 #[test]
@@ -208,12 +208,12 @@ fn blank_row() -> Row {
 
 #[test]
 fn is_blank_accepts_a_default_row() {
-    assert!(is_blank(&blank_row()));
+    assert!(blank_row().is_blank());
 }
 
 #[test]
 fn is_blank_rejects_text() {
-    assert!(!is_blank(&row(5, "a")));
+    assert!(!row(5, "a").is_blank());
 }
 
 #[test]
@@ -225,33 +225,42 @@ fn is_blank_rejects_a_styled_cell() {
     });
     let mut tinted = blank_row();
     tinted.put(2, Cell::new(' ', blue));
-    assert!(!is_blank(&tinted));
+    assert!(!tinted.is_blank());
 }
 
 #[test]
 fn is_blank_rejects_a_zero_width_mark() {
     let mut marked = blank_row();
     assert!(marked.push_zero_width(1, '\u{301}'));
-    assert!(!is_blank(&marked));
+    assert!(!marked.is_blank());
 }
 
 #[test]
 fn is_blank_rejects_shell_marks() {
     let mut marked = blank_row();
     marked.set_marks(MarkKinds::PROMPT);
-    assert!(!is_blank(&marked));
+    assert!(!marked.is_blank());
 }
 
 #[test]
 fn is_blank_rejects_an_exit_status() {
     let mut status = blank_row();
     status.set_exit_status(Some(0));
-    assert!(!is_blank(&status));
+    assert!(!status.is_blank());
 }
 
 #[test]
 fn is_blank_rejects_a_wrapping_row() {
     let mut wrapping = blank_row();
     wrapping.set_wraps(true);
-    assert!(!is_blank(&wrapping));
+    assert!(!wrapping.is_blank());
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "needs an empty history"))]
+fn start_live_at_rejects_a_history_that_holds_rows() {
+    let mut grid = grid(5, 2, 10, &["a", "b", "c"]);
+    assert_eq!(grid.history.len(), 1);
+    let next = grid.history.live_start().line + 1;
+    grid.history.start_live_at(at(next, 0));
 }
