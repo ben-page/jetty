@@ -38,15 +38,16 @@ Read when: writing, executing, amending or retiring a spec or plan.
   "already covered" without opening the destination. The categories, in the order they get lost:
   1. **Conditional or gated items** ("before X, do Y", "if this ever changes", "when Windows lands"): one issue each,
      with the condition and the checklist. A control inert until its condition flips is still an item.
-  2. **Designed but unbuilt** interfaces and flows: one issue each; a stub or an enum variant shipping is not the
-     design surviving.
+  2. **Designed but unbuilt** interfaces and flows: an issue only when the work still has merit on its own; otherwise
+     it goes with the document. A stub or an enum variant shipping is not the design surviving.
   3. **Settled decisions the implementation reversed or narrowed:** record what shipped, from the plan's rulings and
      the later plans' deviations, not what the plan intended.
   4. **Non-goals and scope boundaries:** an owner's "never" goes into the product spec or an ADR as a Rejected line;
-     a "not now" or a "not in v1" list is one issue per item.
+     a "not now" or a "not in v1" list is one issue per item that still has merit.
   5. **Deferred work proper:** unbuilt features, follow-ups, owner checks still pending, gates not run.
-- **Ask the owner once, before the retiring commit lands, about the boundaries the author set without a ruling: one
-  multiselect question listing them ("unticked gets filed").**
+- **Before the retiring commit lands, bring the owner every boundary the author set without a ruling, once, each with
+  what Jetty does, what xterm and modern terminals do, where each choice fails, and the recommended solution and its
+  cost.** Why: an unbuilt design is not an argument, and xterm is a reference, not a ruling.
 - **Put a claim's limit in the same sentence as the claim, never only in an issue.** Why: the sentence survives and
   the caveat doesn't, and an open question becomes false assurance.
 - **Send an effort's agent memory to the same homes at retiring time, then delete the memory.**
