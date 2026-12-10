@@ -650,12 +650,12 @@ fn a_hover_on_a_terminal_no_longer_drawn_is_dropped() {
 
 // --- Ctrl+click opens ---
 
-/// The fake desktop's opening calls (`default_app` lookups left out).
+/// The fake desktop's opening calls (`default_app` and `file_type` lookups left out).
 fn opened(desktop: &FakeDesktop) -> Vec<DesktopCall> {
     desktop
         .calls()
         .into_iter()
-        .filter(|c| !matches!(c, DesktopCall::DefaultApp(_)))
+        .filter(|c| !matches!(c, DesktopCall::DefaultApp(_) | DesktopCall::FileType(_)))
         .collect()
 }
 
@@ -957,5 +957,144 @@ fn a_ctrl_click_on_a_link_ends_a_click_count() {
         app.clicks.press(t, p(5, 2)),
         1,
         "the next click there is a single click"
+    );
+}
+
+#[test]
+fn ctrl_click_on_a_deleted_text_file_in_a_tab_shows_a_notice() {
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, files, desktop) = app_with(&[("/r/src/pty.rs", Some(text))]);
+    app.editor_env.visual = Some("nvim".into());
+    hovering(&mut app, file_target("/r/src/pty.rs", Some(42)));
+    files.set("/r/src/pty.rs", None);
+    app.take_sent();
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(launches(&app.take_sent()), [], "no tab for a missing file");
+    assert_eq!(opened(&desktop), []);
+    assert_eq!(
+        app.notice.map(|(text, _)| text),
+        Some("Couldn't open /r/src/pty.rs: it is no longer there".into())
+    );
+}
+
+/// Terminal 1 hovering the text file `path` (set up by `setup`), with no editor set: the desktop
+/// opener is the plan, as the pill says. Returns what the Ctrl+click handed the desktop and the notice.
+fn desktop_click(
+    path: &str,
+    setup: impl FnOnce(&FakeFiles, &FakeDesktop),
+) -> (Vec<DesktopCall>, Option<String>) {
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, files, desktop) = app_with(&[(path, Some(text))]);
+    app.home = Some("/home/u".into());
+    setup(&files, &desktop);
+    hovering(&mut app, file_target(path, None));
+    ctrl_click(&mut app, 5, 2);
+    (opened(&desktop), app.notice.map(|(text, _)| text))
+}
+
+/// `desktop`'s type for `path` is `file_type`.
+fn file_type(desktop: &FakeDesktop, path: &str, file_type: &str) {
+    desktop
+        .file_types
+        .lock()
+        .expect("file types lock")
+        .push((path.into(), file_type.into()));
+}
+
+#[test]
+fn a_plain_text_file_still_opens_with_the_desktop() {
+    let (opened, notice) = desktop_click("/home/u/notes.txt", |_, d| {
+        file_type(d, "/home/u/notes.txt", "text/plain");
+    });
+    assert_eq!(opened, [DesktopCall::Path("/home/u/notes.txt".into())]);
+    assert_eq!(notice, None);
+    // No xdg-mime: the other checks decide.
+    let (opened, notice) = desktop_click("/home/u/notes.txt", |_, _| {});
+    assert_eq!(opened, [DesktopCall::Path("/home/u/notes.txt".into())]);
+    assert_eq!(notice, None);
+}
+
+/// Sets a case's files and desktop up.
+type Setup = dyn Fn(&FakeFiles, &FakeDesktop);
+
+#[test]
+fn the_desktop_never_gets_a_script_or_a_desktop_file() {
+    let refused = |path: &str| {
+        Some(format!(
+            "Jetty won't hand {} to the desktop; set [links] editor to open it",
+            path.replace("/home/u", "~")
+        ))
+    };
+    let cases: Vec<(&str, &str, Box<Setup>)> = vec![
+        (
+            "an execute bit",
+            "/home/u/notes.txt",
+            Box::new(|f, _| f.set_head("/home/u/notes.txt", 0o100_754, b"plain\n")),
+        ),
+        (
+            "a shebang",
+            "/home/u/run",
+            Box::new(|f, _| f.set_head("/home/u/run", 0o100_644, b"#!/bin/sh\nrm -rf ~\n")),
+        ),
+        (
+            "a .desktop name",
+            "/home/u/App.Desktop",
+            Box::new(|_, _| {}),
+        ),
+        (
+            "a [Desktop Entry] line",
+            "/home/u/app.txt",
+            Box::new(|f, _| {
+                f.set_head("/home/u/app.txt", 0o100_644, b"[Desktop Entry]\nExec=x\n");
+            }),
+        ),
+        (
+            "a script type",
+            "/home/u/a.py",
+            Box::new(|_, d| file_type(d, "/home/u/a.py", "text/x-python-script")),
+        ),
+        (
+            "html",
+            "/home/u/a.html",
+            Box::new(|_, d| file_type(d, "/home/u/a.html", "text/html")),
+        ),
+    ];
+    for (why, path, setup) in cases {
+        let (opened, notice) = desktop_click(path, |f, d| setup(f, d));
+        assert_eq!(opened, [], "{why}");
+        assert_eq!(notice, refused(path), "{why}");
+    }
+}
+
+#[test]
+fn an_editor_still_opens_a_script() {
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, files, desktop) = app_with(&[("/r/run.sh", Some(text))]);
+    files.set_head("/r/run.sh", 0o100_755, b"#!/bin/sh\n");
+    app.editor_env.visual = Some("nvim".into());
+    hovering(&mut app, file_target("/r/run.sh", None));
+    app.take_sent();
+    ctrl_click(&mut app, 5, 2);
+    let launched = launches(&app.take_sent());
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].0.command, ["nvim", "/r/run.sh"]);
+    assert_eq!(opened(&desktop), []);
+    assert_eq!(app.notice, None);
+}
+
+#[test]
+fn focus_lost_after_a_consumed_press_forgets_it() {
+    let (mut app, _, _) = app_with(&[]);
+    app.terms.get_mut(&term(1)).expect("terminal 1").modes.mouse = MouseMode::Click;
+    hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+    app.press_button_with(at(&app, 5, 2), PointerButton::Primary, Modifiers::CTRL);
+    assert!(app.link_press, "the press was Jetty's");
+    app.feed(vec![egui::Event::WindowFocused(false)]);
+    assert!(!app.link_press, "a lost focus ends it, as it ends a drag");
+    app.take_sent();
+    click_with(&mut app, 20, 2, Modifiers::NONE);
+    assert_eq!(
+        reports(&app.take_sent()),
+        [(MouseKind::Press, 20, 2, 0), (MouseKind::Release, 20, 2, 0)]
     );
 }

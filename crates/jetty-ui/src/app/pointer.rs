@@ -62,6 +62,8 @@ impl ClientApp {
         let released = released_in(&self.events, PointerButton::Primary);
         if (!primary_down && !released) || focus_lost {
             self.end_drags();
+            // A Ctrl+click whose release was lost: no later release is its.
+            self.link_press = false;
         }
         // Pressing or releasing Ctrl with the pointer still arms or disarms the link under it.
         self.link_ctrl(mods.ctrl);

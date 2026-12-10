@@ -210,3 +210,46 @@ fn a_path_through_a_file_is_none() {
     std::fs::write(&file, "x").expect("write");
     assert_eq!(LocalFiles.facts(&file.join("child")).expect("facts"), None);
 }
+
+#[test]
+fn the_head_has_the_mode_and_first_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("run.sh");
+    let mut bytes = b"#!/bin/sh\n".to_vec();
+    bytes.resize(20_000, b'x');
+    std::fs::write(&path, &bytes).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o751)).expect("chmod");
+    let head = LocalFiles.head(&path).expect("head").expect("a file");
+    assert_eq!(head.mode & 0o777, 0o751);
+    assert_eq!(head.head.len(), 8192, "as much as a sniff reads");
+    assert!(head.head.starts_with(b"#!/bin/sh"));
+}
+
+#[test]
+fn a_missing_file_a_folder_or_a_fifo_has_no_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        LocalFiles.head(&dir.path().join("gone")).expect("head"),
+        None
+    );
+    assert_eq!(LocalFiles.head(dir.path()).expect("head"), None);
+    let fifo = dir.path().join("fifo");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .expect("mkfifo");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(LocalFiles.head(&fifo).map(|h| h.is_none()));
+    });
+    let none = rx
+        .recv_timeout(Duration::from_millis(100))
+        .expect("head blocked")
+        .expect("head");
+    assert!(none, "a FIFO has no head");
+}

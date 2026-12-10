@@ -381,6 +381,17 @@ pub(crate) fn open_failure_notice(
     text
 }
 
+/// The notice for a text file the desktop opener is not given (a script, a `.desktop` file or an
+/// executable): "Jetty won't hand {path} to the desktop; set [links] editor to open it", the path
+/// escaped and shortened as the pill shows it.
+#[must_use]
+pub(crate) fn not_for_desktop_notice(path: &str, home: Option<&str>) -> String {
+    let mut text = String::from("Jetty won't hand ");
+    push_shown(&mut text, &shorten_home(path, home));
+    text.push_str(" to the desktop; set [links] editor to open it");
+    text
+}
+
 /// What opens a file a link names, as the pill says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opener<'a> {

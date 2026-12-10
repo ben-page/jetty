@@ -4,8 +4,8 @@
 //!
 //! Plain hover only underlines. With Ctrl held the link is armed: its text and underline take the
 //! accent, the pointer is a hand, and a pill under its first cell says what Ctrl+click will open.
-//! Ctrl+click opens it ([`ClientApp::open_link`]) by the same plan the pill showed: a terminal editor
-//! in a new tab (a `Launch`), anything else through the worker.
+//! Ctrl+click opens it ([`ClientApp::open_link`]) by the same plan the pill showed, through the
+//! worker; a terminal editor's new tab (a `Launch`) is sent once the worker has checked its file.
 //! Nothing here touches the file system or the desktop: the worker does.
 
 use std::sync::Arc;
@@ -19,9 +19,11 @@ use jetty_protocol::{
 };
 
 use super::ClientApp;
-use super::link_worker::{Job, Open, Origin, Reply};
+use super::link_worker::{Job, Open, OpenFailure, Origin, Reply};
 use crate::chrome::{ChromeColors, medium};
-use crate::links::{Answer, Hover, Opener, PillText, open_failure_notice, pill_text};
+use crate::links::{
+    Answer, Hover, Opener, PillText, not_for_desktop_notice, open_failure_notice, pill_text,
+};
 use crate::term_view::range_cells;
 
 /// Space between the pill and the link's cell, in points.
@@ -181,11 +183,34 @@ impl ClientApp {
                         self.ctx.request_repaint();
                     }
                 }
+                Reply::Opened {
+                    open: Open::InTab { argv, term, .. },
+                    origin: Origin::Link,
+                    result: Ok(()),
+                } => {
+                    // `profile` names a configured profile (Recently closed reopens by it), so an
+                    // editor's name stays out of it.
+                    let mut spec = LaunchSpec::default();
+                    spec.command = argv;
+                    spec.cwd = LaunchCwd::FromTerminal(term);
+                    self.send(ClientMsg::Launch {
+                        spec,
+                        place: LaunchPlace::NewTab,
+                    });
+                }
                 Reply::Opened { result: Ok(()), .. } => {}
                 Reply::Opened {
                     open,
                     origin: Origin::Link,
-                    result: Err(e),
+                    result: Err(OpenFailure::NotForDesktop),
+                } => {
+                    let notice = not_for_desktop_notice(open.target(), self.home.as_deref());
+                    self.show_notice(notice);
+                }
+                Reply::Opened {
+                    open,
+                    origin: Origin::Link,
+                    result: Err(OpenFailure::Failed(e)),
                 } => {
                     let path = !matches!(open, Open::Url(_));
                     let notice = open_failure_notice(open.target(), path, &e, self.home.as_deref());
@@ -270,8 +295,9 @@ impl ClientApp {
 
     /// Opens `hover`'s link (a Ctrl+click on it), as its pill says:
     /// - a URL: the browser, through the worker;
-    /// - a text file: the plan's editor in a new tab in the clicked terminal's folder, or detached
-    ///   through the worker, or the desktop opener through the worker;
+    /// - a text file: the plan's editor in a new tab in the clicked terminal's folder (sent once the
+    ///   worker has checked the file), or detached through the worker, or the desktop opener through
+    ///   the worker (never for a script, a `.desktop` file or an executable);
     /// - an image, audio or video file, or a folder: the desktop opener, through the worker;
     /// - any other file, or a refused link: nothing.
     ///
@@ -282,18 +308,11 @@ impl ClientApp {
             (LinkTargetView::Url(url), _) => Open::Url(url.clone()),
             (LinkTargetView::File { path, .. }, Some(FileKind::Text)) => {
                 match self.text_plan(hover) {
-                    Some(OpenPlan::InTab { argv, .. }) => {
-                        // `profile` names a configured profile (Recently closed reopens by it), so
-                        // an editor's name stays out of it.
-                        let mut spec = LaunchSpec::default();
-                        spec.command = argv;
-                        spec.cwd = LaunchCwd::FromTerminal(hover.term);
-                        self.send(ClientMsg::Launch {
-                            spec,
-                            place: LaunchPlace::NewTab,
-                        });
-                        return;
-                    }
+                    Some(OpenPlan::InTab { argv, .. }) => Open::InTab {
+                        argv,
+                        file: path.clone(),
+                        term: hover.term,
+                    },
                     Some(OpenPlan::Detached { argv, .. }) => Open::Editor {
                         argv,
                         file: path.clone(),

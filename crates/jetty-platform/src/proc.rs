@@ -529,6 +529,13 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
     }
 }
 
+/// The permission bits of `meta` (`st_mode`: the file type and the `0o7777` permissions).
+#[must_use]
+pub fn mode_bits(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode()
+}
+
 /// The UTF-8 entry names of the folder open as `dir`, without `.` and `..`, in no particular
 /// order; a name that is not UTF-8 is skipped. Read from the open handle, so the folder listed is
 /// the one that was opened and checked.

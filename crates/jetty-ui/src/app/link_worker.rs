@@ -5,9 +5,11 @@
 //!
 //! The window sends [`Job`]s and drains [`Reply`]s each frame; the thread wakes the window after each
 //! reply. Every `Desktop` call the window makes goes through here: opening a link or the user guides
-//! is a [`Job::Open`], and its outcome comes back as a [`Reply::Opened`]. Before a file goes to the
-//! desktop the worker checks it again ([`Open`]), so a file deleted or changed since its hover fails
-//! with an error instead of reaching the opener.
+//! is a [`Job::Open`], and its outcome comes back as a [`Reply::Opened`]. Before a file opens the
+//! worker checks it again ([`Open`]), so a file deleted or changed since its hover fails with an error
+//! instead of opening; a text file reaches the desktop opener only if it is no script, `.desktop`
+//! file or executable ([`desktop_refusal`]). A terminal editor's tab is checked here too, and the
+//! window sends its `Launch` on the reply.
 //!
 //! Tests build the worker [`inline`](LinkWorker::inline): a job runs when it is sent and its reply
 //! waits in the channel, so a test drains it deterministically.
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_platform::{Desktop, DesktopApp};
-use jetty_preview::{FileFacts, FileKind, FileReader};
+use jetty_preview::{FileFacts, FileKind, FileReader, desktop_refusal};
 use jetty_protocol::TerminalId;
 
 /// How long a file's facts are reused: a file written after a check becomes a link this soon.
@@ -53,6 +55,17 @@ pub(super) enum Open {
         /// The text file.
         file: String,
     },
+    /// A terminal editor's `argv` on the text file `file`, for a new tab in `term`'s folder. The
+    /// worker only checks `file` again (as for [`Open::Path`]); on success the window sends the
+    /// `Launch`.
+    InTab {
+        /// Program and arguments, `file` one of them.
+        argv: Vec<String>,
+        /// The text file.
+        file: String,
+        /// The clicked terminal, whose folder the tab starts in.
+        term: TerminalId,
+    },
 }
 
 impl Open {
@@ -61,7 +74,32 @@ impl Open {
         match self {
             Self::Url(url) => url,
             Self::Path { path, .. } => path,
-            Self::Editor { file, .. } => file,
+            Self::Editor { file, .. } | Self::InTab { file, .. } => file,
+        }
+    }
+}
+
+/// Why a [`Job::Open`] did not open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum OpenFailure {
+    /// It failed; the error's text.
+    Failed(String),
+    /// A text file that is a script, a `.desktop` file or an executable: never handed to the desktop
+    /// opener (an editor may open it).
+    NotForDesktop,
+}
+
+impl From<io::Error> for OpenFailure {
+    fn from(e: io::Error) -> Self {
+        Self::Failed(e.to_string())
+    }
+}
+
+impl std::fmt::Display for OpenFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(e) => f.write_str(e),
+            Self::NotForDesktop => f.write_str("Jetty won't hand it to the desktop"),
         }
     }
 }
@@ -126,8 +164,8 @@ pub(super) enum Reply {
         open: Open,
         /// The job's origin.
         origin: Origin,
-        /// The error's text when it failed.
-        result: Result<(), String>,
+        /// Why it did not open, when it did not.
+        result: Result<(), OpenFailure>,
     },
 }
 
@@ -139,7 +177,9 @@ impl Reply {
             Job::Open { open, origin } => Some(Self::Opened {
                 open,
                 origin,
-                result: Err("Jetty's link worker is not running".to_owned()),
+                result: Err(OpenFailure::Failed(
+                    "Jetty's link worker is not running".to_owned(),
+                )),
             }),
         }
     }
@@ -202,7 +242,7 @@ impl WorkerCore {
                 }
             }
             Job::Open { open, origin } => {
-                let result = self.open(&open, now).map_err(|e| e.to_string());
+                let result = self.open(&open, now);
                 Reply::Opened {
                     open,
                     origin,
@@ -212,21 +252,47 @@ impl WorkerCore {
         }
     }
 
-    /// Opens `open` on the desktop, a file only once checked again at `now`.
-    fn open(&mut self, open: &Open, now: Instant) -> io::Result<()> {
+    /// Opens `open` on the desktop, a file only once checked again at `now`. An `InTab` is only
+    /// checked: the window launches it.
+    fn open(&mut self, open: &Open, now: Instant) -> Result<(), OpenFailure> {
         match open {
-            Open::Url(url) if is_web_url(url) => self.desktop.open_url(url),
-            Open::Url(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Jetty opens http and https addresses only",
+            Open::Url(url) if is_web_url(url) => Ok(self.desktop.open_url(url)?),
+            Open::Url(_) => Err(OpenFailure::Failed(
+                "Jetty opens http and https addresses only".to_owned(),
             )),
             Open::Path { path, kind } => {
                 self.check_again(path, *kind, now)?;
-                self.desktop.open_path(Path::new(path))
+                if *kind == FileKind::Text {
+                    self.check_for_desktop(path)?;
+                }
+                Ok(self.desktop.open_path(Path::new(path))?)
             }
             Open::Editor { argv, file } => {
                 self.check_again(file, FileKind::Text, now)?;
-                self.desktop.spawn_detached(argv)
+                Ok(self.desktop.spawn_detached(argv)?)
+            }
+            Open::InTab { file, .. } => Ok(self.check_again(file, FileKind::Text, now)?),
+        }
+    }
+
+    /// Requires the text file `path` to be safe for the desktop opener: no execute bit, no `#!`,
+    /// no `.desktop` name or `[Desktop Entry]` line, and a plain text type by `xdg-mime` when it
+    /// answers ([`desktop_refusal`]).
+    fn check_for_desktop(&self, path: &str) -> Result<(), OpenFailure> {
+        let head = self
+            .files
+            .head(Path::new(path))
+            .map_err(|e| OpenFailure::Failed(e.to_string()))?
+            .ok_or_else(|| OpenFailure::Failed("it is no longer there".to_owned()))?;
+        let file_type = self.desktop.file_type(Path::new(path));
+        let name = Path::new(path)
+            .file_name()
+            .map_or_else(Default::default, |n| n.to_string_lossy());
+        match desktop_refusal(head.mode, &head.head, &name, file_type.as_deref()) {
+            None => Ok(()),
+            Some(why) => {
+                tracing::debug!(?why, "a text file was not handed to the desktop");
+                Err(OpenFailure::NotForDesktop)
             }
         }
     }
@@ -402,257 +468,4 @@ impl LinkWorker {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::test_support::{DesktopCall, FakeDesktop, FakeFiles};
-    use super::*;
-
-    fn text() -> FileFacts {
-        FileFacts {
-            kind: FileKind::Text,
-            mime: Some("text/plain".into()),
-        }
-    }
-
-    fn png() -> FileFacts {
-        FileFacts {
-            kind: FileKind::Image,
-            mime: Some("image/png".into()),
-        }
-    }
-
-    fn facts_job(path: &str) -> Job {
-        Job::Facts {
-            term: TerminalId::from(1),
-            request: 7,
-            path: path.into(),
-        }
-    }
-
-    fn app(id: &str, name: &str) -> DesktopApp {
-        DesktopApp {
-            id: id.into(),
-            name: name.into(),
-        }
-    }
-
-    #[test]
-    fn facts_are_cached_for_two_seconds() {
-        let files = FakeFiles::with(&[("/a.txt", Some(text()))]);
-        let mut core = WorkerCore::new(files.clone(), Arc::new(FakeDesktop::default()));
-        let t0 = Instant::now();
-        for t in [t0, t0 + Duration::from_millis(1999)] {
-            let Reply::Facts { facts, .. } = core.run(facts_job("/a.txt"), t) else {
-                panic!("a facts reply");
-            };
-            assert_eq!(facts, Some(text()));
-        }
-        assert_eq!(files.calls(), 1, "read once within the 2 s");
-        core.run(facts_job("/a.txt"), t0 + FACTS_TTL);
-        assert_eq!(files.calls(), 2, "read again once expired");
-    }
-
-    #[test]
-    fn the_facts_cache_is_capped() {
-        let paths: Vec<String> = (0..=FACTS_CAP).map(|n| format!("/f{n}")).collect();
-        let entries: Vec<(&str, Option<FileFacts>)> =
-            paths.iter().map(|p| (p.as_str(), Some(text()))).collect();
-        let files = FakeFiles::with(&entries);
-        let mut core = WorkerCore::new(files.clone(), Arc::new(FakeDesktop::default()));
-        let t0 = Instant::now();
-        // Every entry is fresh (well inside the 2 s), each a little newer than the last.
-        for (n, path) in paths.iter().enumerate() {
-            let at = t0 + Duration::from_micros(u64::try_from(n).expect("small"));
-            core.run(facts_job(path), at);
-        }
-        assert_eq!(core.facts.len(), FACTS_CAP, "held to the cap");
-        assert_eq!(files.calls(), FACTS_CAP + 1);
-        let later = t0 + Duration::from_millis(10);
-        core.run(facts_job(&paths[FACTS_CAP]), later);
-        assert_eq!(files.calls(), FACTS_CAP + 1, "the newest is still cached");
-        core.run(facts_job(&paths[0]), later);
-        assert_eq!(files.calls(), FACTS_CAP + 2, "the oldest made room");
-    }
-
-    #[test]
-    fn an_unreadable_file_has_no_facts() {
-        let files = FakeFiles::with(&[]);
-        let mut core = WorkerCore::new(files, Arc::new(FakeDesktop::default()));
-        let reply = core.run(facts_job("/nope"), Instant::now());
-        assert_eq!(
-            reply,
-            Reply::Facts {
-                term: TerminalId::from(1),
-                request: 7,
-                facts: None,
-                app: None
-            }
-        );
-    }
-
-    #[test]
-    fn the_text_app_is_asked_once_and_media_apps_once_per_type() {
-        let files = FakeFiles::with(&[
-            ("/a.txt", Some(text())),
-            ("/b.txt", Some(text())),
-            ("/c.png", Some(png())),
-        ]);
-        let desktop = FakeDesktop::default();
-        desktop.apps.lock().expect("apps lock").extend([
-            ("text/plain".to_owned(), app("org.kde.kate.desktop", "Kate")),
-            (
-                "image/png".to_owned(),
-                app("org.kde.gwenview.desktop", "Gwenview"),
-            ),
-        ]);
-        let mut core = WorkerCore::new(files, Arc::new(desktop.clone()));
-        let now = Instant::now();
-        let app_of = |r: Reply| match r {
-            Reply::Facts { app, .. } => app.map(|a| a.name),
-            Reply::Opened { .. } => panic!("a facts reply"),
-        };
-        for path in ["/a.txt", "/b.txt", "/a.txt"] {
-            assert_eq!(app_of(core.run(facts_job(path), now)), Some("Kate".into()));
-        }
-        for _ in 0..2 {
-            assert_eq!(
-                app_of(core.run(facts_job("/c.png"), now)),
-                Some("Gwenview".into())
-            );
-        }
-        let asked: Vec<_> = desktop
-            .calls()
-            .into_iter()
-            .map(|c| format!("{c:?}"))
-            .collect();
-        assert_eq!(
-            asked,
-            [r#"DefaultApp("text/plain")"#, r#"DefaultApp("image/png")"#]
-        );
-    }
-
-    #[test]
-    fn only_the_newest_file_check_runs() {
-        let mut jobs = vec![facts_job("/a"), facts_job("/b"), facts_job("/c")];
-        prune_superseded(&mut jobs);
-        assert_eq!(jobs, [facts_job("/c")]);
-    }
-
-    /// The outcome of opening `open` from a link.
-    fn open_with(core: &mut WorkerCore, open: Open) -> Result<(), String> {
-        let job = Job::Open {
-            open,
-            origin: Origin::Link,
-        };
-        match core.run(job, Instant::now()) {
-            Reply::Opened { result, .. } => result,
-            Reply::Facts { .. } => panic!("an open reply"),
-        }
-    }
-
-    #[test]
-    fn only_web_addresses_reach_the_desktop() {
-        let desktop = FakeDesktop::default();
-        let mut core = WorkerCore::new(FakeFiles::with(&[]), Arc::new(desktop.clone()));
-        for url in ["https://a.example/", "HTTP://a.example/"] {
-            assert_eq!(open_with(&mut core, Open::Url(url.into())), Ok(()));
-        }
-        for url in [
-            "ssh://box",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "https://",
-        ] {
-            assert!(
-                open_with(&mut core, Open::Url(url.into())).is_err(),
-                "{url}"
-            );
-        }
-        assert_eq!(
-            desktop.calls(),
-            [
-                DesktopCall::Url("https://a.example/".into()),
-                DesktopCall::Url("HTTP://a.example/".into())
-            ]
-        );
-    }
-
-    #[test]
-    fn a_file_is_checked_again_before_it_opens() {
-        let other = FileFacts {
-            kind: FileKind::Other,
-            mime: None,
-        };
-        let files = FakeFiles::with(&[("/a.png", Some(png())), ("/x", Some(other))]);
-        let desktop = FakeDesktop::default();
-        let mut core = WorkerCore::new(files.clone(), Arc::new(desktop.clone()));
-        let now = Instant::now();
-        // Cached by a hover's check: the open reads it again all the same.
-        core.run(facts_job("/a.png"), now);
-        let png_at = |path: &str| Open::Path {
-            path: path.into(),
-            kind: FileKind::Image,
-        };
-        assert_eq!(open_with(&mut core, png_at("/a.png")), Ok(()));
-        assert_eq!(files.calls(), 2, "read again at the click");
-        // Never an `Other` file, whatever the caller says; nor one whose kind changed.
-        let as_other = Open::Path {
-            path: "/x".into(),
-            kind: FileKind::Other,
-        };
-        assert!(open_with(&mut core, as_other).is_err());
-        assert!(open_with(&mut core, png_at("/x")).is_err());
-        let editor = Open::Editor {
-            argv: vec!["gedit".into(), "/a.png".into()],
-            file: "/a.png".into(),
-        };
-        assert!(open_with(&mut core, editor).is_err(), "not a text file");
-        assert_eq!(
-            desktop.calls(),
-            [
-                DesktopCall::DefaultApp("image/png".into()),
-                DesktopCall::Path("/a.png".into())
-            ]
-        );
-    }
-
-    #[test]
-    fn an_open_with_no_worker_fails_at_once() {
-        let (not_run, replies) = unbounded();
-        let mut worker = LinkWorker {
-            mode: Mode::Off,
-            replies,
-            not_run,
-        };
-        worker.send(facts_job("/a.txt"));
-        let open = Open::Url("https://a.example/".into());
-        worker.send(Job::Open {
-            open: open.clone(),
-            origin: Origin::UserGuides,
-        });
-        assert_eq!(
-            worker.try_recv(),
-            Some(Reply::Opened {
-                open,
-                origin: Origin::UserGuides,
-                result: Err("Jetty's link worker is not running".into())
-            })
-        );
-        assert_eq!(worker.try_recv(), None, "a file check needs no answer");
-    }
-
-    #[test]
-    fn the_thread_answers_and_wakes_the_window() {
-        let files = FakeFiles::with(&[("/a.txt", Some(text()))]);
-        let (woke_tx, woke) = unbounded();
-        let mut worker = LinkWorker::spawn(files, Arc::new(FakeDesktop::default()), move || {
-            let _ = woke_tx.send(());
-        });
-        worker.send(facts_job("/a.txt"));
-        woke.recv_timeout(Duration::from_secs(10))
-            .expect("the worker woke the window");
-        let Some(Reply::Facts { facts, .. }) = worker.try_recv() else {
-            panic!("a reply is waiting once the window is woken");
-        };
-        assert_eq!(facts, Some(text()));
-    }
-}
+mod tests;

@@ -3,10 +3,12 @@
 //! Nothing here blocks: a FIFO or a device is never opened for its content and is never a link. The reader
 //! is a trait so a remote client (#137) can answer for files on another machine.
 
+mod desktop;
 mod local;
 
 use std::path::Path;
 
+pub use desktop::{DesktopRefusal, desktop_refusal};
 pub use local::LocalFiles;
 
 /// What a path holds.
@@ -35,6 +37,15 @@ pub struct FileFacts {
     pub mime: Option<String>,
 }
 
+/// What the desktop check ([`desktop_refusal`]) needs about a regular file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHead {
+    /// Its permission bits (`st_mode`; the execute bits are `0o111`).
+    pub mode: u32,
+    /// Its first bytes, as many as a sniff reads.
+    pub head: Vec<u8>,
+}
+
 /// Why a path could not be checked.
 #[derive(thiserror::Error, Debug)]
 pub enum PreviewError {
@@ -57,4 +68,12 @@ pub trait FileReader: Send + Sync {
     /// # Errors
     /// [`PreviewError::Io`] for a failure other than a missing path.
     fn facts(&self, path: &Path) -> Result<Option<FileFacts>, PreviewError>;
+
+    /// The permission bits and first bytes of the regular file at `path`, following symlinks; read from
+    /// the file once opened, so a path that became a FIFO or a device is never read. `None`: it is not
+    /// there, or it is not a regular file.
+    ///
+    /// # Errors
+    /// [`PreviewError::Io`] for a failure other than a missing path.
+    fn head(&self, path: &Path) -> Result<Option<FileHead>, PreviewError>;
 }

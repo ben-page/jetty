@@ -33,6 +33,11 @@ pub trait Desktop: Send + Sync {
     /// The desktop's default app for `mime` (`xdg-mime query default`), with its desktop file's `Name`; `None`
     /// when there is none, the tools are missing or `mime` is not a plain `type/subtype`.
     fn default_app(&self, mime: &str) -> Option<DesktopApp>;
+
+    /// The desktop's MIME type for the file at `path` (`xdg-mime query filetype`, the path as one argument),
+    /// lowercased; `None` for a path that is not absolute, when the tools are missing or fail, or when the
+    /// answer is not a plain `type/subtype`.
+    fn file_type(&self, path: &Path) -> Option<String>;
 }
 
 /// A desktop application.
@@ -104,6 +109,24 @@ impl Desktop for XdgDesktop {
         })?;
         Some(DesktopApp { id, name })
     }
+
+    fn file_type(&self, path: &Path) -> Option<String> {
+        // An absolute path cannot be read as an option by xdg-mime.
+        if !path.is_absolute() {
+            return None;
+        }
+        let out = Command::new("xdg-mime")
+            .args(["query", "filetype"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        filetype_answer(&out.stdout)
+    }
 }
 
 /// Spawns `command` with stdio null and reaps it on a named thread so it never lingers as a zombie.
@@ -139,6 +162,15 @@ fn check_web_url(url: &str) -> io::Result<()> {
             format!("only http:// and https:// addresses can be opened, not {url:?}"),
         )),
     }
+}
+
+/// `xdg-mime query filetype`'s output as a MIME type: trimmed and lowercased, `None` unless plain.
+fn filetype_answer(stdout: &[u8]) -> Option<String> {
+    let answer = std::str::from_utf8(stdout)
+        .ok()?
+        .trim()
+        .to_ascii_lowercase();
+    is_plain_mime(&answer).then_some(answer)
 }
 
 /// `type/subtype` of letters, digits and `. + -` (no leading `-`), nothing else.
@@ -229,6 +261,29 @@ mod tests {
     fn open_path_refuses_a_relative_path() {
         let err = XdgDesktop.open_path(Path::new("-x")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn file_type_refuses_a_relative_path() {
+        // `-x` would be an option to xdg-mime: refused before anything runs.
+        assert_eq!(XdgDesktop.file_type(Path::new("-x")), None);
+        // The crate's own manifest is there (tests run in the crate's folder), yet relative.
+        assert_eq!(XdgDesktop.file_type(Path::new("Cargo.toml")), None);
+    }
+
+    #[test]
+    fn file_type_answers_are_plain_mime_types() {
+        assert_eq!(
+            filetype_answer(b"text/plain\n").as_deref(),
+            Some("text/plain")
+        );
+        assert_eq!(
+            filetype_answer(b"Text/X-ShellScript\n").as_deref(),
+            Some("text/x-shellscript")
+        );
+        for bad in [&b""[..], b"text/plain; charset=x\n", b"\xff/x", b"a/b c"] {
+            assert_eq!(filetype_answer(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

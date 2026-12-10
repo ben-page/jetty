@@ -4,9 +4,9 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use infer::MatcherType;
-use jetty_platform::open_regular;
+use jetty_platform::{mode_bits, open_regular};
 
-use crate::{FileFacts, FileKind, FileReader, PreviewError};
+use crate::{FileFacts, FileHead, FileKind, FileReader, PreviewError};
 
 /// How much of a file is sniffed.
 const SNIFF_BYTES: u64 = 8192;
@@ -44,24 +44,41 @@ impl FileReader for LocalFiles {
             return Ok(None);
         }
         // The open re-checks the type: the path may have become a FIFO since the stat.
-        let file = match open_regular(path) {
-            Ok(file) => file,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(io_err(e)),
-        };
-        let mut head = Vec::new();
-        file.take(SNIFF_BYTES)
-            .read_to_end(&mut head)
-            .map_err(io_err)?;
-        Ok(Some(sniff(&head)))
+        Ok(read_head(path)?.map(|h| sniff(&h.head)))
     }
+
+    fn head(&self, path: &Path) -> Result<Option<FileHead>, PreviewError> {
+        read_head(path)
+    }
+}
+
+/// The mode and first [`SNIFF_BYTES`] of the regular file at `path`, both from the opened file. `None`
+/// when it is not there or not a regular file (a FIFO or a device is never read).
+fn read_head(path: &Path) -> Result<Option<FileHead>, PreviewError> {
+    let io_err = |source| PreviewError::Io {
+        path: path.display().to_string(),
+        source,
+    };
+    let file = match open_regular(path) {
+        Ok(file) => file,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput
+                    | io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(io_err(e)),
+    };
+    let mode = mode_bits(&file.metadata().map_err(io_err)?);
+    let mut head = Vec::new();
+    file.take(SNIFF_BYTES)
+        .read_to_end(&mut head)
+        .map_err(io_err)?;
+    Ok(Some(FileHead { mode, head }))
 }
 
 /// Classifies the first bytes of a regular file. Text wins over magic numbers: infer's weak matchers take

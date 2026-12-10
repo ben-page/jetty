@@ -66,7 +66,7 @@ use egui::{
 use jetty_config::{Loaded, SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use jetty_platform::{Desktop, DesktopApp};
-use jetty_preview::{FileFacts, FileReader, PreviewError};
+use jetty_preview::{FileFacts, FileHead, FileReader, PreviewError};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView,
     TerminalId, WorkspaceView,
@@ -120,12 +120,15 @@ pub(super) enum DesktopCall {
     Spawn(Vec<String>),
     /// `default_app`, with the MIME type asked about.
     DefaultApp(String),
+    /// `file_type`, with the path asked about.
+    FileType(std::path::PathBuf),
 }
 
 /// A [`Desktop`] that records its calls instead of opening anything.
 ///
 /// `fail` makes `open_url`, `open_path` and `spawn_detached` return an error (a `NotFound` with that text);
-/// `apps` answers `default_app` by MIME type. Clones share the same record.
+/// `apps` answers `default_app` by MIME type, and `file_types` answers `file_type` by path (`None`
+/// otherwise, as with no `xdg-mime`). Clones share the same record.
 #[derive(Clone, Default)]
 pub(super) struct FakeDesktop {
     /// Every call, in order.
@@ -134,6 +137,8 @@ pub(super) struct FakeDesktop {
     pub(super) fail: Arc<Mutex<Option<String>>>,
     /// The default app for each MIME type.
     pub(super) apps: Arc<Mutex<Vec<(String, DesktopApp)>>>,
+    /// The desktop's type for each path.
+    pub(super) file_types: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl FakeDesktop {
@@ -173,17 +178,34 @@ impl Desktop for FakeDesktop {
         let apps = self.apps.lock().expect("apps lock");
         apps.iter().find(|(m, _)| m == mime).map(|(_, a)| a.clone())
     }
+
+    fn file_type(&self, path: &Path) -> Option<String> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(DesktopCall::FileType(path.to_owned()));
+        let types = self.file_types.lock().expect("file types lock");
+        types
+            .iter()
+            .find(|(p, _)| Path::new(p) == path)
+            .map(|(_, t)| t.clone())
+    }
 }
 
-/// A [`FileReader`] answering from a table of paths, counting its calls; a path not in the table is
-/// unreadable (an error).
+/// A [`FileReader`] answering from a table of paths, counting its `facts` calls; a path not in the
+/// table is unreadable (an error). A path the table has facts for has a head: the one
+/// [`FakeFiles::set_head`] gave it, else [`FakeFiles::PLAIN`] (mode 0644, plain text).
 #[derive(Default)]
 pub(super) struct FakeFiles {
     table: Mutex<Vec<(String, Option<FileFacts>)>>,
+    heads: Mutex<Vec<(String, FileHead)>>,
     calls: Mutex<usize>,
 }
 
 impl FakeFiles {
+    /// The head of a file the table has facts for and no head was set for.
+    pub(super) const PLAIN: (u32, &'static [u8]) = (0o100_644, b"plain text\n");
+
     /// A reader answering `entries` (path, facts).
     pub(super) fn with(entries: &[(&str, Option<FileFacts>)]) -> Arc<Self> {
         Arc::new(Self {
@@ -193,8 +215,22 @@ impl FakeFiles {
                     .map(|(p, f)| ((*p).to_owned(), f.clone()))
                     .collect(),
             ),
+            heads: Mutex::new(Vec::new()),
             calls: Mutex::new(0),
         })
+    }
+
+    /// Gives `path` the permission bits `mode` and first bytes `head`.
+    pub(super) fn set_head(&self, path: &str, mode: u32, head: &[u8]) {
+        let mut heads = self.heads.lock().expect("heads lock");
+        heads.retain(|(p, _)| p != path);
+        heads.push((
+            path.to_owned(),
+            FileHead {
+                mode,
+                head: head.to_vec(),
+            },
+        ));
     }
 
     /// Makes `path` answer `facts` from now on (a file written, changed or deleted).
@@ -221,6 +257,31 @@ impl FileReader for FakeFiles {
                 source: io::Error::other("unreadable"),
             }),
         }
+    }
+
+    fn head(&self, path: &Path) -> Result<Option<FileHead>, PreviewError> {
+        let there = self
+            .table
+            .lock()
+            .expect("table lock")
+            .iter()
+            .any(|(p, f)| Path::new(p) == path && f.is_some());
+        if !there {
+            return Ok(None);
+        }
+        let heads = self.heads.lock().expect("heads lock");
+        Ok(Some(
+            heads
+                .iter()
+                .find(|(p, _)| Path::new(p) == path)
+                .map_or_else(
+                    || FileHead {
+                        mode: Self::PLAIN.0,
+                        head: Self::PLAIN.1.to_vec(),
+                    },
+                    |(_, h)| h.clone(),
+                ),
+        ))
     }
 }
 
