@@ -1,7 +1,6 @@
 //! Ports implemented by adapter crates.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::agent::AdapterId;
 use crate::client_state::ClientState;
@@ -54,7 +53,7 @@ pub trait ClientStateStore {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextRetry {
     /// The time left until the provider would try again; the host asks no sooner.
-    pub after: Duration,
+    pub after: std::time::Duration,
 }
 
 /// Finds context facts about a folder (git today). Implemented by adapter crates.

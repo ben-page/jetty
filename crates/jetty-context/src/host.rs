@@ -344,9 +344,8 @@ impl Host {
                     tracked.last_resolve = Some(started);
                     let (ctx, watch) = match resolved {
                         Resolved::Known(ctx, watch) => (ctx, watch),
-                        Resolved::Unknown(after) => {
-                            let wait = after.max(self.cfg.refresh_min);
-                            tracked.retry_at = Instant::now().checked_add(wait);
+                        Resolved::Unknown(at) => {
+                            tracked.retry_at = at;
                             continue;
                         }
                     };
@@ -415,7 +414,8 @@ impl Host {
             }
         }
         if let Some(after) = unknown {
-            return Resolved::Unknown(after);
+            // One deadline for every terminal in this folder, so they are due in the same drain.
+            return Resolved::Unknown(Instant::now().checked_add(after.max(self.cfg.refresh_min)));
         }
         watch.sort_unstable();
         watch.dedup();
@@ -428,8 +428,8 @@ impl Host {
 enum Resolved {
     /// The context, and the files whose change makes it stale.
     Known(TerminalContext, Vec<String>),
-    /// At least one provider could not tell; ask again after this long.
-    Unknown(Duration),
+    /// At least one provider could not tell; ask again then (never sooner than `refresh_min` after now).
+    Unknown(Option<Instant>),
 }
 
 /// Adds `job` unless it is already owed.
@@ -801,16 +801,83 @@ mod tests {
             ..Setup::default()
         }
         .start();
-        rig.set_unknown("a", Some(Duration::from_millis(500)));
+        rig.set_unknown("a", Some(Duration::from_millis(400)));
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
         assert_eq!(rig.call(), "/f/a");
         for _ in 0..5 {
             rig.host.refresh(term(1));
         }
-        // Five refreshes make one trailing resolve at the end of the interval (200 ms), not five.
+        // The lookup is known again before the trailing resolve. Five refreshes make that one resolve, at the
+        // end of the interval (200 ms), and it ends the retry owed at 400 ms: no second resolve follows.
+        rig.set_unknown("a", None);
         assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(1)), ctx("a")));
         rig.no_call();
+    }
+
+    #[test]
+    fn two_terminals_in_one_folder_share_each_retry() {
+        let mut rig = Setup {
+            folders: vec!["a", "x"],
+            gated: true,
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        rig.set_unknown("a", Some(SOON));
+        // A probe holds the host at the gate so both locates are one drain.
+        rig.host.locate(ContextKey::Probe(1), "/f/x".to_owned());
+        assert_eq!(rig.call(), "/f/x");
+        for n in 1..=2 {
+            rig.host
+                .locate(ContextKey::Terminal(term(n)), "/f/a".to_owned());
+        }
+        drop(rig.gate.take());
+        rig.answer(); // the probe
+        assert_eq!(rig.call(), "/f/a"); // one resolve for both
+        rig.set_unknown("a", None);
+        // Both are due at the same instant: the retry is one resolve that answers both.
+        assert_eq!(rig.call(), "/f/a");
+        rig.answer();
+        rig.answer();
+        rig.no_call();
+    }
+
+    /// Never knows: every lookup is unknown after 50 ms.
+    struct Unsure;
+
+    impl ContextProvider for Unsure {
+        fn id(&self) -> &'static str {
+            "unsure"
+        }
+
+        fn resolve(&mut self, _: &str) -> Result<Option<ContextFact>, ContextRetry> {
+            Err(ContextRetry { after: SOON })
+        }
+
+        fn watch(&self, _: &ContextFact) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn terminals_resolved_together_get_one_retry_deadline() {
+        let (tx, _rx) = unbounded();
+        let mut host = super::Host::new(
+            vec![Box::new(Unsure)],
+            Arc::new(ChannelSink(tx)),
+            fast_poll(),
+        );
+        let mut jobs = Vec::new();
+        for n in 1..=3 {
+            let msg = super::Msg::Locate(ContextKey::Terminal(term(n)), "/f/a".to_owned());
+            host.apply(msg, std::time::Instant::now(), &mut jobs);
+        }
+        host.resolve_all(jobs);
+        let at: Vec<_> = (1..=3).map(|n| host.terminals[&term(n)].retry_at).collect();
+        assert!(at[0].is_some(), "a retry is owed");
+        assert!(at.iter().all(|a| *a == at[0]), "{at:?}");
     }
 
     #[test]
