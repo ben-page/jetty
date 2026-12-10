@@ -33,18 +33,23 @@ pub(crate) enum HeadRef {
 
 /// The discovery call's output: the git dir, the common dir, `true|false`
 /// bare, `true|false` inside a work tree, then the toplevel when inside a
-/// work tree. Lines after those are ignored. `None` if a line is missing, a
-/// flag is not `true` or `false`, or a path is not absolute.
+/// work tree. Exactly those lines and no others: a path holding a newline
+/// shifts the lines, so any other count is not understood. `None` if a flag
+/// is not `true` or `false` or a path is not absolute.
 pub(crate) fn parse_rev_parse(stdout: &str) -> Option<Discovery> {
-    let mut lines = stdout.lines();
-    let git_dir = absolute(lines.next()?)?;
-    let common_dir = absolute(lines.next()?)?;
-    let bare = flag(lines.next()?)?;
-    let inside = flag(lines.next()?)?;
-    let worktree = if inside {
-        Some(absolute(lines.next()?)?)
-    } else {
-        None
+    let lines: Vec<&str> = stdout.lines().collect();
+    let (&[git_dir, common_dir, bare, inside], top) = match lines.as_slice() {
+        [a, b, c, d] => (&[*a, *b, *c, *d], None),
+        [a, b, c, d, top] => (&[*a, *b, *c, *d], Some(*top)),
+        _ => return None,
+    };
+    let git_dir = absolute(git_dir)?;
+    let common_dir = absolute(common_dir)?;
+    let bare = flag(bare)?;
+    let worktree = match (flag(inside)?, top) {
+        (true, Some(top)) => Some(absolute(top)?),
+        (false, None) => None,
+        _ => return None,
     };
     Some(Discovery {
         git_dir,
@@ -138,9 +143,32 @@ mod tests {
         assert_eq!(parse_rev_parse("r/.git\n/r/.git\nfalse\ntrue\n/r\n"), None);
         assert_eq!(parse_rev_parse("/r/.git\n/r/.git\nfalse\ntrue\nr\n"), None);
         assert_eq!(parse_rev_parse(""), None);
-        // Anything after the lines asked for is ignored.
-        let extra = format!("{five}junk\nmore junk\n");
-        assert_eq!(parse_rev_parse(&extra), parse_rev_parse(five));
+    }
+
+    #[test]
+    fn a_newline_in_a_path_is_not_understood() {
+        let five = "/r/.git\n/r/.git\nfalse\ntrue\n/r\n";
+        assert!(parse_rev_parse(five).is_some());
+        // An extra line before, between and after the expected ones.
+        for shifted in [
+            "/x\n/r/.git\n/r/.git\nfalse\ntrue\n/r\n",
+            "/r/.git\n/x\n/r/.git\nfalse\ntrue\n/r\n",
+            "/r/.git\n/r/.git\nfalse\ntrue\n/r\n/x\n",
+            "/r/.git\n/r/.git\nfalse\ntrue\n/r\njunk\n",
+        ] {
+            assert_eq!(parse_rev_parse(shifted), None, "{shifted:?}");
+        }
+        // A trailing blank line, a short output.
+        assert_eq!(parse_rev_parse(&format!("{five}\n")), None);
+        assert_eq!(parse_rev_parse("/r/.git\n/r/.git\nfalse\n"), None);
+        // A bare repository has four lines; a fifth is shifted.
+        assert!(parse_rev_parse("/x\n/x\ntrue\nfalse\n").is_some());
+        assert_eq!(parse_rev_parse("/x\n/x\ntrue\nfalse\n/x\n"), None);
+        // A work tree flag with no toplevel, or a toplevel with no flag.
+        assert_eq!(
+            parse_rev_parse("/r/.git\n/r/.git\nfalse\nfalse\n/r\n"),
+            None
+        );
     }
 
     #[test]

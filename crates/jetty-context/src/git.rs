@@ -12,7 +12,6 @@ mod runner;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -309,17 +308,15 @@ impl ContextProvider for GitProvider {
 /// over-long file is seen as such); `None` if it is not a readable file.
 fn read_head(git_dir: &str) -> Option<Vec<u8>> {
     let path = Path::new(git_dir).join("HEAD");
-    // Not a FIFO or device, whose open or read could block.
-    if !std::fs::metadata(&path).ok()?.is_file() {
+    // One non-blocking open (a FIFO never waits), then every check is of
+    // the open file, not of whatever the path names later.
+    let file = jetty_platform::open_read_nonblocking(&path).ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
     let limit = u64::try_from(MAX_HEAD_BYTES + 1).unwrap_or(u64::MAX);
     let mut bytes = Vec::new();
-    File::open(&path)
-        .ok()?
-        .take(limit)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(limit).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 

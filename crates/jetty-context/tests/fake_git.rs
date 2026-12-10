@@ -580,3 +580,82 @@ fn git_that_fails_once_sends_one_context() {
     // Nothing else follows: the failed lookup sent no empty context first and the retry adds no second one.
     assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
 }
+
+#[test]
+fn a_git_dir_with_a_newline_claims_no_other_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, _) = fake_repo(tmp.path(), "r", "ref: refs/heads/main\n");
+    // A git dir whose name holds lines that read as another repository's
+    // answer: the output has too many lines to be trusted.
+    let (other, other_git) = fake_repo(tmp.path(), "other", "ref: refs/heads/evil\n");
+    let dir = format!("{other_git}\n{other_git}\nfalse\ntrue\n{other}");
+    let program = tmp.path().join("fake-git");
+    install_script(
+        &program,
+        &format!("printf '%s\\n' '{dir}' '{dir}' false true '{root}'"),
+    );
+    let mut p = GitProvider::with_config(config(&program, &FakeClock::new()));
+    let got = p.resolve(&root);
+    assert!(got.is_err(), "a wrong repository was accepted: {got:?}");
+}
+
+/// Resolves `cwd` on a helper thread: a hang fails the test instead of
+/// stalling it.
+fn resolve_within(mut p: GitProvider, cwd: &str) -> Result<Option<ContextFact>, ContextRetry> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cwd = cwd.to_owned();
+    std::thread::spawn(move || {
+        let _ = tx.send(p.resolve(&cwd));
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("resolve blocked")
+}
+
+#[test]
+fn a_fifo_at_head_never_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, git_dir) = fake_repo(tmp.path(), "r", "x");
+    let head = format!("{git_dir}/HEAD");
+    std::fs::remove_file(&head).unwrap();
+    let ok = std::process::Command::new("mkfifo")
+        .arg(&head)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let program = tmp.path().join("fake-git");
+    install_script(&program, &discovery(&root, &git_dir));
+    let p = GitProvider::with_config(config(&program, &FakeClock::new()));
+    let got = resolve_within(p, &root);
+    assert!(
+        matches!(got, Ok(Some(ContextFact::Git(ref g))) if g.branch == Branch::Unknown),
+        "{got:?}"
+    );
+
+    // A folder at HEAD is no HEAD either.
+    let (root, git_dir) = fake_repo(tmp.path(), "d", "x");
+    let head = format!("{git_dir}/HEAD");
+    std::fs::remove_file(&head).unwrap();
+    std::fs::create_dir(&head).unwrap();
+    install_script(&program, &discovery(&root, &git_dir));
+    let p = GitProvider::with_config(config(&program, &FakeClock::new()));
+    let got = resolve_within(p, &root);
+    assert!(
+        matches!(got, Ok(Some(ContextFact::Git(ref g))) if g.branch == Branch::Unknown),
+        "{got:?}"
+    );
+
+    // A symlink to a regular file is followed.
+    let (root, git_dir) = fake_repo(tmp.path(), "s", "x");
+    let head = format!("{git_dir}/HEAD");
+    let real = tmp.path().join("real-head");
+    std::fs::write(&real, "ref: refs/heads/linked\n").unwrap();
+    std::fs::remove_file(&head).unwrap();
+    std::os::unix::fs::symlink(&real, &head).unwrap();
+    install_script(&program, &discovery(&root, &git_dir));
+    let p = GitProvider::with_config(config(&program, &FakeClock::new()));
+    let got = resolve_within(p, &root);
+    assert!(
+        matches!(got, Ok(Some(ContextFact::Git(ref g))) if g.branch == Branch::Named("linked".into())),
+        "{got:?}"
+    );
+}
