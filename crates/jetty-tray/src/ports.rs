@@ -1,9 +1,9 @@
-//! The ports the service drives: the notification service, the tray icon and the settings file. They speak the
+//! The ports the service drives: the notification service, the tray icon and the settings file and the hints record. They speak the
 //! tray's own types (`model.rs`). Their implementations on Jetty's own D-Bus client are in `dbus.rs`; the binary
-//! supplies the settings writer.
+//! supplies the settings writer and the hints store.
 
-use crate::TrayError;
 use crate::model::{Notification, TrayModel};
+use crate::{Hints, TrayError};
 
 /// The notification service.
 ///
@@ -56,6 +56,17 @@ pub trait ConfigWriter: Send {
     /// # Errors
     /// The file could not be read or written.
     fn hide_permanently(&self) -> Result<(), TrayError>;
+}
+
+/// Records the hints given.
+///
+/// Contract: called on the service's thread; it replaces a small local file and returns.
+pub trait HintStore: Send {
+    /// Records `hints` as the hints given so far.
+    ///
+    /// # Errors
+    /// The record could not be written.
+    fn save(&self, hints: Hints) -> Result<(), TrayError>;
 }
 
 /// Starts the tray icon or the notification client on demand (the bus lives in the composition root).

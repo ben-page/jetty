@@ -25,8 +25,8 @@ use jetty_config::{NotificationSettings, SettingChange, Settings};
 use jetty_dbus::{AppIdentity, Connection, Notifications};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
-    ConfigWriter, Ended, Hints, Inputs, Launch, Launcher, MenuState, NotificationEvent, ReadEnd,
-    ServiceCheck, SniTray, Starter, TrayError, TrayEvent, TrayService, check_services,
+    ConfigWriter, Ended, FileHints, Hints, Inputs, Launch, Launcher, MenuState, NotificationEvent,
+    ReadEnd, ServiceCheck, SniTray, Starter, TrayError, TrayEvent, TrayService, check_services,
     connect_tray, tray_model,
 };
 
@@ -345,7 +345,7 @@ fn main() -> anyhow::Result<ExitCode> {
         },
         settings.notifications,
         Hints::load(&hints_path),
-        hints_path,
+        Box::new(FileHints::new(hints_path)),
     );
     if let Some((notifier, tray)) = starters {
         service = service.with_starters(notifier, tray);

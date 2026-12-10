@@ -3,7 +3,7 @@
 use super::*;
 use crate::TrayError;
 use crate::fixtures::{one, term, tid};
-use crate::ports::{ConfigWriter, Notifier, Starter, TrayIcon};
+use crate::ports::{ConfigWriter, HintStore, Notifier, Starter, TrayIcon};
 use jetty_protocol::{NotificationView, StatusView, WorkspaceId};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -115,6 +115,16 @@ impl ConfigWriter for FakeWriter {
     }
 }
 
+/// A hints store that keeps what it is given in memory.
+struct FakeHintStore(Arc<Mutex<Vec<Hints>>>);
+
+impl HintStore for FakeHintStore {
+    fn save(&self, hints: Hints) -> Result<(), TrayError> {
+        self.0.lock().unwrap().push(hints);
+        Ok(())
+    }
+}
+
 /// How a test's service is built.
 struct Options {
     notifier: bool,
@@ -168,7 +178,8 @@ struct Harness {
     ended: Receiver<Ended>,
     /// Dropping it is the session bus going away.
     bus_closed: Option<Sender<()>>,
-    hints_dir: tempfile::TempDir,
+    /// The hints the service saved, in order.
+    saved_hints: Arc<Mutex<Vec<Hints>>>,
 }
 
 const MIDNIGHT: Duration = Duration::from_hours(5);
@@ -186,7 +197,7 @@ fn start(o: Options) -> Harness {
     let (ic_tx, icon_calls) = unbounded();
     let (l_tx, launches) = unbounded();
     let (w_tx, writes) = unbounded();
-    let hints_dir = tempfile::tempdir().unwrap();
+    let saved_hints = Arc::new(Mutex::new(Vec::new()));
     let t0 = Instant::now();
     let now = Arc::new(Mutex::new(t0));
     let (caps, nc) = (Arc::new(Mutex::new(o.caps)), nc_tx.clone());
@@ -226,7 +237,7 @@ fn start(o: Options) -> Harness {
         FakeWriter(w_tx),
         o.settings,
         o.hints,
-        hints_dir.path().join("tray-hints"),
+        Box::new(FakeHintStore(Arc::clone(&saved_hints))),
     )
     .with_starters(note_starter, tray_starter)
     .with_exit_wait(o.exit_wait.unwrap_or(EXIT_WAIT));
@@ -272,7 +283,7 @@ fn start(o: Options) -> Harness {
         now,
         ended,
         bus_closed: Some(bus_tx),
-        hints_dir,
+        saved_hints,
     }
 }
 
@@ -783,8 +794,12 @@ fn service_check_hint_once() {
         hint.expect("a hint the first time")
             .contains("AppIndicator")
     );
-    let path = h.hints_dir.path().join("tray-hints");
-    let told = Hints::load(&path);
+    let told = *h
+        .saved_hints
+        .lock()
+        .unwrap()
+        .last()
+        .expect("the hint is saved");
     assert!(told.told_tray && !told.told_notifications, "{told:?}");
 
     // The next helper start has been told already.
@@ -823,9 +838,9 @@ fn service_check_hint_once() {
             hint: None,
         }
     );
-    assert_eq!(
-        Hints::load(&h.hints_dir.path().join("tray-hints")),
-        Hints::default()
+    assert!(
+        h.saved_hints.lock().unwrap().is_empty(),
+        "nothing told, nothing saved"
     );
 }
 

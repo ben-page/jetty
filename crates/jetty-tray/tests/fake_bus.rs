@@ -17,8 +17,8 @@ use jetty_protocol::{
     ServerMsg, StatusView, TerminalId, WorkspaceId,
 };
 use jetty_tray::{
-    ConfigWriter, Hints, Inputs, Launch, Launcher, MenuState, SniTray, TrayError, TrayService,
-    tray_model,
+    ConfigWriter, FileHints, Hints, Inputs, Launch, Launcher, MenuState, SniTray, TrayError,
+    TrayService, tray_model,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -177,7 +177,9 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
         NoWrite,
         NotificationSettings::default(),
         Hints::default(),
-        std::env::temp_dir().join("jetty-tray-test-unused-hints"),
+        Box::new(FileHints::new(
+            std::env::temp_dir().join("jetty-tray-test-unused-hints"),
+        )),
     );
     let runner = thread::spawn(move || {
         service.run(

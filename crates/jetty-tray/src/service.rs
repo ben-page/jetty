@@ -14,7 +14,6 @@
 mod follow;
 mod worker;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, never, select};
@@ -28,7 +27,7 @@ use crate::launch::{Launch, Launcher};
 use crate::menu::{MenuActions, MenuState, TrayAction, tray_model};
 use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
-use crate::ports::{ConfigWriter, Notifier, Starter, TrayIcon};
+use crate::ports::{ConfigWriter, HintStore, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
 use worker::{Early, IconWorker, NoteDone, NoteWorker};
 
@@ -83,7 +82,7 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     writer: W,
     settings: NotificationSettings,
     hints: Hints,
-    hints_path: PathBuf,
+    hint_store: Box<dyn HintStore>,
     notifier_starter: Option<Box<dyn Starter<N> + Send>>,
     tray_starter: Option<Box<dyn Starter<T> + Send>>,
     exit_wait: Duration,
@@ -97,7 +96,7 @@ where
     W: ConfigWriter,
 {
     /// A service with the notification service `notifier` and the tray icon `tray` (each `None` when disabled or
-    /// unavailable), the hints already given and the file they are kept in.
+    /// unavailable), the hints already given and the store that records them.
     pub fn new(
         notifier: Option<N>,
         tray: Option<T>,
@@ -105,7 +104,7 @@ where
         writer: W,
         settings: NotificationSettings,
         hints: Hints,
-        hints_path: PathBuf,
+        hint_store: Box<dyn HintStore>,
     ) -> Self {
         Self {
             notifier,
@@ -114,7 +113,7 @@ where
             writer,
             settings,
             hints,
-            hints_path,
+            hint_store,
             notifier_starter: None,
             tray_starter: None,
             exit_wait: EXIT_WAIT,
@@ -204,7 +203,7 @@ where
             policy,
             settings: self.settings,
             hints: self.hints,
-            hints_path: self.hints_path,
+            hint_store: self.hint_store,
             view,
             model: None,
             actions,
@@ -250,7 +249,7 @@ struct Loop<'a, L, W> {
     policy: NotifyPolicy,
     settings: NotificationSettings,
     hints: Hints,
-    hints_path: PathBuf,
+    hint_store: Box<dyn HintStore>,
     /// The last Overview.
     view: OverviewView,
     /// The last model given to the tray.
@@ -672,7 +671,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         if hint.is_some() {
             self.hints.told_tray |= !wanted.tray_host;
             self.hints.told_notifications |= !wanted.notification_service;
-            if let Err(e) = self.hints.save(&self.hints_path) {
+            if let Err(e) = self.hint_store.save(self.hints) {
                 tracing::warn!(error = %e, "could not record the desktop-services hint");
             }
         }
