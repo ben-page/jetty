@@ -930,9 +930,22 @@ impl ClientApp {
         }
     }
 
-    /// The part of `logic` that needs no `eframe::Frame`: applies the
-    /// config file's reloads, sends changed prefs and reports terminal focus.
-    /// In `logic` because eframe calls only `logic` for a hidden window.
+    /// The part of `logic` that needs no `eframe::Frame` and reads the
+    /// window's focus or the settings, in its order: the Overview's rows, the
+    /// seen marks, the window's focus report, then the settings and terminal
+    /// focus ([`Self::sync_settings_and_focus`]). In `logic` because eframe
+    /// calls only `logic` for a hidden window; the steps `logic` runs after it
+    /// (tokens, launches, a dropped tab, the title) read neither. The tests'
+    /// hidden and shown window passes run this same method.
+    fn frame_free_logic(&mut self, ctx: &egui::Context) {
+        self.refresh_overview();
+        self.send_seen(ctx);
+        self.report_focus(ctx);
+        self.sync_settings_and_focus();
+    }
+
+    /// Applies the config file's reloads, sends changed prefs and reports
+    /// terminal focus. From [`Self::frame_free_logic`].
     fn sync_settings_and_focus(&mut self) {
         self.reload_settings();
         self.sync_prefs();
@@ -1049,14 +1062,11 @@ impl eframe::App for ClientApp {
         // window is hidden, and the reader thread keeps delivering.
         self.drain();
         self.carry_out_raise(frame);
-        self.refresh_overview();
-        self.send_seen(ctx);
-        self.report_focus(ctx);
+        self.frame_free_logic(ctx);
         self.reveal_tokens(frame);
         self.launch_windows(frame);
         self.claim_dropped_tab();
         self.sync_title();
-        self.sync_settings_and_focus();
         if matches!(
             self.conn_state(),
             Some(ConnState::Closed | ConnState::HandedOff)

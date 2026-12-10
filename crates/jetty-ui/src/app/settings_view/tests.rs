@@ -624,14 +624,16 @@ fn await_reply(app: &mut ClientApp) {
     d.saving = Some(relay);
 }
 
-/// What `logic` and then `ui` do with the settings in one frame: the
-/// watcher's reloads, then the dialog (its Save reply); then the prefs a
-/// change sends (in the next frame's `logic`, which comes only as soon as
-/// the returned repaint delay says). Returns that delay.
+/// What `logic` and then `ui` do with the settings in one frame: `logic`'s
+/// own settings work (`frame_free_logic`: the watcher's reloads), then the
+/// dialog (its Save reply); then the next frame's `logic` (the prefs a change
+/// sends), which comes only as soon as the returned repaint delay says.
+/// Returns that delay.
 fn settings_frame(app: &mut ClientApp) -> Duration {
-    app.sync_settings_and_focus();
+    let ctx = app.ctx.clone();
+    app.frame_free_logic(&ctx);
     let out = app.show_dialog(big(), 1, Vec::new());
-    app.sync_prefs();
+    app.frame_free_logic(&ctx);
     out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
 }
 
