@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
@@ -110,23 +111,155 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
 /// by a new inode (the hard link stops being shared). The edit itself is
 /// [`edit_text`]; if it is refused, nothing is written.
 ///
+/// Two writers keep both edits. Every Jetty writer (each window's process and
+/// the tray) holds the config file's lock from the read to the rename: a
+/// hidden `.<name>.jetty-lock` beside the file that is replaced (a symlink's
+/// target), created when missing and never deleted. The wait for it is
+/// bounded by 2 s. A program that does not take the lock (an editor) can still
+/// save between the read and the rename: the file is read again just before
+/// the rename, and if it changed the edits are applied to the new text (a
+/// deleted file is an empty document again), up to three times; then the
+/// write fails and nothing is written.
+///
+/// It blocks the calling thread for the lock wait and the file work.
+///
 /// # Errors
-/// As [`edit_text`], and [`ConfigError::Io`] if reading or writing fails.
+/// As [`edit_text`], and [`ConfigError::Io`] if reading or writing fails, the
+/// lock is not free within the bound, or the file changes on every attempt.
 pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigError> {
+    write_settings_with(path, edits, LOCK_WAIT, || {})
+}
+
+/// The longest a writer waits for another writer's lock. A writer holds it
+/// for a read, two parses and a temp write with `fsync`: milliseconds, or a
+/// few hundred on a slow disk. Writers are people saving settings (a window's
+/// Save, a menu choice, the tray), so more than two queue rarely; 2 s covers
+/// several slow ones, and is short enough that a writer that hangs while
+/// holding the lock costs a Save a short, visible wait, not a stuck thread.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// How often a waiting writer tries the lock again: short against a hold of
+/// milliseconds, and 200 tries at most in [`LOCK_WAIT`].
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+/// How many times the edits are applied to a fresh text before the write
+/// gives up. Each retry means another program saved inside the few
+/// milliseconds between a read and the rename; three in a row means something
+/// rewrites the file continuously, and a visible error beats spinning.
+const ATTEMPTS: usize = 3;
+
+/// [`write_settings`], with the lock's bound and a step (`between`) run after
+/// each read and before the re-read: the tests' seam. Production passes
+/// [`LOCK_WAIT`] and a no-op.
+fn write_settings_with(
+    path: &Path,
+    edits: &[SettingEdit],
+    lock_wait: Duration,
+    mut between: impl FnMut(),
+) -> Result<(), ConfigError> {
     let io_err = |source| ConfigError::Io {
         path: path.to_owned(),
         source,
     };
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(io_err(e)),
-    };
-    let out = edit_text(path, &text, edits)?;
-    if out == text {
-        return Ok(());
+    // Released when dropped, on every return.
+    let _lock = lock(path, lock_wait).map_err(io_err)?;
+    let mut text = read_text(path).map_err(io_err)?;
+    for _ in 0..ATTEMPTS {
+        let out = edit_text(path, &text, edits)?;
+        if out == text {
+            return Ok(());
+        }
+        between();
+        let now = read_text(path).map_err(io_err)?;
+        if now == text {
+            // A program that does not take the lock can still save between
+            // this read and the rename (the temp write and its `fsync`); its
+            // save is then lost. Accepted: the gap is that write, not the
+            // whole edit.
+            return replace_file(path, out.as_bytes()).map_err(io_err);
+        }
+        text = now;
     }
-    replace_file(path, out.as_bytes()).map_err(io_err)
+    Err(io_err(io::Error::new(
+        io::ErrorKind::ResourceBusy,
+        "the config file changed during every attempt to save settings; nothing was saved",
+    )))
+}
+
+/// The config file's text; a missing file is empty.
+fn read_text(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// Takes the lock of the config file at `path`, waiting up to `wait` for
+/// another writer to let go; the lock is held until the returned file is
+/// dropped. A file system without locks (`Unsupported`) gives the file
+/// unlocked: the re-read before the rename still guards the write.
+fn lock(path: &Path, wait: Duration) -> io::Result<fs::File> {
+    let lock = lock_path(path)?;
+    fs::create_dir_all(dir_of(&lock))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let file = opts.open(&lock)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
+                return Ok(file);
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+            Err(fs::TryLockError::WouldBlock) => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "another Jetty window or the tray is still saving settings after {} s; \
+                     nothing was saved",
+                    wait.as_secs_f32()
+                ),
+            ));
+        }
+        std::thread::sleep(LOCK_POLL.min(left));
+    }
+}
+
+/// The lock file of the config file at `path`: `.<name>.jetty-lock` beside
+/// the file that is replaced (a symlink's target), a name the watcher's
+/// file-name filter cannot mistake for the config file.
+pub(crate) fn lock_path(path: &Path) -> io::Result<PathBuf> {
+    let target = target_of(path)?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let mut lock = OsString::from(".");
+    lock.push(name);
+    lock.push(".jetty-lock");
+    Ok(dir_of(&target).join(lock))
+}
+
+/// The file a write to `path` replaces: a symlink's target, else `path`.
+fn target_of(path: &Path) -> io::Result<PathBuf> {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        fs::canonicalize(path)
+    } else {
+        Ok(path.to_owned())
+    }
+}
+
+/// The directory holding `file` (`.` for a bare name).
+fn dir_of(file: &Path) -> PathBuf {
+    match file.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
+        _ => PathBuf::from("."),
+    }
 }
 
 /// Applies `edits` to the config file's `text` and returns the new text,
@@ -243,15 +376,8 @@ fn apply(doc: &mut DocumentMut, edit: &SettingEdit) -> Result<(), String> {
 /// Writes `bytes` to `path` (or the file a symlink there points to) through a
 /// temp file in the same directory and a `rename`, keeping the permission bits.
 fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        fs::canonicalize(path)?
-    } else {
-        path.to_owned()
-    };
-    let dir = match target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
-        _ => PathBuf::from("."),
-    };
+    let target = target_of(path)?;
+    let dir = dir_of(&target);
     fs::create_dir_all(&dir)?;
     let name = target
         .file_name()
@@ -299,6 +425,7 @@ pub(crate) const COMMENTED: &str =
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     use super::*;
     use crate::settings::PanelSide;
@@ -308,6 +435,19 @@ mod tests {
         fs::write(&p, text).unwrap();
         p
     }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// What a write leaves beside `config.toml`: the file and its lock.
+    const LEFT: [&str; 2] = [".config.toml.jetty-lock", "config.toml"];
 
     fn scroll() -> SettingChange {
         SettingChange::TabStyle(TabStyle::Scroll)
@@ -554,8 +694,9 @@ mod tests {
             fs::read_to_string(&target).unwrap(),
             "[tabs]\nstyle = \"scroll\"\n"
         );
-        let names: Vec<_> = fs::read_dir(&real).unwrap().collect();
-        assert_eq!(names.len(), 1, "no temp file left behind");
+        // No temp file is left behind, and the lock sits beside the target.
+        assert_eq!(names(&real), [".jetty.toml.jetty-lock", "jetty.toml"]);
+        assert_eq!(names(dir.path()), ["config.toml", "real"]);
     }
 
     #[test]
@@ -574,7 +715,165 @@ mod tests {
         let err = write_setting(&p, &SettingChange::FontSize(500.0)).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
         assert_eq!(fs::read_to_string(&p).unwrap(), "");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(names(dir.path()), LEFT);
+    }
+
+    /// `edits` written to `p`, with `between` run after each read.
+    fn write_between(
+        p: &Path,
+        edits: &[SettingEdit],
+        between: impl FnMut(),
+    ) -> Result<(), ConfigError> {
+        write_settings_with(p, edits, LOCK_WAIT, between)
+    }
+
+    /// `step`, run on the first call only.
+    fn once(mut step: impl FnMut()) -> impl FnMut() {
+        let mut done = false;
+        move || {
+            if !done {
+                done = true;
+                step();
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_landing_mid_write_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let size = || [edit("font.size_px", Some(SettingValue::Float(16.0)))];
+        let read = |p: &Path| fs::read_to_string(p).unwrap();
+
+        // Another program saves another key between the read and the replace.
+        let p = file(&dir, COMMENTED);
+        let theirs =
+            "# mine\nscrollback_lines = 700 # lines\n\n[font]\nfamily = \"Fira Code\" # good\n";
+        write_between(&p, &size(), once(|| fs::write(&p, theirs).unwrap())).unwrap();
+        assert_eq!(read(&p), format!("{theirs}size_px = 16.0\n"));
+        assert_eq!(names(dir.path()), LEFT);
+
+        // It saves the same key: the Jetty edit wins, its other keys stay.
+        let p = file(&dir, COMMENTED);
+        let theirs = "[font]\nsize_px = 12.0 # theirs\n\n[tabs]\nstyle = \"wrap\"\n";
+        write_between(&p, &size(), once(|| fs::write(&p, theirs).unwrap())).unwrap();
+        assert_eq!(
+            read(&p),
+            "[font]\nsize_px = 16.0 # theirs\n\n[tabs]\nstyle = \"wrap\"\n"
+        );
+
+        // It leaves a file that is not TOML: refused, and the file is theirs.
+        let p = file(&dir, COMMENTED);
+        let err =
+            write_between(&p, &size(), once(|| fs::write(&p, "[font\n").unwrap())).unwrap_err();
+        assert!(matches!(err, ConfigError::Parse { .. }), "{err:?}");
+        assert_eq!(read(&p), "[font\n");
+        assert_eq!(names(dir.path()), LEFT);
+
+        // It deletes the file: the edits apply to the empty document.
+        let p = file(&dir, COMMENTED);
+        write_between(&p, &size(), once(|| fs::remove_file(&p).unwrap())).unwrap();
+        assert_eq!(read(&p), "[font]\nsize_px = 16.0\n");
+
+        // It changes the file on every attempt: an error, and nothing written.
+        let p = file(&dir, COMMENTED);
+        let mut n = 0;
+        let err = write_between(&p, &size(), || {
+            n += 1;
+            fs::write(&p, format!("scrollback_lines = {n}\n")).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Io { path, source }
+                if path == &p && source.kind() == io::ErrorKind::ResourceBusy),
+            "{err:?}"
+        );
+        assert_eq!(n, ATTEMPTS);
+        assert_eq!(read(&p), format!("scrollback_lines = {ATTEMPTS}\n"));
+        assert_eq!(names(dir.path()), LEFT);
+    }
+
+    #[test]
+    fn two_writers_keep_both_edits() {
+        const ROUNDS: u32 = 10;
+        type Value = fn(u32) -> SettingValue;
+        let keys: [(&'static str, Value); 4] = [
+            ("scrollback_lines", |i| {
+                SettingValue::Int(1000 + i64::from(i))
+            }),
+            ("font.size_px", |i| SettingValue::Float(10.0 + f64::from(i))),
+            ("activity_panel.width_px", |i| {
+                SettingValue::Float(200.0 + f64::from(i))
+            }),
+            ("window.opacity", |i| {
+                SettingValue::Float(f64::from(50 + i) / 100.0)
+            }),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, COMMENTED);
+        // Each thread stands for one Jetty process writing its own key.
+        std::thread::scope(|s| {
+            for (key, value) in keys {
+                let p = &p;
+                s.spawn(move || {
+                    for i in 1..=ROUNDS {
+                        write_settings(p, &[edit(key, Some(value(i)))]).unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&p).unwrap();
+        let s = loaded(&text);
+        assert_eq!(s.scrollback_lines, 1010, "{text}");
+        assert!((s.font.size_px - 20.0).abs() < 1e-4, "{text}");
+        assert!((s.activity_panel.width_px - 210.0).abs() < 1e-4, "{text}");
+        assert!((s.window.opacity - 0.6).abs() < 1e-4, "{text}");
+        assert!(text.starts_with("# mine\n"), "{text}");
+        assert_eq!(names(dir.path()), LEFT);
+    }
+
+    #[test]
+    fn a_held_lock_ends_in_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, COMMENTED);
+        let lock = lock_path(&p).unwrap();
+        assert_eq!(lock, dir.path().join(".config.toml.jetty-lock"));
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock)
+            .unwrap();
+        held.lock().unwrap();
+
+        // A short bound keeps the test short; the production one is LOCK_WAIT.
+        let wait = Duration::from_millis(200);
+        let start = Instant::now();
+        let err = write_settings_with(&p, &[scroll().edit()], wait, || {}).unwrap_err();
+        assert!(start.elapsed() >= wait);
+        assert!(
+            matches!(&err, ConfigError::Io { path, source }
+                if path == &p && source.kind() == io::ErrorKind::TimedOut),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("saving settings"), "{err}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
+
+        // The holder lets go inside the bound: the write waits, then lands.
+        let start = Instant::now();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        write_settings(&p, &[scroll().edit()]).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        holder.join().unwrap();
+        assert!(
+            fs::read_to_string(&p)
+                .unwrap()
+                .contains("style = \"scroll\"")
+        );
+        // The lock file is left in place.
+        assert_eq!(names(dir.path()), LEFT);
     }
 
     #[test]
@@ -690,7 +989,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
         assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(names(dir.path()), LEFT);
     }
 
     #[test]

@@ -256,8 +256,27 @@ mod tests {
         let (_w, rx) = start(&path);
         std::fs::write(dir.path().join("other.toml"), "x = 1\n").unwrap();
         std::fs::write(dir.path().join("config.toml.bak"), "x = 1\n").unwrap();
+        // The settings writer's lock file.
+        std::fs::write(crate::write::lock_path(&path).unwrap(), "").unwrap();
+        // A symlinked config file: its lock sits in the target's directory.
+        #[cfg(unix)]
+        let (_lw, lrx) = {
+            let real = dir.path().join("real");
+            std::fs::create_dir(&real).unwrap();
+            std::fs::write(real.join("real.toml"), "").unwrap();
+            let link = dir.path().join("link").join("config.toml");
+            std::fs::create_dir(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(real.join("real.toml"), &link).unwrap();
+            let watched = start(&link);
+            let lock = crate::write::lock_path(&link).unwrap();
+            assert_eq!(lock, real.join(".real.toml.jetty-lock"));
+            std::fs::write(lock, "").unwrap();
+            watched
+        };
         // Bounded negative wait: longer than the 200 ms debounce.
         assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
+        #[cfg(unix)]
+        assert!(lrx.try_recv().is_err());
     }
 
     #[cfg(unix)]
