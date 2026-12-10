@@ -21,6 +21,5 @@ fn failures_match_known_failures() -> anyhow::Result<()> {
         problems.len(),
         problems.join("\n  ")
     );
-    println!("known failures: {}", known.len());
     Ok(())
 }

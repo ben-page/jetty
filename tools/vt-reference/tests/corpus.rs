@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
+use vt_reference::differential::Class;
+use vt_reference::reference::EngineKind;
 
 #[derive(Deserialize)]
 struct Verdicts {
@@ -28,11 +30,11 @@ fn corpus_differs_only_where_judged() -> anyhow::Result<()> {
         "a case has two verdicts"
     );
 
-    let results = vt_reference::run_corpus();
+    let results = vt_reference::differential::run_corpus(&EngineKind::REFERENCES);
     let differing: BTreeSet<String> = results
         .iter()
-        .filter(|(_, d)| !d.is_empty())
-        .map(|(n, _)| n.clone())
+        .filter(|r| r.class != Class::Agree)
+        .map(|r| r.name.clone())
         .collect();
     assert_eq!(
         differing,

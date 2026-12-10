@@ -16,13 +16,13 @@ description = "jetty-vt beside two reference engines, rio-vt and alacritty_termi
 
 [dependencies]
 vt-diff = { path = "../vt-diff" }
-jetty-vt = { path = "../../crates/jetty-vt" }
 alacritty_terminal = "0.26"
 rio-vt = { version = "=0.5.32", default-features = false }
 thiserror = "2"
 anyhow = "1"
 
 [dev-dependencies]
+jetty-vt = { path = "../../crates/jetty-vt" }
 criterion = "0.8"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"

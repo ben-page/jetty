@@ -1,6 +1,6 @@
 //! `vt-reference`: jetty-vt beside two reference engines, `rio-vt` and `alacritty_terminal`. It holds the
-//! differential commands (the same bytes into rio-vt and alacritty, reporting where the two differ; every difference
-//! in the built-in corpus carries a judged verdict in `verdicts.toml`), the speed and memory gate against rio-vt
+//! differential commands (the same bytes into jetty-vt, rio-vt and alacritty, sorting each case by who agrees with whom; every
+//! difference between the references in the built-in corpus carries a judged verdict in `verdicts.toml`), the speed and memory gate against rio-vt
 //! (design section 7), and the reference engines' known failures on the conformance corpus.
 //!
 //! The tool is outside the root workspace, with its own lockfile, and is checked by hand with
@@ -9,18 +9,15 @@
 //!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
+pub mod differential;
 pub mod engine;
 pub mod gate;
 pub mod reference;
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use vt_diff::engine::{Engine, Snap, attr};
-use vt_diff::{Case, SCROLLBACK, Step, corpus};
-
-use engine::{Alacritty, Rio};
+use differential::DEFAULT_ENGINES;
 use reference::EngineKind;
 
 /// The reference engines' known failures on `vt-diff`'s conformance corpus.
@@ -68,22 +65,35 @@ pub enum Error {
 }
 
 /// The command line synopsis.
-pub const USAGE: &str = "usage: vt-reference diff [FILE..] | fuzz [SEED [N]] | dump CASE | conformance | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS]";
+pub const USAGE: &str = "usage: vt-reference diff [--engines LIST] [FILE..] | fuzz [--engines LIST] [SEED [N]] | dump [--engines LIST] CASE | conformance | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS]
+LIST is a comma-separated choice of at least two of jetty-vt, rio and alacritty (default jetty-vt,rio,alacritty).";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     /// Differential test over the built-in corpus and these byte files.
-    Diff(Vec<PathBuf>),
+    Diff {
+        /// The engines to run.
+        engines: Vec<EngineKind>,
+        /// Byte files to run beside the corpus.
+        files: Vec<PathBuf>,
+    },
     /// Differential test over `n` random streams from `seed`.
     Fuzz {
+        /// The engines to run.
+        engines: Vec<EngineKind>,
         /// Generator seed.
         seed: u64,
         /// Number of streams.
         n: usize,
     },
-    /// Both reference engines' snapshots of one built-in case.
-    Dump(String),
+    /// The engines' snapshots of one built-in case.
+    Dump {
+        /// The engines to run.
+        engines: Vec<EngineKind>,
+        /// The case's name.
+        case: String,
+    },
     /// Runs the conformance corpus on all three engines.
     Conformance,
     /// Parse throughput of every engine.
@@ -120,13 +130,27 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
     let (name, rest) = args
         .split_first()
         .ok_or_else(|| usage("missing subcommand"))?;
+    let differential = matches!(name.as_str(), "diff" | "fuzz" | "dump");
+    let (engines, rest) = if differential {
+        take_engines(rest)?
+    } else {
+        (DEFAULT_ENGINES.to_vec(), rest.to_vec())
+    };
+    let rest = rest.as_slice();
     match (name.as_str(), rest) {
-        ("diff", files) => Ok(Command::Diff(files.iter().map(PathBuf::from).collect())),
+        ("diff", files) => Ok(Command::Diff {
+            engines,
+            files: files.iter().map(PathBuf::from).collect(),
+        }),
         ("fuzz", [] | [_] | [_, _]) => Ok(Command::Fuzz {
+            engines,
             seed: number("SEED", rest.first(), 1)?,
             n: number("N", rest.get(1), 1000)?,
         }),
-        ("dump", [case]) => Ok(Command::Dump(case.clone())),
+        ("dump", [case]) => Ok(Command::Dump {
+            engines,
+            case: case.clone(),
+        }),
         ("conformance", []) => Ok(Command::Conformance),
         ("bench", []) => Ok(Command::Bench),
         ("mem", [engine]) => engine_kind(engine).map(Command::Mem),
@@ -136,6 +160,45 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
         }
         (other, _) => Err(Error::Usage(format!("unknown subcommand {other:?}"))),
     }
+}
+
+/// Takes `--engines LIST` or `--engines=LIST` out of the arguments; the default engines when absent.
+fn take_engines(args: &[String]) -> Result<(Vec<EngineKind>, Vec<String>), Error> {
+    let bad = |value: &str| Error::BadArgument {
+        name: "--engines",
+        value: value.to_owned(),
+        expected: "two or three different names from jetty-vt, rio, alacritty, comma-separated",
+    };
+    let mut list = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = if arg == "--engines" {
+            Some(args.next().ok_or_else(|| bad(""))?.as_str())
+        } else {
+            arg.strip_prefix("--engines=")
+        };
+        match value {
+            Some(v) if list.is_none() => list = Some(v),
+            Some(v) => return Err(bad(v)),
+            None => rest.push(arg.clone()),
+        }
+    }
+    let Some(list) = list else {
+        return Ok((DEFAULT_ENGINES.to_vec(), rest));
+    };
+    let mut engines = Vec::new();
+    for name in list.split(',') {
+        let kind = engine_kind(name).map_err(|_| bad(list))?;
+        if engines.contains(&kind) {
+            return Err(bad(list));
+        }
+        engines.push(kind);
+    }
+    if engines.len() < 2 {
+        return Err(bad(list));
+    }
+    Ok((engines, rest))
 }
 
 fn engine_kind(name: &str) -> Result<EngineKind, Error> {
@@ -179,175 +242,6 @@ pub fn parse_size(text: &str) -> Result<(usize, usize), Error> {
     ))
 }
 
-/// Runs a case through both engines and returns them with the case's steps applied.
-fn run_both(case: &Case) -> (Alacritty, Rio) {
-    let mut a = Alacritty::new(case.cols, case.rows, SCROLLBACK);
-    let mut r = Rio::new(case.cols, case.rows, SCROLLBACK);
-    for step in &case.steps {
-        match step {
-            Step::Bytes(b) => {
-                a.feed(b);
-                r.feed(b);
-            }
-            Step::Resize(c, l) => {
-                a.resize(*c, *l);
-                r.resize(*c, *l);
-            }
-        }
-    }
-    (a, r)
-}
-
-/// Runs one case through both engines; returns the differences (empty when equal).
-#[must_use]
-pub fn compare(case: &Case) -> Vec<String> {
-    let (a, r) = run_both(case);
-    Snap::diff(&a.snap(), &r.snap(), "alacritty", "rio")
-}
-
-/// Runs the built-in corpus; each case name with its difference lines (empty: the engines agree).
-/// Sorted by case name.
-#[must_use]
-pub fn run_corpus() -> Vec<(String, Vec<String>)> {
-    let mut out: Vec<_> = corpus::builtin()
-        .iter()
-        .map(|c| (c.name.clone(), compare(c)))
-        .collect();
-    out.sort_by(|x, y| x.0.cmp(&y.0));
-    out
-}
-
-/// Runs the built-in corpus plus byte files; `size` overrides the grid for the files.
-///
-/// # Errors
-/// [`Error::Read`] when a file cannot be read.
-pub fn run_files(
-    files: &[PathBuf],
-    size: Option<(usize, usize)>,
-) -> Result<Vec<(String, Vec<String>)>, Error> {
-    let (cols, rows) = size.unwrap_or(DEFAULT_FILE_SIZE);
-    let mut out = run_corpus();
-    for f in files {
-        let bytes = std::fs::read(f).map_err(|source| Error::Read {
-            path: f.clone(),
-            source,
-        })?;
-        let case = Case::bytes(f.display().to_string(), cols, rows, bytes);
-        out.push((case.name.clone(), compare(&case)));
-    }
-    Ok(out)
-}
-
-/// The result of a fuzz run.
-#[derive(Debug, Default)]
-pub struct FuzzReport {
-    /// Streams run.
-    pub streams: usize,
-    /// Streams on which the engines differ.
-    pub different: usize,
-    /// Count of streams by the kind of their first difference.
-    pub kinds: BTreeMap<String, usize>,
-    /// Minimal reproducers: the first three of each kind.
-    pub examples: Vec<String>,
-}
-
-/// Differential test over `n` random escape-sequence streams from `seed`.
-#[must_use]
-pub fn fuzz(seed: u64, n: usize) -> FuzzReport {
-    let mut report = FuzzReport {
-        streams: n,
-        ..FuzzReport::default()
-    };
-    for i in 0..n {
-        let case = corpus::random(seed.wrapping_add(i as u64));
-        let d = compare(&case);
-        let Some(first) = d.first() else { continue };
-        report.different += 1;
-        let count = report.kinds.entry(kind_of(first)).or_default();
-        *count += 1;
-        if *count <= 3 {
-            let min = shrink(case);
-            let first = compare(&min).into_iter().next().unwrap_or_default();
-            report.examples.push(format!(
-                "{}  first: {first}\n      minimal ({}x{}): {}",
-                min.name,
-                min.cols,
-                min.rows,
-                show(&min)
-            ));
-        }
-    }
-    report
-}
-
-fn kind_of(difference: &str) -> String {
-    difference.split(':').next().unwrap_or("").to_string()
-}
-
-/// Greedily drops steps while the first difference keeps its kind.
-fn shrink(mut case: Case) -> Case {
-    let kind = |c: &Case| compare(c).first().map(|d| kind_of(d));
-    let want = kind(&case);
-    let mut i = 0;
-    while i < case.steps.len() {
-        let mut trial = Case {
-            name: case.name.clone(),
-            cols: case.cols,
-            rows: case.rows,
-            steps: case.steps.clone(),
-        };
-        trial.steps.remove(i);
-        if kind(&trial) == want {
-            case = trial;
-        } else {
-            i += 1;
-        }
-    }
-    case
-}
-
-fn show(case: &Case) -> String {
-    case.steps
-        .iter()
-        .map(|s| match s {
-            Step::Bytes(b) => String::from_utf8_lossy(b)
-                .escape_debug()
-                .to_string()
-                .replace("\\u{1b}", "ESC"),
-            Step::Resize(c, l) => format!(" <resize {c}x{l}> "),
-        })
-        .collect()
-}
-
-#[allow(clippy::cast_possible_wrap)] // line counts are far below i64::MAX
-/// Both engines' full snapshots for one built-in case, as text.
-///
-/// # Errors
-/// [`Error::UnknownCase`] when no built-in case has this name.
-pub fn dump(name: &str) -> Result<String, Error> {
-    use std::fmt::Write as _;
-    let case = corpus::builtin()
-        .into_iter()
-        .find(|c| c.name == name)
-        .ok_or_else(|| Error::UnknownCase(name.to_string()))?;
-    let (a, r) = run_both(&case);
-    let mut out = String::new();
-    for (label, s) in [("alacritty", a.snap()), ("rio", r.snap())] {
-        let _ = writeln!(out, "{label}: history {} cursor {:?}", s.history, s.cursor);
-        for (i, l) in s.lines.iter().enumerate() {
-            let t: String = l.iter().map(|c| c.text.as_str()).collect();
-            let wraps = l.last().is_some_and(|c| c.attrs & attr::WRAP != 0);
-            let _ = writeln!(
-                out,
-                "  {:>3} |{t}|{}",
-                i as i64 - s.history as i64,
-                if wraps { " (wraps)" } else { "" }
-            );
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,10 +253,37 @@ mod tests {
 
     #[test]
     fn good_command_lines_parse() {
-        assert_eq!(parse("fuzz").unwrap(), Command::Fuzz { seed: 1, n: 1000 });
+        let all = DEFAULT_ENGINES.to_vec();
+        assert_eq!(
+            parse("fuzz").unwrap(),
+            Command::Fuzz {
+                engines: all.clone(),
+                seed: 1,
+                n: 1000
+            }
+        );
         assert_eq!(
             parse("fuzz 7 50").unwrap(),
-            Command::Fuzz { seed: 7, n: 50 }
+            Command::Fuzz {
+                engines: all.clone(),
+                seed: 7,
+                n: 50
+            }
+        );
+        assert_eq!(
+            parse("fuzz --engines rio,jetty-vt 7").unwrap(),
+            Command::Fuzz {
+                engines: vec![EngineKind::Rio, EngineKind::JettyVt],
+                seed: 7,
+                n: 1000
+            }
+        );
+        assert_eq!(
+            parse("dump a --engines=alacritty,rio").unwrap(),
+            Command::Dump {
+                engines: vec![EngineKind::Alacritty, EngineKind::Rio],
+                case: "a".into()
+            }
         );
         assert_eq!(parse("mem rio").unwrap(), Command::Mem(EngineKind::Rio));
         assert_eq!(
@@ -387,10 +308,19 @@ mod tests {
             }
         );
         assert_eq!(parse("conformance").unwrap(), Command::Conformance);
-        assert_eq!(parse("dump a").unwrap(), Command::Dump("a".into()));
+        assert_eq!(
+            parse("dump a").unwrap(),
+            Command::Dump {
+                engines: all.clone(),
+                case: "a".into()
+            }
+        );
         assert_eq!(
             parse("diff x y").unwrap(),
-            Command::Diff(vec!["x".into(), "y".into()])
+            Command::Diff {
+                engines: all,
+                files: vec!["x".into(), "y".into()]
+            }
         );
     }
 
@@ -415,6 +345,12 @@ mod tests {
             "conformance x",
             "fingerprint rio",
             "uncovered",
+            "diff --engines",
+            "diff --engines rio",
+            "diff --engines rio,rio",
+            "diff --engines rio,nope",
+            "diff --engines rio,jetty-vt --engines rio,alacritty",
+            "conformance --engines rio,alacritty",
         ] {
             assert!(parse(line).is_err(), "{line:?} was accepted");
         }

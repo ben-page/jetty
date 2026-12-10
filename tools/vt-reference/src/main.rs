@@ -1,9 +1,14 @@
-//! `vt-reference diff [FILE..] | fuzz [SEED [N]] | dump CASE | conformance | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS]`
+//! `vt-reference diff [--engines LIST] [FILE..] | fuzz [--engines LIST] [SEED [N]] | dump [--engines LIST] CASE | conformance | bench | mem <alacritty|rio|jetty-vt> | gate [ROUNDS]`
 //!
-//! - `diff [FILE..]`      differential test over the built-in corpus and the given byte files
+//! - `diff [--engines LIST] [FILE..]`  differential test over the built-in corpus and the given byte files
 //!   (`VT_SIZE=COLSxROWS` sets the file grid, default 120x40)
-//! - `fuzz [SEED [N]]`    differential test over N random escape-sequence streams (defaults 1, 1000)
-//! - `dump CASE`          both reference engines' snapshots for one built-in case (a name from the corpus, not a file)
+//! - `fuzz [--engines LIST] [SEED [N]]`  differential test over N random escape-sequence streams (defaults 1, 1000)
+//! - `dump [--engines LIST] CASE`  the engines' snapshots for one built-in case (a name from the corpus, not a file)
+//!
+//! LIST names the engines to run: two or three of `jetty-vt`, `rio`, `alacritty`, comma-separated (default all three).
+//! A case is sorted as all agree (no line), jetty-vt differing from references that agree (a lead, listed first), or the
+//! references differing. With one reference there is no "references agree" to test, so any difference is a lead; with no
+//! jetty-vt there are no leads. A panic in an engine is a finding. A difference is a lead to judge, not a verdict.
 //! - `conformance`        runs the conformance corpus on all three engines
 //! - `bench`              parse throughput on the Plan B payloads, every engine
 //! - `mem <alacritty|rio|jetty-vt>` RSS after 200,000 lines into 10,000 lines of scrollback at 103x28
@@ -18,15 +23,16 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use vt_diff::measure;
 use vt_reference::Command;
+use vt_reference::differential::{self, Class};
 use vt_reference::gate::{self, Build, GateInput, Machine};
 use vt_reference::reference::{self, EngineKind};
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match vt_reference::parse_command(&args)? {
-        Command::Diff(files) => diff(&files)?,
-        Command::Fuzz { seed, n } => fuzz(seed, n),
-        Command::Dump(case) => print!("{}", vt_reference::dump(&case)?),
+        Command::Diff { engines, files } => diff(&engines, &files)?,
+        Command::Fuzz { engines, seed, n } => fuzz(&engines, seed, n),
+        Command::Dump { engines, case } => print!("{}", differential::dump(&case, &engines)?),
         Command::Conformance => conformance()?,
         Command::Bench => bench(),
         Command::Mem(kind) => mem(kind)?,
@@ -35,43 +41,44 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn diff(files: &[PathBuf]) -> Result<()> {
+fn diff(engines: &[EngineKind], files: &[PathBuf]) -> Result<()> {
     let size = std::env::var("VT_SIZE")
         .ok()
         .map(|v| vt_reference::parse_size(&v))
         .transpose()?;
-    let results = vt_reference::run_files(files, size)?;
-    let different = results.iter().filter(|(_, d)| !d.is_empty()).count();
-    for (name, d) in &results {
-        if d.is_empty() {
-            println!("same  {name}");
-        } else {
-            println!("DIFF  {name}  ({} differences)", d.len());
-            for line in d.iter().take(6) {
-                println!("        {line}");
-            }
-        }
-    }
-    println!(
-        "cases: {}, same: {}, different: {different}",
-        results.len(),
-        results.len() - different
+    let results = vt_reference::differential::run_files(engines, files, size)?;
+    print!(
+        "{}",
+        vt_reference::differential::render(&results, &differential::names(engines))
     );
     Ok(())
 }
 
-fn fuzz(seed: u64, n: usize) {
-    let report = vt_reference::fuzz(seed, n);
-    for example in &report.examples {
-        println!("DIFF  {example}");
+fn fuzz(engines: &[EngineKind], seed: u64, n: usize) {
+    let report = differential::fuzz(engines, seed, n);
+    for (class, example) in &report.examples {
+        let label = if *class == Class::Lead {
+            "LEAD"
+        } else {
+            "REFS"
+        };
+        println!("{label}  {example}");
     }
+    let count = |class| report.counts.get(&class).copied().unwrap_or(0);
     println!(
-        "streams: {n}, same: {}, different: {}",
-        n - report.different,
-        report.different
+        "streams: {n}, all agree: {}, jetty-vt differs from agreeing references: {}, references differ: {} (engines: {})",
+        count(Class::Agree),
+        count(Class::Lead),
+        count(Class::ReferencesDiffer),
+        differential::names(engines).join(", ")
     );
-    for (kind, count) in &report.kinds {
-        println!("  first difference in {kind}: {count}");
+    for ((class, kind), count) in &report.kinds {
+        let label = if *class == Class::Lead {
+            "lead"
+        } else {
+            "references differ"
+        };
+        println!("  {label}, first difference in {kind}: {count}");
     }
 }
 
