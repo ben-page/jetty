@@ -88,9 +88,22 @@ pub(crate) enum NoticeAction {
     Close(u32),
 }
 
+/// What a decision needs to know besides the errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Conditions {
+    /// Whether a window shows a workspace (it shows the errors).
+    pub(crate) window_open: bool,
+    /// Whether notifications are paused (Pause Notifications).
+    pub(crate) paused: bool,
+    /// Whether the notification service renders bodies as markup.
+    pub(crate) markup: bool,
+}
+
 /// Which settings errors were announced, and the notice on screen or on its way. At most one is on screen.
 #[derive(Debug, Default)]
 pub(crate) struct SettingsNotice {
+    /// Until the first Overview: the latest errors (the start's, then each reload's), decided when it arrives.
+    held: Option<Vec<SettingsError>>,
     /// The errors already shown, or seen in a window ([`identities`]).
     seen: Seen,
     /// The id of the notice on screen.
@@ -100,37 +113,56 @@ pub(crate) struct SettingsNotice {
 }
 
 impl SettingsNotice {
-    /// A decision that counts `seen` (the start's errors) as already shown.
-    pub(crate) fn new(seen: &[SettingsError]) -> Self {
+    /// A decision that holds `start` (the errors at the helper's start) for the first Overview: the helper also
+    /// starts again with no window open (after a crash, a lost bus, or the setting turned back on).
+    pub(crate) fn new(start: &[SettingsError]) -> Self {
         Self {
-            seen: identities(seen),
+            held: Some(start.to_vec()),
             ..Self::default()
         }
     }
 
-    /// The actions for a reload that left `errors` (empty when clean); `markup` says the service renders bodies as
-    /// markup. A clean load withdraws the notice and clears `seen` whether or not a window is open; errors with a
-    /// window open are only recorded as seen.
+    /// The actions for a reload that left `errors` (empty when clean). Before the first Overview they are only
+    /// held ([`SettingsNotice::on_overview`] decides). A clean load withdraws the notice and clears `seen` whatever
+    /// `at` says. Errors with a window open are recorded as seen, and a set other than the seen one withdraws the
+    /// notice (the window shows them). With none open, an unseen set replaces the notice, unless notifications
+    /// are paused: then nothing is shown and `seen` is left, so a reload after the pause decides again.
     pub(crate) fn on_reload(
         &mut self,
         errors: &[SettingsError],
-        window_open: bool,
-        markup: bool,
+        at: Conditions,
     ) -> Vec<NoticeAction> {
-        let set = identities(errors);
-        if !errors.is_empty() && (window_open || self.seen == set) {
-            if window_open {
-                self.seen = set;
-            }
+        if let Some(held) = &mut self.held {
+            errors.clone_into(held);
             return Vec::new();
         }
-        let mut actions = Vec::new();
-        if let Some(id) = self.on_screen.take() {
-            actions.push(NoticeAction::Close(id));
+        self.decide(errors, at)
+    }
+
+    /// An Overview arrived; `at` is as it shows. The first decides on the errors held until then, as a reload
+    /// would; the later ones do nothing.
+    pub(crate) fn on_overview(&mut self, at: Conditions) -> Vec<NoticeAction> {
+        match self.held.take() {
+            Some(errors) => self.decide(&errors, at),
+            None => Vec::new(),
         }
-        for live in &mut self.in_flight {
-            *live = false;
+    }
+
+    fn decide(&mut self, errors: &[SettingsError], at: Conditions) -> Vec<NoticeAction> {
+        let set = identities(errors);
+        if !errors.is_empty() {
+            if at.window_open {
+                if self.seen == set {
+                    return Vec::new();
+                }
+                self.seen = set;
+                return self.withdrawn();
+            }
+            if self.seen == set || at.paused {
+                return Vec::new();
+            }
         }
+        let mut actions = self.withdrawn();
         self.seen = set;
         if let Some(first) = errors.first() {
             let summary = if errors.len() == 1 {
@@ -142,11 +174,23 @@ impl SettingsNotice {
             self.in_flight.push_back(true);
             actions.push(NoticeAction::Show(Notification {
                 summary,
-                body: if markup { escape(&body) } else { body },
+                body: if at.markup { escape(&body) } else { body },
                 urgency: 1,
             }));
         }
         actions
+    }
+
+    /// Withdraws the notice: closes the one on screen (the returned action) and dooms those in flight.
+    fn withdrawn(&mut self) -> Vec<NoticeAction> {
+        for live in &mut self.in_flight {
+            *live = false;
+        }
+        self.on_screen
+            .take()
+            .map(NoticeAction::Close)
+            .into_iter()
+            .collect()
     }
 
     /// The oldest show's id arrived. `false` means it was withdrawn on its way, and the caller closes it.
@@ -213,6 +257,23 @@ impl SettingsNotice {
 mod tests {
     use super::*;
 
+    const NO_WINDOW: Conditions = Conditions {
+        window_open: false,
+        paused: false,
+        markup: false,
+    };
+    const WINDOW: Conditions = Conditions {
+        window_open: true,
+        ..NO_WINDOW
+    };
+
+    /// A decision with no errors at start, past its first Overview (a window open).
+    fn ready() -> SettingsNotice {
+        let mut n = SettingsNotice::new(&[]);
+        assert_eq!(n.on_overview(WINDOW), vec![]);
+        n
+    }
+
     fn e(s: &str) -> SettingsError {
         SettingsError::of(None, s, s)
     }
@@ -227,52 +288,52 @@ mod tests {
 
     #[test]
     fn a_reload_with_errors_and_no_window_shows_one_notice() {
-        let mut n = SettingsNotice::new(&[]);
+        let mut n = ready();
         assert_eq!(
-            n.on_reload(&[e("a")], false, false),
+            n.on_reload(&[e("a")], NO_WINDOW),
             vec![note("config.toml has an error", "a")]
         );
     }
 
     #[test]
     fn two_errors_name_the_count_and_show_the_first() {
-        let mut n = SettingsNotice::new(&[]);
+        let mut n = ready();
         assert_eq!(
-            n.on_reload(&[e("a"), e("b")], false, false),
+            n.on_reload(&[e("a"), e("b")], NO_WINDOW),
             vec![note("config.toml has 2 errors", "a")]
         );
     }
 
     #[test]
     fn the_same_errors_are_announced_once() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         assert!(n.shown(7));
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
     }
 
     #[test]
     fn a_moved_error_is_not_announced_again() {
-        let mut n = SettingsNotice::new(&[]);
+        let mut n = ready();
         let at = |line: usize| {
             SettingsError::of(Some("font"), "too big", &format!("{line}:11: too big"))
         };
         assert_eq!(
-            n.on_reload(&[at(2)], false, false),
+            n.on_reload(&[at(2)], NO_WINDOW),
             vec![note("config.toml has an error", "2:11: too big")]
         );
         assert!(n.shown(7));
         // A line added above it: the same error at another place.
-        assert_eq!(n.on_reload(&[at(3)], false, false), vec![]);
+        assert_eq!(n.on_reload(&[at(3)], NO_WINDOW), vec![]);
         // Errors that trade places are the same set.
         let other = SettingsError::of(Some("window"), "bad", "9:1: bad");
-        n.on_reload(&[at(3), other.clone()], false, false);
+        n.on_reload(&[at(3), other.clone()], NO_WINDOW);
         assert!(n.shown(8));
-        assert_eq!(n.on_reload(&[other, at(4)], false, false), vec![]);
+        assert_eq!(n.on_reload(&[other, at(4)], NO_WINDOW), vec![]);
         // Another message under the same key is another error.
         let worse = SettingsError::of(Some("font"), "too small", "4:11: too small");
         assert_eq!(
-            n.on_reload(&[worse], false, false),
+            n.on_reload(&[worse], NO_WINDOW),
             vec![
                 NoticeAction::Close(8),
                 note("config.toml has an error", "4:11: too small")
@@ -308,40 +369,119 @@ mod tests {
 
     #[test]
     fn a_window_open_marks_the_errors_seen() {
-        let mut n = SettingsNotice::new(&[]);
-        assert_eq!(n.on_reload(&[e("a")], true, false), vec![]);
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        let mut n = ready();
+        assert_eq!(n.on_reload(&[e("a")], WINDOW), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
     }
 
     #[test]
     fn a_clean_load_withdraws_even_with_a_window_open() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
-        assert_eq!(n.on_reload(&[], true, false), vec![NoticeAction::Close(7)]);
+        assert_eq!(n.on_reload(&[], WINDOW), vec![NoticeAction::Close(7)]);
         // A show in flight is doomed too, and `seen` is cleared.
-        n.on_reload(&[e("a")], false, false);
-        assert_eq!(n.on_reload(&[], true, false), vec![]);
+        n.on_reload(&[e("a")], NO_WINDOW);
+        assert_eq!(n.on_reload(&[], WINDOW), vec![]);
         assert!(!n.shown(8));
         assert_eq!(
-            n.on_reload(&[e("a")], false, false),
+            n.on_reload(&[e("a")], NO_WINDOW),
             vec![note("config.toml has an error", "a")]
         );
     }
 
     #[test]
-    fn the_start_errors_are_seen() {
+    fn start_errors_with_a_window_at_the_first_overview_are_seen() {
         let mut n = SettingsNotice::new(&[e("a")]);
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![], "held");
+        assert_eq!(n.on_overview(WINDOW), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
+    }
+
+    #[test]
+    fn start_errors_with_no_window_at_the_first_overview_are_announced() {
+        let mut n = SettingsNotice::new(&[e("a")]);
+        assert_eq!(
+            n.on_overview(NO_WINDOW),
+            vec![note("config.toml has an error", "a")]
+        );
+        assert!(n.shown(7));
+        // Only the first Overview decides.
+        assert_eq!(n.on_overview(NO_WINDOW), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
+    }
+
+    #[test]
+    fn a_reload_before_the_first_overview_is_held_and_the_latest_decided() {
+        let mut n = SettingsNotice::new(&[e("a")]);
+        assert_eq!(n.on_reload(&[e("b")], NO_WINDOW), vec![]);
+        assert_eq!(n.on_reload(&[e("c")], NO_WINDOW), vec![]);
+        assert_eq!(
+            n.on_overview(NO_WINDOW),
+            vec![note("config.toml has an error", "c")]
+        );
+        // A clean reload held: nothing to announce at the first Overview.
+        let mut n = SettingsNotice::new(&[e("a")]);
+        assert_eq!(n.on_reload(&[], NO_WINDOW), vec![]);
+        assert_eq!(n.on_overview(NO_WINDOW), vec![]);
+        assert_eq!(
+            n.on_reload(&[e("a")], NO_WINDOW),
+            vec![note("config.toml has an error", "a")]
+        );
+    }
+
+    #[test]
+    fn a_window_open_with_a_different_set_closes_the_notice() {
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
+        n.shown(7);
+        // The same set with a window open leaves it.
+        assert_eq!(n.on_reload(&[e("a")], WINDOW), vec![]);
+        assert_eq!(n.on_reload(&[e("b")], WINDOW), vec![NoticeAction::Close(7)]);
+        assert!(!n.is_ours(7));
+        assert_eq!(n.on_reload(&[e("b")], NO_WINDOW), vec![], "seen");
+        // A show in flight is doomed.
+        n.on_reload(&[e("c")], NO_WINDOW);
+        assert_eq!(n.on_reload(&[e("d")], WINDOW), vec![]);
+        assert!(!n.shown(8));
+        assert!(!n.is_ours(8));
+    }
+
+    #[test]
+    fn a_pause_shows_nothing_and_leaves_seen() {
+        let paused = Conditions {
+            paused: true,
+            ..NO_WINDOW
+        };
+        let mut n = ready();
+        assert_eq!(n.on_reload(&[e("a")], paused), vec![]);
+        // After the pause, a reload decides again.
+        assert_eq!(
+            n.on_reload(&[e("a")], NO_WINDOW),
+            vec![note("config.toml has an error", "a")]
+        );
+        n.shown(7);
+        // Another set while paused: nothing, and the notice on screen stays.
+        assert_eq!(n.on_reload(&[e("b")], paused), vec![]);
+        assert!(n.is_ours(7));
+        // A clean reload still withdraws.
+        assert_eq!(n.on_reload(&[], paused), vec![NoticeAction::Close(7)]);
+        // At the first Overview too.
+        let mut n = SettingsNotice::new(&[e("a")]);
+        assert_eq!(n.on_overview(paused), vec![]);
+        assert_eq!(
+            n.on_reload(&[e("a")], NO_WINDOW),
+            vec![note("config.toml has an error", "a")]
+        );
     }
 
     #[test]
     fn a_different_set_replaces_the_notice() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
         assert_eq!(
-            n.on_reload(&[e("a"), e("b")], false, false),
+            n.on_reload(&[e("a"), e("b")], NO_WINDOW),
             vec![
                 NoticeAction::Close(7),
                 note("config.toml has 2 errors", "a")
@@ -351,62 +491,62 @@ mod tests {
 
     #[test]
     fn a_clean_load_withdraws_and_forgets() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
-        assert_eq!(n.on_reload(&[], false, false), vec![NoticeAction::Close(7)]);
+        assert_eq!(n.on_reload(&[], NO_WINDOW), vec![NoticeAction::Close(7)]);
         assert_eq!(
-            n.on_reload(&[e("a")], false, false),
+            n.on_reload(&[e("a")], NO_WINDOW),
             vec![note("config.toml has an error", "a")]
         );
     }
 
     #[test]
     fn withdrawn_while_in_flight_is_closed_on_arrival() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
-        assert_eq!(n.on_reload(&[], false, false), vec![]);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
+        assert_eq!(n.on_reload(&[], NO_WINDOW), vec![]);
         assert!(!n.shown(9));
         assert!(!n.is_ours(9));
     }
 
     #[test]
     fn a_dismissed_notice_stays_seen() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
         n.closed(7);
         assert!(!n.is_ours(7));
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
     }
 
     #[test]
     fn forget_on_screen_keeps_seen() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
         n.forget_on_screen();
         assert!(!n.is_ours(7));
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
-        assert_eq!(n.on_reload(&[], false, false), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
+        assert_eq!(n.on_reload(&[], NO_WINDOW), vec![]);
     }
 
     #[test]
     fn a_failed_show_is_tried_again() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.show_failed();
         assert_eq!(
-            n.on_reload(&[e("a")], false, false),
+            n.on_reload(&[e("a")], NO_WINDOW),
             vec![note("config.toml has an error", "a")]
         );
     }
 
     #[test]
     fn a_replaced_show_in_flight_is_closed_on_arrival_and_the_new_one_kept() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
-        n.on_reload(&[e("b")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
+        n.on_reload(&[e("b")], NO_WINDOW);
         assert!(!n.shown(1));
         assert!(n.shown(2));
         assert!(n.is_ours(2));
@@ -414,10 +554,10 @@ mod tests {
 
     #[test]
     fn three_replacements_in_flight_leave_only_the_last() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
-        n.on_reload(&[e("b")], false, false);
-        n.on_reload(&[e("c")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
+        n.on_reload(&[e("b")], NO_WINDOW);
+        n.on_reload(&[e("c")], NO_WINDOW);
         assert!(!n.shown(1));
         assert!(!n.shown(2));
         assert!(n.shown(3));
@@ -426,54 +566,54 @@ mod tests {
 
     #[test]
     fn a_clean_load_then_a_new_set_while_in_flight() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
-        assert_eq!(n.on_reload(&[], false, false), vec![]);
-        n.on_reload(&[e("b")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
+        assert_eq!(n.on_reload(&[], NO_WINDOW), vec![]);
+        n.on_reload(&[e("b")], NO_WINDOW);
         assert!(!n.shown(1));
         assert!(n.shown(2));
     }
 
     #[test]
     fn a_show_not_sent_settles_the_newest() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
-        n.on_reload(&[e("b")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
+        n.on_reload(&[e("b")], NO_WINDOW);
         // `b`'s show never left: `a`'s answer is still the one withdrawn, and `b` is tried again.
         n.show_not_sent();
         assert!(!n.shown(1));
         assert!(!n.is_ours(1));
         assert_eq!(
-            n.on_reload(&[e("b")], false, false),
+            n.on_reload(&[e("b")], NO_WINDOW),
             vec![note("config.toml has an error", "b")]
         );
     }
 
     #[test]
     fn withdraw_returns_the_notice_on_screen_and_dooms_those_in_flight() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
         assert_eq!(n.withdraw(), Some(7));
         assert_eq!(n.withdraw(), None);
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         assert_eq!(n.withdraw(), None);
         assert!(!n.shown(8));
         // The errors stay seen.
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
     }
 
     #[test]
     fn forget_shown_returns_the_notice_on_screen_and_keeps_those_in_flight() {
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         n.shown(7);
         assert_eq!(n.forget_shown(), Some(7));
         assert!(!n.is_ours(7));
-        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
-        let mut n = SettingsNotice::new(&[]);
-        n.on_reload(&[e("a")], false, false);
+        assert_eq!(n.on_reload(&[e("a")], NO_WINDOW), vec![]);
+        let mut n = ready();
+        n.on_reload(&[e("a")], NO_WINDOW);
         assert_eq!(n.forget_shown(), None);
         assert!(n.shown(8));
         assert!(n.is_ours(8));
@@ -481,13 +621,19 @@ mod tests {
 
     #[test]
     fn the_body_is_cleaned_capped_and_escaped() {
-        let mut n = SettingsNotice::new(&[]);
+        let mut n = ready();
         assert_eq!(
-            n.on_reload(&[e("<b>x</b>")], false, true),
+            n.on_reload(
+                &[e("<b>x</b>")],
+                Conditions {
+                    markup: true,
+                    ..NO_WINDOW
+                }
+            ),
             vec![note("config.toml has an error", "&lt;b&gt;x&lt;/b&gt;")]
         );
-        let mut n = SettingsNotice::new(&[]);
-        let actions = n.on_reload(&[e(&"x".repeat(300))], false, false);
+        let mut n = ready();
+        let actions = n.on_reload(&[e(&"x".repeat(300))], NO_WINDOW);
         let [NoticeAction::Show(shown)] = actions.as_slice() else {
             panic!("one show expected");
         };

@@ -30,7 +30,7 @@ use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
-use crate::settings_notice::{NoticeAction, SettingsError, SettingsNotice};
+use crate::settings_notice::{Conditions, NoticeAction, SettingsError, SettingsNotice};
 use servers::{Answer, Settled};
 use worker::{Early, IconWorker, NoteDone, NoteWorker, Retired};
 
@@ -156,7 +156,8 @@ where
         self
     }
 
-    /// The settings errors at start: they count as seen, since a window opening is what starts the tray.
+    /// The settings errors at start: held until the first Overview, which decides on them (with no window open
+    /// they are announced: the server also restarts the helper with no window).
     #[must_use]
     pub fn with_settings_errors(mut self, errors: Vec<SettingsError>) -> Self {
         self.settings_errors = errors;
@@ -242,7 +243,6 @@ where
             hints: self.hints,
             hint_store: self.hint_store,
             view,
-            overview_seen: false,
             model: None,
             actions,
             token: None,
@@ -294,9 +294,6 @@ struct Loop<'a, L, W> {
     hint_store: Box<dyn HintStore>,
     /// The last Overview.
     view: OverviewView,
-    /// Whether an Overview has arrived: before the first, a window counts as open (a window opening is what
-    /// starts the tray).
-    overview_seen: bool,
     /// The last model given to the tray.
     model: Option<TrayModel>,
     /// What each menu id does.
@@ -492,7 +489,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             Event::Tray(TrayEvent::Menu { id, token }) => self.menu(id, token, now),
             Event::Check(c) => self.desktop_services(c),
             Event::Done(d) => self.worker_done(d, now),
-            Event::SettingsErrors(errors) => self.settings_reloaded(&errors),
+            Event::SettingsErrors(errors) => self.settings_reloaded(&errors, now),
             // Taken out of the event before it is handled (`serve_events`).
             Event::Enabled(_) => {}
         }
@@ -505,7 +502,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 let actions = self.policy.on_view(&view, &self.settings, now);
                 self.apply(actions);
                 self.view = view;
-                self.overview_seen = true;
+                let actions = self.notice.on_overview(self.notice_conditions(now));
+                self.apply_notice(actions);
                 self.refresh_tray(now);
             }
             ServerMsg::TerminalNotification(n) => {
@@ -670,15 +668,21 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     }
 
     /// A settings reload left `errors` ([`SettingsNotice::on_reload`]): a clean one withdraws the notice; errors
-    /// show or replace it when no window shows a workspace, and are only recorded as seen when one does. Before the
-    /// first Overview a window counts as open.
-    fn settings_reloaded(&mut self, errors: &[SettingsError]) {
-        let window_open =
-            !self.overview_seen || self.view.workspaces.iter().any(|w| w.window.is_some());
-        let actions = self
-            .notice
-            .on_reload(errors, window_open, self.policy.markup());
+    /// show or replace it when no window shows a workspace and notifications are not paused, and are recorded as
+    /// seen (withdrawing a notice for another set) when one does. Before the first Overview they are held for it.
+    fn settings_reloaded(&mut self, errors: &[SettingsError], now: Instant) {
+        let actions = self.notice.on_reload(errors, self.notice_conditions(now));
         self.apply_notice(actions);
+    }
+
+    /// What the settings notice decides by at `now`: whether a window shows a workspace in the last Overview,
+    /// whether notifications are paused, and whether the service renders markup.
+    fn notice_conditions(&self, now: Instant) -> Conditions {
+        Conditions {
+            window_open: self.view.workspaces.iter().any(|w| w.window.is_some()),
+            paused: self.policy.paused(now),
+            markup: self.policy.markup(),
+        }
     }
 
     fn apply_notice(&mut self, actions: Vec<NoticeAction>) {

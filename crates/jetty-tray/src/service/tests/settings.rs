@@ -120,25 +120,93 @@ fn a_clean_reload_with_a_window_open_closes_the_settings_notice() {
 }
 
 #[test]
-fn a_reload_before_the_first_overview_is_not_notified() {
+fn a_reload_before_the_first_overview_waits_for_it() {
     let h = start(Options::default());
-    // No Overview yet: a window opening is what starts the tray, so one counts as open.
+    // No Overview yet: held, and decided when it comes. A window open then shows the errors.
     h.reload(&["e1"]);
-    windowless(&h, 1);
+    let open = one(vec![term(1, StatusView::Working)]);
+    h.view(open.clone());
+    h.taken(&open, false);
+    windowless(&h, 2);
     h.reload(&["e1"]);
     h.reload(&["e2"]);
     assert_eq!(h.next_note(), notice("e2"), "the first call");
 }
 
 #[test]
-fn start_errors_are_not_notified() {
+fn start_errors_with_a_window_at_the_first_overview_are_not_notified() {
     let h = start(Options {
         settings_errors: vec![SettingsError::of(None, "e1", "e1")],
         ..Options::default()
     });
+    let open = one(vec![term(1, StatusView::Working)]);
+    h.view(open.clone());
+    h.taken(&open, false);
     windowless(&h, 1);
     h.reload(&["e1"]);
     settled(&h);
+}
+
+#[test]
+fn start_errors_with_no_window_at_the_first_overview_are_announced() {
+    // A helper restarted (after a crash, a lost bus, or the setting turned back on) with no window open.
+    let h = start(Options {
+        settings_errors: vec![SettingsError::of(None, "e0", "e0")],
+        ..Options::default()
+    });
+    // The latest set before the first Overview is the one decided.
+    h.reload(&["e1"]);
+    windowless(&h, 1);
+    assert_eq!(h.next_note(), notice("e1"));
+    h.reload(&["e1"]);
+    settled(&h);
+}
+
+#[test]
+fn a_window_opening_with_new_errors_closes_the_settings_notice() {
+    let h = start(Options::default());
+    windowless(&h, 1);
+    h.reload(&["e1"]);
+    assert_eq!(h.next_note(), notice("e1"));
+    settled(&h); // id 1 is on screen
+    let open = one(vec![
+        term(1, StatusView::Working),
+        term(2, StatusView::Working),
+    ]);
+    h.view(open.clone());
+    h.taken(&open, false);
+    // The window shows the new errors: the popup goes.
+    h.reload(&["e2"]);
+    assert_eq!(h.next_note(), closed(1));
+}
+
+#[test]
+fn a_pause_holds_back_the_settings_notice() {
+    let h = start(Options::default());
+    let v = view(vec![ws(
+        1,
+        "w",
+        None,
+        vec![term(1, StatusView::Working), term(2, StatusView::Working)],
+    )]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    h.reload(&["e1"]);
+    assert_eq!(h.next_note(), notice("e1"));
+    settled(&h); // id 1 is on screen
+    h.menu(&v, false, &TrayAction::PauseHour, None);
+    h.taken(&v, true);
+    // Paused: a clean reload still withdraws, and a new set shows nothing.
+    h.reload(&[]);
+    assert_eq!(h.next_note(), closed(1));
+    h.reload(&["e2"]);
+    h.menu(&v, true, &TrayAction::Resume, None);
+    h.taken(&v, false);
+    h.send(program_note(2, "sync"));
+    assert_eq!(notified(&h.next_note()).summary, "t2", "nothing before it");
+    // After the pause, the next reload decides again: `e2` was not recorded as seen.
+    h.reload(&["e2"]);
+    assert_eq!(h.next_note(), notice("e2"));
 }
 
 #[test]
