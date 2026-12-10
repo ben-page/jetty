@@ -261,7 +261,8 @@ impl Session {
             let full = (&mut v.needs_full, &mut v.seen_releases, primary);
             // Under the terminal's lock, before its state is read.
             let queued = self.latency.on().then(jetty_platform::monotonic_ns);
-            let Some(update) = snapshot(guard, v.id, full, seq, &mut self.scratch) else {
+            let now = Instant::now();
+            let Some(update) = snapshot(guard, v.id, full, seq, now, &mut self.scratch) else {
                 continue;
             };
             let mut out = WriteOutcome::default();
@@ -456,17 +457,18 @@ fn lock_responsive<'a>(
 /// (`st`), then encodes them outside it. `None` if nothing changed. A
 /// session that is not the terminal's damage consumer (`primary`, see
 /// `crate::damage`) copies every row and leaves the damage alone.
-/// `seen_releases` is the session's last value of `sync_releases`.
+/// `seen_releases` is the session's last value of `sync_releases`; `now` is
+/// the time a synchronized update's deadline is measured against.
 fn snapshot(
     mut st: MutexGuard<'_, TermState>,
     id: TerminalId,
     (needs_full, seen_releases, primary): (&mut bool, &mut u64, bool),
     seq: u64,
+    now: Instant,
     s: &mut Scratch,
 ) -> Option<TermUpdate> {
     let mut u = TermUpdate::default();
     let (cols, rows) = st.size();
-    let now = Instant::now();
     let kind = if primary {
         st.take_damage(now, &mut s.rows)
     } else if st.sync_deadline().is_some_and(|deadline| deadline > now)
@@ -538,22 +540,52 @@ mod tests {
         let t = TerminalId::from(1);
         let mut s = scratch();
         let (mut full, mut seen) = (false, 0);
+        let now = Instant::now();
         // Whatever a new terminal starts with is taken.
-        let _ = snapshot(state.lock(), t, (&mut full, &mut seen, true), 1, &mut s);
-        state
-            .lock()
-            .feed(b"hi", Instant::now(), &mut EventBatch::new());
+        let _ = snapshot(
+            state.lock(),
+            t,
+            (&mut full, &mut seen, true),
+            1,
+            now,
+            &mut s,
+        );
+        state.lock().feed(b"hi", now, &mut EventBatch::new());
 
         // A session that is not the consumer: every row, damage left alone.
-        let u =
-            snapshot(state.lock(), t, (&mut full, &mut seen, false), 2, &mut s).expect("an update");
+        let u = snapshot(
+            state.lock(),
+            t,
+            (&mut full, &mut seen, false),
+            2,
+            now,
+            &mut s,
+        )
+        .expect("an update");
         assert!(u.full);
         assert_eq!(u.changed.len(), 3);
         // The consumer still finds it, and takes it.
-        let u = snapshot(state.lock(), t, (&mut full, &mut seen, true), 3, &mut s)
-            .expect("damage left");
+        let u = snapshot(
+            state.lock(),
+            t,
+            (&mut full, &mut seen, true),
+            3,
+            now,
+            &mut s,
+        )
+        .expect("damage left");
         assert!(!u.full && !u.changed.is_empty(), "{u:?}");
-        assert!(snapshot(state.lock(), t, (&mut full, &mut seen, true), 4, &mut s).is_none());
+        assert!(
+            snapshot(
+                state.lock(),
+                t,
+                (&mut full, &mut seen, true),
+                4,
+                now,
+                &mut s
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -561,8 +593,7 @@ mod tests {
         let state = Mutex::new(TermState::new(10, 3, 0));
         let t = TerminalId::from(1);
         let mut s = scratch();
-        // Program times are seconds after the snapshots' real clock, so every
-        // deadline below is still ahead of the time `snapshot` reads.
+        // Every time is fixed: the program's feeds and the snapshots read the same clock values.
         let base = Instant::now();
         let at = |ms: u64| base + Duration::from_millis(ms);
         let (mut consumer_full, mut consumer_seen) = (false, 0);
@@ -572,25 +603,29 @@ mod tests {
             t,
             (&mut consumer_full, &mut consumer_seen, true),
             1,
+            at(0),
             &mut s,
         );
         state
             .lock()
             .feed(b"ab\x1b[?2026hX", at(3000), &mut EventBatch::new());
         assert!(
-            snapshot(state.lock(), t, (&mut full, &mut seen, false), 2, &mut s).is_none(),
+            snapshot(
+                state.lock(),
+                t,
+                (&mut full, &mut seen, false),
+                2,
+                at(3000),
+                &mut s
+            )
+            .is_none(),
             "held: the second session keeps its frame"
         );
         // The hold expires at a feed whose bytes end it and begin another.
         state
             .lock()
             .feed(b"\x1b[?2026lY\x1b[?2026h", at(4500), &mut EventBatch::new());
-        assert!(
-            state
-                .lock()
-                .sync_deadline()
-                .is_some_and(|d| d > Instant::now())
-        );
+        assert!(state.lock().sync_deadline().is_some_and(|d| d > at(4500)));
         // The consumer takes the frame the expired hold owed.
         assert!(
             snapshot(
@@ -598,15 +633,31 @@ mod tests {
                 t,
                 (&mut consumer_full, &mut consumer_seen, true),
                 3,
+                at(4500),
                 &mut s
             )
             .is_some()
         );
-        let u = snapshot(state.lock(), t, (&mut full, &mut seen, false), 4, &mut s)
-            .expect("the released frame");
+        let u = snapshot(
+            state.lock(),
+            t,
+            (&mut full, &mut seen, false),
+            4,
+            at(4500),
+            &mut s,
+        )
+        .expect("the released frame");
         assert!(u.full);
         assert!(
-            snapshot(state.lock(), t, (&mut full, &mut seen, false), 5, &mut s).is_none(),
+            snapshot(
+                state.lock(),
+                t,
+                (&mut full, &mut seen, false),
+                5,
+                at(4500),
+                &mut s
+            )
+            .is_none(),
             "no further release: the new update keeps the frame"
         );
     }
