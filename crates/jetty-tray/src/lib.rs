@@ -32,6 +32,7 @@ pub use model::{NotificationEvent, TrayEvent};
 pub use ports::{ConfigWriter, HintStore, NotificationClient, Starter};
 pub use service::{Ended, Inputs, TrayService};
 pub use services_check::{ServiceCheck, check_services};
+pub use settings_notice::SettingsError;
 
 /// Everything that can go wrong in the helper.
 #[derive(Debug, thiserror::Error)]

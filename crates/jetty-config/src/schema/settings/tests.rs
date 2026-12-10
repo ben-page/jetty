@@ -1178,6 +1178,28 @@ fn every_error_is_reported_with_its_place() {
 }
 
 #[test]
+fn an_error_message_carries_no_place() {
+    let d = Settings::default();
+    // Not TOML, a value of the wrong type, a broken rule, an unknown key, a duplicate table: two lines lower,
+    // each error is at another place with the same message (the tray knows an error by its key and message).
+    for text in [
+        "scrollback_lines = \n",
+        "[cursor]\nstyle = \"blink\"\n",
+        "[font]\nsize_px = 999.0\n",
+        "no_such_key = 1\n",
+        "[font]\nsize_px = 15.0\n[font]\nsize_px = 16.0\n",
+    ] {
+        let here = parse_over(text, &d);
+        let lower = parse_over(&format!("\n\n{text}"), &d);
+        assert_eq!(here.errors.len(), 1, "{text}: {:?}", here.errors);
+        assert_ne!(place(&here.errors[0]), place(&lower.errors[0]), "{text}");
+        let message = here.errors[0].message();
+        assert_eq!(message, lower.errors[0].message(), "{text}");
+        assert!(message.is_some_and(|m| !m.is_empty()), "{text}");
+    }
+}
+
+#[test]
 fn a_missing_key_takes_its_default_not_the_base() {
     let base = moved_base();
     let l = parse_over("scrollback_lines = 500\n", &base);

@@ -204,7 +204,7 @@ struct Options {
     /// checks the bus again ([`TrayService::with_after_select`]); [`Harness::bus_closed`] is `None`.
     close_bus_on_enabled: bool,
     /// The settings errors at start ([`TrayService::with_settings_errors`]).
-    settings_errors: Vec<String>,
+    settings_errors: Vec<SettingsError>,
 }
 
 impl Default for Options {
@@ -237,7 +237,7 @@ struct Harness {
     enabled: Sender<(bool, bool)>,
     /// Each reload's settings errors, through a rendezvous: [`Harness::reload`] returns once the loop has taken
     /// them, so whatever the test sends next is handled after them.
-    settings_errors: Sender<Vec<String>>,
+    settings_errors: Sender<Vec<SettingsError>>,
     note_starts: Arc<AtomicUsize>,
     tray_starts: Arc<AtomicUsize>,
     check: Sender<ServiceCheck>,
@@ -480,9 +480,17 @@ impl Harness {
 
     /// A reload of the settings that left `errors`; returns once the loop has taken it.
     fn reload(&self, errors: &[&str]) {
-        self.settings_errors
-            .send(errors.iter().map(|e| (*e).to_owned()).collect())
-            .unwrap();
+        self.reload_errors(
+            errors
+                .iter()
+                .map(|e| SettingsError::of(None, e, e))
+                .collect(),
+        );
+    }
+
+    /// A reload of the settings that left `errors`; returns once the loop has taken it.
+    fn reload_errors(&self, errors: Vec<SettingsError>) {
+        self.settings_errors.send(errors).unwrap();
     }
 
     fn advance(&self, d: Duration) {

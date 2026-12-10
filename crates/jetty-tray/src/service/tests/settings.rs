@@ -73,6 +73,24 @@ fn the_same_errors_are_not_notified_twice() {
 }
 
 #[test]
+fn a_moved_error_is_not_announced_again() {
+    let h = start(Options::default());
+    windowless(&h, 1);
+    let at = |line: usize| {
+        vec![SettingsError::of(
+            Some("font"),
+            "too big",
+            &format!("{line}:11: too big"),
+        )]
+    };
+    h.reload_errors(at(2));
+    assert_eq!(h.next_note(), notice("2:11: too big"));
+    // Saved again with a line added above it: no second notice.
+    h.reload_errors(at(3));
+    settled(&h);
+}
+
+#[test]
 fn a_clean_reload_closes_the_settings_notice() {
     let h = start(Options::default());
     windowless(&h, 1);
@@ -115,7 +133,7 @@ fn a_reload_before_the_first_overview_is_not_notified() {
 #[test]
 fn start_errors_are_not_notified() {
     let h = start(Options {
-        settings_errors: vec!["e1".into()],
+        settings_errors: vec![SettingsError::of(None, "e1", "e1")],
         ..Options::default()
     });
     windowless(&h, 1);

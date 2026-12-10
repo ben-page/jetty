@@ -26,8 +26,8 @@ use jetty_dbus::{AppIdentity, Connection, Notifications};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
     ConfigWriter, Ended, FileHints, Hints, Inputs, Launch, Launcher, MenuState, NotificationClient,
-    ReadEnd, ServiceCheck, SniTray, Starter, TrayError, TrayEvent, TrayService, check_services,
-    connect_tray, tray_model,
+    ReadEnd, ServiceCheck, SettingsError, SniTray, Starter, TrayError, TrayEvent, TrayService,
+    check_services, connect_tray, tray_model,
 };
 
 /// The window program: a sibling of this executable.
@@ -283,9 +283,9 @@ fn warn_settings_errors(errors: &[jetty_config::ConfigError]) {
     }
 }
 
-/// Each error as the user reads it (its `Display`), for the settings notice.
-fn error_texts(errors: &[jetty_config::ConfigError]) -> Vec<String> {
-    errors.iter().map(ToString::to_string).collect()
+/// Each error as the settings notice knows it.
+fn settings_errors(errors: &[jetty_config::ConfigError]) -> Vec<SettingsError> {
+    errors.iter().map(SettingsError::from).collect()
 }
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -334,12 +334,12 @@ fn main() -> anyhow::Result<ExitCode> {
 
     let (settings_tx, settings_rx) = unbounded::<NotificationSettings>();
     let (enabled_tx, enabled_rx) = unbounded::<(bool, bool)>();
-    let (errors_tx, errors_rx) = unbounded::<Vec<String>>();
+    let (errors_tx, errors_rx) = unbounded::<Vec<SettingsError>>();
     // Every reload applies: a key that failed holds its running value.
     let _watcher = jetty_config::watch(&config_path, settings.clone(), move |loaded| {
         warn_settings_errors(&loaded.errors);
         // Every reload, clean ones included: a clean one withdraws the notice.
-        let _ = errors_tx.send(error_texts(&loaded.errors));
+        let _ = errors_tx.send(settings_errors(&loaded.errors));
         let s = loaded.settings;
         let _ = enabled_tx.send((s.notifications.enabled, s.tray.enabled));
         let _ = settings_tx.send(s.notifications);
@@ -361,7 +361,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Hints::load(&hints_path),
         Box::new(FileHints::new(hints_path)),
     );
-    service = service.with_settings_errors(error_texts(&loaded.errors));
+    service = service.with_settings_errors(settings_errors(&loaded.errors));
     if let Some((notifier, tray)) = starters {
         service = service.with_starters(notifier, tray);
     }
@@ -531,14 +531,23 @@ mod tests {
     }
 
     #[test]
-    fn error_texts_are_the_errors_as_shown() {
+    fn settings_errors_are_the_errors_in_file_order() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "no_such_key = 1\nanother_bad_key = 2\n").expect("write");
         let loaded = jetty_config::load(&path, &Settings::default());
         assert_eq!(loaded.errors.len(), 2, "two bad keys, two errors");
-        let texts = error_texts(&loaded.errors);
-        let shown: Vec<String> = loaded.errors.iter().map(ToString::to_string).collect();
-        assert_eq!(texts, shown, "each error as shown, in file order");
+        let texts: Vec<String> = settings_errors(&loaded.errors)
+            .iter()
+            .map(|e| e.text().to_owned())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "1:1: unknown setting `no_such_key`; it is ignored",
+                "2:1: unknown setting `another_bad_key`; it is ignored",
+            ],
+            "each error with its place and without the path, in file order"
+        );
     }
 }

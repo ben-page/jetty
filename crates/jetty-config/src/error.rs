@@ -79,6 +79,64 @@ impl ConfigError {
             _ => None,
         }
     }
+
+    /// The 1-based line and column (in characters) the error is at; `None`
+    /// for an error with no place in the file (one that is not a
+    /// [`ConfigError::Parse`] or a [`ConfigError::Invalid`]).
+    #[must_use]
+    pub fn place(&self) -> Option<(usize, usize)> {
+        match self {
+            Self::Parse { line, col, .. } | Self::Invalid { line, col, .. } => Some((*line, *col)),
+            _ => None,
+        }
+    }
+
+    /// The problem in its own words, without the file or the place; `None`
+    /// for an error with no place in the file (as [`ConfigError::place`]).
+    #[must_use]
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            Self::Parse { message, .. } | Self::Invalid { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_placed_error_gives_its_place_and_message_apart() {
+        let e = ConfigError::Invalid {
+            path: PathBuf::from("/c/config.toml"),
+            line: 3,
+            col: 7,
+            key: Some("window".into()),
+            message: "too small".into(),
+        };
+        assert_eq!(e.place(), Some((3, 7)));
+        assert_eq!(e.message(), Some("too small"));
+        let e = ConfigError::Parse {
+            path: PathBuf::from("/c/config.toml"),
+            line: 1,
+            col: 2,
+            key: None,
+            message: "expected `=`".into(),
+        };
+        assert_eq!(e.place(), Some((1, 2)));
+        assert_eq!(e.message(), Some("expected `=`"));
+    }
+
+    #[test]
+    fn an_error_with_no_place_gives_neither() {
+        let e = ConfigError::Io {
+            path: PathBuf::from("/c/config.toml"),
+            source: io::Error::other("denied"),
+        };
+        assert_eq!(e.place(), None);
+        assert_eq!(e.message(), None);
+    }
 }
 
 /// Why the config file cannot be watched: the source of

@@ -30,7 +30,7 @@ use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
-use crate::settings_notice::{NoticeAction, SettingsNotice};
+use crate::settings_notice::{NoticeAction, SettingsError, SettingsNotice};
 use servers::{Answer, Settled};
 use worker::{Early, IconWorker, NoteDone, NoteWorker, Retired};
 
@@ -82,8 +82,8 @@ pub struct Inputs {
     /// Disconnects when the desktop's bus connection ends; `never()` without a bus. The loop then ends at once,
     /// without a `Detach`.
     pub bus_closed: Receiver<()>,
-    /// Each reload's errors as the user reads them (empty when the file loaded cleanly).
-    pub settings_errors: Receiver<Vec<String>>,
+    /// Each reload's errors (empty when the file loaded cleanly).
+    pub settings_errors: Receiver<Vec<SettingsError>>,
 }
 
 /// The tray helper's service.
@@ -102,7 +102,7 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     #[cfg(test)]
     after_select: Option<AfterSelect>,
     /// The settings errors at start.
-    settings_errors: Vec<String>,
+    settings_errors: Vec<SettingsError>,
 }
 
 impl<N, T, L, W> TrayService<N, T, L, W>
@@ -158,7 +158,7 @@ where
 
     /// The settings errors at start: they count as seen, since a window opening is what starts the tray.
     #[must_use]
-    pub fn with_settings_errors(mut self, errors: Vec<String>) -> Self {
+    pub fn with_settings_errors(mut self, errors: Vec<SettingsError>) -> Self {
         self.settings_errors = errors;
         self
     }
@@ -237,7 +237,7 @@ where
             notes,
             icon,
             policy,
-            notice: SettingsNotice::new(self.settings_errors),
+            notice: SettingsNotice::new(&self.settings_errors),
             settings: self.settings,
             hints: self.hints,
             hint_store: self.hint_store,
@@ -335,7 +335,7 @@ enum Event {
     Check(ServiceCheck),
     Done(NoteDone),
     /// A settings reload left these errors.
-    SettingsErrors(Vec<String>),
+    SettingsErrors(Vec<SettingsError>),
     /// `([notifications] enabled, [tray] enabled)` changed.
     Enabled((bool, bool)),
 }
@@ -672,7 +672,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// A settings reload left `errors` ([`SettingsNotice::on_reload`]): a clean one withdraws the notice; errors
     /// show or replace it when no window shows a workspace, and are only recorded as seen when one does. Before the
     /// first Overview a window counts as open.
-    fn settings_reloaded(&mut self, errors: &[String]) {
+    fn settings_reloaded(&mut self, errors: &[SettingsError]) {
         let window_open =
             !self.overview_seen || self.view.workspaces.iter().any(|w| w.window.is_some());
         let actions = self
