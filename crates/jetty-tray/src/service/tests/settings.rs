@@ -22,6 +22,17 @@ fn notice(body: &str) -> NoteCall {
     })
 }
 
+/// The server is asked to show the Overview with `token`, as a click on the tray icon asks.
+fn overview_asked(h: &Harness, token: Option<&str>) {
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::ShowOverview {
+            activation_token: token.map(str::to_owned),
+            request: OverviewRequest::Show,
+        }
+    );
+}
+
 /// A program's notification for `t1`; returns once the worker makes its call, so its answer to every earlier
 /// show is in the loop's queue (it is taken before the next event).
 fn settled(h: &Harness) {
@@ -91,6 +102,17 @@ fn a_clean_reload_with_a_window_open_closes_the_settings_notice() {
 }
 
 #[test]
+fn a_reload_before_the_first_overview_is_not_notified() {
+    let h = start(Options::default());
+    // No Overview yet: a window opening is what starts the tray, so one counts as open.
+    h.reload(&["e1"]);
+    windowless(&h, 1);
+    h.reload(&["e1"]);
+    h.reload(&["e2"]);
+    assert_eq!(h.next_note(), notice("e2"), "the first call");
+}
+
+#[test]
 fn start_errors_are_not_notified() {
     let h = start(Options {
         settings_errors: vec!["e1".into()],
@@ -111,11 +133,16 @@ fn clicking_the_settings_notice_opens_the_overview() {
         id: 1,
         token: Some("tok".into()),
     });
+    overview_asked(&h, Some("tok"));
+    // With no Overview window to raise, the server asks for one, and it opens with the click's token.
+    h.send(ServerMsg::OpenOverview {
+        request: OverviewRequest::Show,
+    });
     assert_eq!(
         h.next_launch(),
         (Launch::Overview(OverviewRequest::Show), Some("tok".into()))
     );
-    assert_eq!(h.out.try_recv().ok(), None, "no terminal is revealed");
+    assert!(h.out.try_recv().is_err(), "no terminal is revealed");
 }
 
 #[test]
@@ -128,10 +155,7 @@ fn an_invalid_token_on_the_settings_notice_never_reaches_a_window() {
         id: 1,
         token: Some("bad\ntoken".into()),
     });
-    assert_eq!(
-        h.next_launch(),
-        (Launch::Overview(OverviewRequest::Show), None)
-    );
+    overview_asked(&h, None);
 }
 
 #[test]
@@ -150,13 +174,7 @@ fn an_early_click_on_the_settings_notice_opens_the_overview() {
         token: Some("early".into()),
     });
     gate_tx.send(()).unwrap();
-    assert_eq!(
-        h.next_launch(),
-        (
-            Launch::Overview(OverviewRequest::Show),
-            Some("early".into())
-        )
-    );
+    overview_asked(&h, Some("early"));
 }
 
 #[test]
@@ -193,10 +211,7 @@ fn a_new_notification_client_forgets_the_settings_notice() {
         id: 1,
         token: Some("new".into()),
     });
-    assert_eq!(
-        h.next_launch(),
-        (Launch::Overview(OverviewRequest::Show), Some("new".into()))
-    );
+    overview_asked(&h, Some("new"));
 }
 
 #[test]
@@ -220,10 +235,7 @@ fn a_settings_show_in_flight_at_switch_off_does_not_hold_up_the_next_client() {
         id: 1,
         token: Some("new".into()),
     });
-    assert_eq!(
-        h.next_launch(),
-        (Launch::Overview(OverviewRequest::Show), Some("new".into()))
-    );
+    overview_asked(&h, Some("new"));
     drop(gate_tx);
 }
 
@@ -250,7 +262,7 @@ fn a_replaced_notification_server_forgets_the_settings_notice() {
     h.reload(&[]);
     h.reload(&["e2"]);
     assert_eq!(h.next_note(), notice("e2"), "no close before it");
-    assert!(h.launches.try_recv().is_err(), "the old id opened nothing");
+    assert!(h.out.try_recv().is_err(), "the old id opened nothing");
     // At the end, the old server's notifications are closed there, and the new notice at the new server.
     h.server = None;
     assert_eq!(h.ended(), Ended::ServerGone);

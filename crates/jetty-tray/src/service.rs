@@ -242,6 +242,7 @@ where
             hints: self.hints,
             hint_store: self.hint_store,
             view,
+            overview_seen: false,
             model: None,
             actions,
             token: None,
@@ -293,6 +294,9 @@ struct Loop<'a, L, W> {
     hint_store: Box<dyn HintStore>,
     /// The last Overview.
     view: OverviewView,
+    /// Whether an Overview has arrived: before the first, a window counts as open (a window opening is what
+    /// starts the tray).
+    overview_seen: bool,
     /// The last model given to the tray.
     model: Option<TrayModel>,
     /// What each menu id does.
@@ -501,6 +505,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 let actions = self.policy.on_view(&view, &self.settings, now);
                 self.apply(actions);
                 self.view = view;
+                self.overview_seen = true;
                 self.refresh_tray(now);
             }
             ServerMsg::TerminalNotification(n) => {
@@ -528,8 +533,12 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         match event {
             NotificationEvent::Clicked { id, token } => match self.policy.term_of(id) {
                 Some(term) => self.reveal(term, token, now),
+                // As a click on the tray icon: an open Overview window is raised, else the server asks for one.
                 None if self.notice.is_ours(id) => {
-                    self.launch(Launch::Overview(OverviewRequest::Show), token);
+                    self.ask(token, now, |activation_token| ClientMsg::ShowOverview {
+                        activation_token,
+                        request: OverviewRequest::Show,
+                    });
                 }
                 None => self
                     .early
@@ -660,10 +669,12 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         }
     }
 
-    /// A settings reload left `errors`: the notice is shown, replaced or withdrawn when no window shows a workspace
-    /// ([`SettingsNotice::on_reload`]).
+    /// A settings reload left `errors` ([`SettingsNotice::on_reload`]): a clean one withdraws the notice; errors
+    /// show or replace it when no window shows a workspace, and are only recorded as seen when one does. Before the
+    /// first Overview a window counts as open.
     fn settings_reloaded(&mut self, errors: &[String]) {
-        let window_open = self.view.workspaces.iter().any(|w| w.window.is_some());
+        let window_open =
+            !self.overview_seen || self.view.workspaces.iter().any(|w| w.window.is_some());
         let actions = self
             .notice
             .on_reload(errors, window_open, self.policy.markup());
