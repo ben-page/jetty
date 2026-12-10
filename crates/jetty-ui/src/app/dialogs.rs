@@ -61,11 +61,18 @@ impl ClientApp {
         }
     }
 
-    /// Shows the open dialog, if any.
-    pub(super) fn dialogs(&mut self) {
+    /// Opens the consent request that waited for the open dialog to close.
+    fn open_waiting_consent(&mut self) {
         if let Some(v) = self.consent_queue.next(!self.dialog.is_open()) {
             self.open_dialog(Dialog::Consent(ConsentDialog::new(v)));
         }
+    }
+
+    /// Shows the open dialog, if any.
+    pub(super) fn dialogs(&mut self) {
+        self.open_waiting_consent();
+        // False only for a dialog the user did not open, inside its arming.
+        let armed = self.arm_dialog();
         // These two draw their own frames and carry out their own outcomes.
         match self.dialog.as_ref() {
             Some(Dialog::Palette(_)) => return self.show_palette(),
@@ -112,7 +119,7 @@ impl ClientApp {
                 close = help::show_about(&ctx, &mut self.about_icon);
             }
             Dialog::Consent(c) => {
-                let p = show_consent(&ctx, c);
+                let p = show_consent(&ctx, c, armed);
                 send.extend(consent::reply(&c.view.adapter, p));
                 close = p != ConsentPick::Open;
                 answered = close;
@@ -272,7 +279,8 @@ impl ConsentDialog {
 
 /// Shows the consent dialog: the exact path and addition (monospace,
 /// selectable, scrolling), then Add, Not now and Never (Escape is Not now).
-fn show_consent(ctx: &Context, c: &mut ConsentDialog) -> ConsentPick {
+/// Until `armed` the buttons are drawn disabled and Escape answers nothing.
+fn show_consent(ctx: &Context, c: &mut ConsentDialog, armed: bool) -> ConsentPick {
     let body = |ui: &mut Ui| {
         ui.heading(c.heading.as_str());
         ui.add_space(6.0);
@@ -291,6 +299,9 @@ fn show_consent(ctx: &Context, c: &mut ConsentDialog) -> ConsentPick {
         ui.add(egui::Label::new(consent::outro()).wrap());
     };
     let button = dialog_frame::dialog(ctx, WIDE, body, |ui| {
+        if !armed {
+            ui.disable();
+        }
         let mut button = None;
         for (label, p) in [
             ("Add", ConsentPick::Add),
@@ -303,7 +314,8 @@ fn show_consent(ctx: &Context, c: &mut ConsentDialog) -> ConsentPick {
         }
         button
     });
-    consent::pick(button, ctx.input(|i| i.key_pressed(Key::Escape)))
+    let escape = armed && ctx.input(|i| i.key_pressed(Key::Escape));
+    consent::pick(button, escape)
 }
 
 /// What the user did in the re-run dialog this frame.
@@ -654,10 +666,9 @@ mod tests {
     #[test]
     fn tab_then_space_picks_the_first_button_read_left_to_right() {
         // Enter picks nothing, so Tab and Space are the keyboard's way to a
-        // button: the first Tab lands on the leftmost one.
-        let mut view = jetty_protocol::ConsentView::default();
-        view.adapter = "claude-code".into();
-        view.addition = "{ \"hooks\": {} }".into();
+        // button: the first Tab lands on the leftmost one. (A consent
+        // dialog is not the user's: it takes neither inside its arming
+        // time, below.)
         let cases = [
             (
                 "Confirm",
@@ -667,14 +678,6 @@ mod tests {
                     then: Confirmed::Send(vec![ClientMsg::Detach]),
                 },
                 ClientMsg::Detach,
-            ),
-            (
-                "Consent",
-                Dialog::Consent(ConsentDialog::new(view)),
-                ClientMsg::Consent {
-                    adapter: "claude-code".into(),
-                    choice: jetty_protocol::ConsentChoice::Add,
-                },
             ),
             (
                 "Re-run",
@@ -691,6 +694,392 @@ mod tests {
             assert_eq!(app.take_sent(), vec![picked], "{name}");
             assert!(!app.dialog.is_open(), "{name}: closed");
         }
+    }
+
+    /// The clock when an arming test's dialog is first shown, in seconds.
+    const T0: f64 = 10.0;
+
+    /// A key event: `key` pressed or released, a repeat or not.
+    fn key(key: Key, pressed: bool, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A press and release of `key` in one frame.
+    fn tap(k: Key) -> Vec<egui::Event> {
+        vec![key(k, true, false), key(k, false, false)]
+    }
+
+    /// The primary button pressed or released at `pos`, the pointer there.
+    fn primary(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    /// One frame of the open dialog (the real `dialogs`) at `time` with
+    /// `events`.
+    fn dialog_at(app: &mut ClientApp, time: f64, events: Vec<egui::Event>) -> egui::FullOutput {
+        app.frame_in(super::super::test_support::AREA, time, events, |app, _| {
+            app.dialogs();
+        })
+    }
+
+    /// The widget holding egui's keyboard focus, if any.
+    fn focus(app: &ClientApp) -> Option<egui::Id> {
+        app.ctx.memory(egui::Memory::focused)
+    }
+
+    /// The consent dialog's Add answer.
+    fn add() -> ClientMsg {
+        ClientMsg::Consent {
+            adapter: "claude-code".into(),
+            choice: jetty_protocol::ConsentChoice::Add,
+        }
+    }
+
+    /// The alpha of the color the label `text` was drawn in (a disabled
+    /// widget is drawn faded).
+    fn alpha(out: &egui::FullOutput, text: &str) -> u8 {
+        super::super::test_support::shapes(out)
+            .into_iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.fallback_color.a()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} is drawn"))
+    }
+
+    #[test]
+    fn tab_then_space_inside_the_arming_time_answers_nothing() {
+        // Built as in the test above, and as the server's request opens it.
+        for arrives in [false, true] {
+            let mut app = ClientApp::for_test();
+            if arrives {
+                app.deliver(consent_request("claude-code"));
+            } else {
+                let d = Dialog::Consent(ConsentDialog::new(consent_view("claude-code")));
+                assert!(app.open_dialog(d));
+            }
+            for t in [0.0, 0.1, 0.2] {
+                dialog_at(&mut app, T0 + t, Vec::new());
+            }
+            dialog_at(&mut app, T0 + 0.3, press(Key::Tab));
+            assert_eq!(focus(&app), None, "{arrives}: Tab focused nothing");
+            dialog_at(&mut app, T0 + 0.4, press(Key::Space));
+            assert_eq!(app.take_sent(), Vec::new(), "{arrives}");
+            assert_eq!(asking(&app), Some("claude-code"), "{arrives}: still open");
+        }
+    }
+
+    #[test]
+    fn an_armed_consent_dialog_takes_tab_then_space() {
+        let mut app = ClientApp::for_test();
+        app.deliver(consent_request("claude-code"));
+        // The repaint the dialog asks for at its arming time comes at 0.5.
+        for t in [0.0, 0.1, 0.2, 0.5] {
+            dialog_at(&mut app, T0 + t, Vec::new());
+        }
+        dialog_at(&mut app, T0 + 0.6, press(Key::Tab));
+        dialog_at(&mut app, T0 + 0.7, press(Key::Space));
+        assert_eq!(app.take_sent(), vec![add()]);
+        assert!(!app.dialog.is_open(), "closed");
+    }
+
+    #[test]
+    fn escape_in_the_arrival_frame_is_not_not_now() {
+        // Held into the dialog, or pressed and released in its first frame;
+        // the dialog opened by the request, or by the queue it waited in.
+        for held in [true, false] {
+            for queued in [false, true] {
+                let name = format!("held {held}, queued {queued}");
+                let mut app = ClientApp::for_test();
+                app.set_conn_state(crate::ConnState::Ready);
+                if queued {
+                    assert!(app.open_dialog(Dialog::About));
+                    app.deliver(consent_request("claude-code"));
+                    app.close_dialog();
+                    assert_eq!(asking(&app), None, "{name}: waits");
+                } else {
+                    app.deliver(consent_request("claude-code"));
+                }
+                let escape = if held {
+                    press(Key::Escape)
+                } else {
+                    tap(Key::Escape)
+                };
+                dialog_at(&mut app, T0, escape);
+                assert_eq!(app.take_sent(), Vec::new(), "{name}");
+                assert_eq!(asking(&app), Some("claude-code"), "{name}: still open");
+                // Released, then armed: Escape is Not now again.
+                dialog_at(&mut app, T0 + 0.1, vec![key(Key::Escape, false, false)]);
+                dialog_at(&mut app, T0 + 0.5, Vec::new());
+                dialog_at(&mut app, T0 + 0.6, tap(Key::Escape));
+                assert_eq!(app.take_sent(), vec![not_now("claude-code")], "{name}");
+                assert!(!app.dialog.is_open(), "{name}: closed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_held_since_before_the_dialog_keeps_it_unarmed() {
+        let mut app = ClientApp::for_test();
+        // Tab goes down before the request arrives.
+        dialog_at(&mut app, T0 - 0.1, vec![key(Key::Tab, true, false)]);
+        app.deliver(consent_request("claude-code"));
+        dialog_at(&mut app, T0, Vec::new());
+        // It repeats past the arming time; Space after it answers nothing.
+        for t in [0.5, 0.6, 0.7, 0.8] {
+            dialog_at(&mut app, T0 + t, vec![key(Key::Tab, true, true)]);
+        }
+        assert_eq!(focus(&app), None, "the repeats focused nothing");
+        dialog_at(&mut app, T0 + 0.9, tap(Key::Space));
+        dialog_at(&mut app, T0 + 0.95, tap(Key::Escape));
+        assert_eq!(app.take_sent(), Vec::new());
+        assert_eq!(asking(&app), Some("claude-code"), "still open");
+        // Released after a last repeat: the frame that sees it arms the
+        // dialog but takes nothing (the repeat focuses no button for the
+        // Space after it); then the dialog takes Tab and Space.
+        let last = vec![key(Key::Tab, true, true), key(Key::Tab, false, false)];
+        dialog_at(&mut app, T0 + 1.0, last);
+        assert_eq!(focus(&app), None, "the last repeat focused nothing");
+        dialog_at(&mut app, T0 + 1.05, tap(Key::Space));
+        assert_eq!(app.take_sent(), Vec::new(), "armed by the release frame");
+        dialog_at(&mut app, T0 + 1.1, tap(Key::Tab));
+        dialog_at(&mut app, T0 + 1.2, tap(Key::Space));
+        assert_eq!(app.take_sent(), vec![add()]);
+    }
+
+    #[test]
+    fn a_held_key_holds_off_arming_for_two_seconds_at_most() {
+        // egui keeps a key pressed as `1` and released under Shift as `!`
+        // down until the window loses focus: its release never reads.
+        let mut app = ClientApp::for_test();
+        app.set_conn_state(crate::ConnState::Ready);
+        dialog_at(&mut app, T0 - 0.1, vec![key(Key::Num1, true, false)]);
+        app.deliver(consent_request("claude-code"));
+        for t in [0.0, 0.5, 1.0, 1.5] {
+            dialog_at(&mut app, T0 + t, Vec::new());
+        }
+        dialog_at(&mut app, T0 + 1.9, tap(Key::Escape));
+        assert_eq!(app.take_sent(), Vec::new(), "held, inside two seconds");
+        dialog_at(&mut app, T0 + 2.0, Vec::new());
+        dialog_at(&mut app, T0 + 2.1, tap(Key::Escape));
+        assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
+    }
+
+    #[test]
+    fn a_pointer_button_held_since_before_the_dialog_keeps_it_unarmed() {
+        let mut app = ClientApp::for_test();
+        app.set_conn_state(crate::ConnState::Ready);
+        // Pressed on the terminal area before the request arrives.
+        dialog_at(&mut app, T0 - 0.1, primary(egui::pos2(5.0, 5.0), true));
+        app.deliver(consent_request("claude-code"));
+        dialog_at(&mut app, T0, Vec::new());
+        dialog_at(&mut app, T0 + 0.1, Vec::new());
+        let out = dialog_at(&mut app, T0 + 0.2, Vec::new());
+        let on_add = super::super::test_support::button(&out, "Add").center();
+        dialog_at(&mut app, T0 + 0.3, vec![egui::Event::PointerMoved(on_add)]);
+        dialog_at(&mut app, T0 + 0.5, Vec::new());
+        // Still held past the arming time: Escape answers nothing.
+        dialog_at(&mut app, T0 + 1.0, tap(Key::Escape));
+        // Released on Add: no click.
+        dialog_at(&mut app, T0 + 1.1, primary(on_add, false));
+        dialog_at(&mut app, T0 + 1.2, Vec::new());
+        assert_eq!(app.take_sent(), Vec::new());
+        assert_eq!(asking(&app), Some("claude-code"), "still open");
+        // Armed once released: a click on Add is Add.
+        dialog_at(&mut app, T0 + 1.3, primary(on_add, true));
+        dialog_at(&mut app, T0 + 1.4, primary(on_add, false));
+        assert_eq!(app.take_sent(), vec![add()]);
+    }
+
+    #[test]
+    fn losing_window_focus_lets_a_dialog_held_by_a_button_arm() {
+        // egui clears the keys down when the window loses focus, but not
+        // the pointer buttons: the button stops holding the dialog anyway.
+        let mut app = ClientApp::for_test();
+        app.set_conn_state(crate::ConnState::Ready);
+        dialog_at(&mut app, T0 - 0.1, primary(egui::pos2(5.0, 5.0), true));
+        app.deliver(consent_request("claude-code"));
+        dialog_at(&mut app, T0, Vec::new());
+        dialog_at(&mut app, T0 + 0.3, vec![egui::Event::WindowFocused(false)]);
+        dialog_at(&mut app, T0 + 0.4, vec![egui::Event::WindowFocused(true)]);
+        assert!(
+            app.ctx.input(|i| i.pointer.primary_down()),
+            "egui still reads the button down"
+        );
+        dialog_at(&mut app, T0 + 0.5, Vec::new());
+        dialog_at(&mut app, T0 + 0.6, tap(Key::Escape));
+        assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
+    }
+
+    #[test]
+    fn a_press_and_release_inside_the_arming_time_answers_nothing() {
+        let mut app = ClientApp::for_test();
+        app.set_conn_state(crate::ConnState::Ready);
+        app.deliver(consent_request("claude-code"));
+        dialog_at(&mut app, T0, Vec::new());
+        dialog_at(&mut app, T0 + 0.1, Vec::new());
+        let out = dialog_at(&mut app, T0 + 0.2, Vec::new());
+        let on_add = super::super::test_support::button(&out, "Add").center();
+        dialog_at(&mut app, T0 + 0.25, primary(on_add, true));
+        dialog_at(&mut app, T0 + 0.3, primary(on_add, false));
+        dialog_at(&mut app, T0 + 0.35, tap(Key::Tab));
+        dialog_at(&mut app, T0 + 0.4, tap(Key::Space));
+        dialog_at(&mut app, T0 + 0.42, tap(Key::Enter));
+        dialog_at(&mut app, T0 + 0.45, tap(Key::Escape));
+        assert_eq!(app.take_sent(), Vec::new());
+        assert_eq!(asking(&app), Some("claude-code"), "still open");
+        assert_eq!(focus(&app), None);
+        // Nothing was held when it opened: armed at 0.5.
+        dialog_at(&mut app, T0 + 0.5, Vec::new());
+        dialog_at(&mut app, T0 + 0.6, tap(Key::Escape));
+        assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
+    }
+
+    #[test]
+    fn a_dialog_the_user_opened_is_armed_at_once() {
+        let cases = [
+            (
+                "Confirm",
+                Dialog::Confirm {
+                    text: "Detach?".into(),
+                    ok: "Detach",
+                    then: Confirmed::Send(vec![ClientMsg::Detach]),
+                },
+                ClientMsg::Detach,
+            ),
+            (
+                "Re-run",
+                rerun_dialog(&closed(4, Some("make")), "make", None, None),
+                rerun_choice(SessionId::from(4), true, None),
+            ),
+        ];
+        for (name, d, picked) in cases {
+            let mut app = ClientApp::for_test();
+            assert!(app.open_dialog(d));
+            dialog_at(&mut app, T0, Vec::new());
+            dialog_at(&mut app, T0 + 0.01, tap(Key::Tab));
+            dialog_at(&mut app, T0 + 0.02, tap(Key::Space));
+            assert_eq!(app.take_sent(), vec![picked], "{name}");
+            assert!(!app.dialog.is_open(), "{name}: closed");
+        }
+        // Escape in its first frame closes it.
+        let mut app = ClientApp::for_test();
+        assert!(app.open_dialog(quit_all_dialog()));
+        dialog_at(&mut app, T0, tap(Key::Escape));
+        assert!(!app.dialog.is_open(), "Escape closed it");
+    }
+
+    #[test]
+    fn an_unarmed_dialog_asks_for_a_repaint_at_its_arming_time() {
+        let delay =
+            |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        let mut app = ClientApp::for_test();
+        app.deliver(consent_request("claude-code"));
+        // The first frames size and centre the dialog.
+        for t in [0.0, 0.05, 0.1, 0.15, 0.2] {
+            dialog_at(&mut app, T0 + t, Vec::new());
+        }
+        let out = dialog_at(&mut app, T0 + 0.25, Vec::new());
+        let d = delay(&out).as_secs_f64();
+        assert!((d - 0.25).abs() < 1e-3, "{d}");
+        // The frame that arms it draws again at once, with the buttons on.
+        let out = dialog_at(&mut app, T0 + 0.5, Vec::new());
+        assert_eq!(delay(&out), std::time::Duration::ZERO);
+
+        // A key held since before it: asked again at the two-second bound.
+        let mut app = ClientApp::for_test();
+        dialog_at(&mut app, T0 - 0.1, vec![key(Key::Num1, true, false)]);
+        app.deliver(consent_request("claude-code"));
+        for t in [0.0, 0.05, 0.1, 0.15, 0.2] {
+            dialog_at(&mut app, T0 + t, Vec::new());
+        }
+        let out = dialog_at(&mut app, T0 + 0.5, Vec::new());
+        let d = delay(&out).as_secs_f64();
+        assert!((d - 1.5).abs() < 1e-3, "{d}");
+    }
+
+    #[test]
+    fn an_unarmed_dialog_draws_its_buttons_disabled() {
+        let mut app = ClientApp::for_test();
+        app.deliver(consent_request("claude-code"));
+        dialog_at(&mut app, T0, Vec::new());
+        dialog_at(&mut app, T0 + 0.1, Vec::new());
+        let out = dialog_at(&mut app, T0 + 0.2, Vec::new());
+        for label in ["Add", "Not now", "Never"] {
+            assert!(alpha(&out, label) < 255, "{label}: faded");
+        }
+        dialog_at(&mut app, T0 + 0.5, Vec::new());
+        let out = dialog_at(&mut app, T0 + 0.6, Vec::new());
+        for label in ["Add", "Not now", "Never"] {
+            assert_eq!(alpha(&out, label), 255, "{label}: on");
+        }
+    }
+
+    #[test]
+    fn keys_typed_around_an_unarmed_dialog_reach_no_terminal() {
+        use super::super::test_support::{split, term};
+        // The window's order: the request in `logic`, then the keys, then
+        // the dialogs.
+        let frame = |app: &mut ClientApp, t: f64, events: Vec<egui::Event>| {
+            app.frame_in(super::super::test_support::AREA, t, events, |app, ui| {
+                app.handle_keys();
+                app.hold_keyboard_focus(ui, super::super::test_support::AREA);
+                app.dialogs();
+            });
+        };
+        let typed = |c: &str| {
+            let k = match c {
+                "a" => Key::A,
+                _ => Key::Space,
+            };
+            vec![
+                key(k, true, false),
+                egui::Event::Text(c.into()),
+                key(k, false, false),
+            ]
+        };
+        let mut app = ClientApp::for_test();
+        app.show(split(jetty_protocol::SplitDir::Right, term(1), term(2)));
+        app.add_term(term(1), super::super::test_support::term_view(80, 24, 0, 0));
+        app.focused = Some(term(1));
+        frame(&mut app, T0 - 0.2, Vec::new());
+        // The control: with no dialog, a typed key reaches terminal 1.
+        frame(&mut app, T0 - 0.1, typed("a"));
+        assert!(
+            app.take_sent()
+                .iter()
+                .any(|m| matches!(m, ClientMsg::Key { term: t, .. } if *t == term(1))),
+            "typed into terminal 1"
+        );
+        assert_eq!(
+            focus(&app),
+            Some(super::super::view::terminal_focus_id()),
+            "the control: the terminal area holds the focus"
+        );
+        app.deliver(consent_request("claude-code"));
+        frame(&mut app, T0, typed("a"));
+        assert_eq!(focus(&app), None, "taken in the dialog's first frame");
+        frame(&mut app, T0 + 0.1, tap(Key::Tab));
+        frame(&mut app, T0 + 0.2, typed(" "));
+        frame(&mut app, T0 + 0.3, tap(Key::Enter));
+        frame(&mut app, T0 + 0.4, tap(Key::Escape));
+        assert_eq!(app.take_sent(), Vec::new());
+        assert_eq!(asking(&app), Some("claude-code"), "still open");
+        assert_eq!(focus(&app), None, "no widget took it since");
     }
 
     #[test]
@@ -983,9 +1372,10 @@ mod tests {
         app.close_dialog();
         app.show_dialog(area, 1, Vec::new());
         assert_eq!(asking(&app), Some("claude-code"), "opens when About closes");
-        // A request for the adapter already asked about is dropped.
+        // A request for the adapter already asked about is dropped. (The
+        // first of these frames arms the dialog; Escape comes in the next.)
         app.deliver(consent_request("claude-code"));
-        app.show_dialog(area, 1, press(Key::Escape));
+        app.show_dialog(area, 2, press(Key::Escape));
         assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
         app.show_dialog(area, 1, Vec::new());
         assert_eq!(asking(&app), None, "asked once");

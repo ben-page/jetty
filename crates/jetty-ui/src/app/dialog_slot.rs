@@ -11,48 +11,209 @@
 //! carried out (Save, a consent answer), runs none;
 //! [`ClientApp::drop_dialog_on_reconnect`] restores the settings but answers
 //! nothing, since the new server never asked.
+//!
+//! A dialog the user did not open (today the consent dialog, which only the
+//! server's request opens) comes up while the user is typing for a terminal,
+//! so it arms before it takes an answer ([`ClientApp::arm_dialog`]): it
+//! takes no key or pointer answer, Escape included, until [`ARMING_TIME`]
+//! after it is first drawn and until every key and pointer button down at
+//! that moment is released. A key or button held then stops holding it off
+//! when egui reports it released, when the window loses focus, or
+//! [`HELD_BOUND`] after it was first drawn, whichever comes first;
+//! [`ARMING_TIME`] always applies. The frame that arms it still takes no
+//! answer. Until then its buttons are drawn disabled and no widget keeps
+//! egui's keyboard focus. A dialog the user opened is armed at once.
+
+use std::time::Duration;
+
+use egui::{Event, InputState, Key, NUM_POINTER_BUTTONS, PointerButton};
 
 use super::{ClientApp, Dialog};
 use crate::ConnState;
 
-/// The open dialog, if any. Code outside this module reads it and may edit
-/// the open dialog's own state (its text field, its draft), but never opens,
-/// replaces or closes it: that goes through [`ClientApp::open_dialog`] and
-/// the closers below.
-pub(super) struct DialogSlot(Option<Dialog>);
+/// How long a dialog the user did not open takes no answer after it is
+/// first drawn, in seconds of egui's clock.
+const ARMING_TIME: f64 = 0.5;
+
+/// The longest a key or button held when the dialog is first drawn holds
+/// off its arming, in seconds of egui's clock. egui tracks a key by its
+/// logical key, so a key pressed as `1` and released under Shift as `!` can
+/// read as down until the window loses focus; without this bound such a
+/// dialog would not arm until then.
+const HELD_BOUND: f64 = 2.0;
+
+/// Every pointer button egui tracks, in [`Arming::Waiting`]'s order.
+const BUTTONS: [PointerButton; NUM_POINTER_BUTTONS] = [
+    PointerButton::Primary,
+    PointerButton::Secondary,
+    PointerButton::Middle,
+    PointerButton::Extra1,
+    PointerButton::Extra2,
+];
+
+/// The open dialog, if any, and whether it takes answers yet. Code outside
+/// this module reads it and may edit the open dialog's own state (its text
+/// field, its draft), but never opens, replaces or closes it: that goes
+/// through [`ClientApp::open_dialog`] and the closers below.
+pub(super) struct DialogSlot {
+    dialog: Option<Dialog>,
+    arming: Arming,
+}
+
+/// Whether the open dialog takes answers yet.
+enum Arming {
+    /// It does: the user opened it, or it has armed.
+    Armed,
+    /// Opened by the server and not drawn yet.
+    NotShown,
+    /// Opened by the server and first drawn at `since` (egui's clock, in
+    /// seconds); `keys` and `buttons` are what was down then and has not
+    /// read as released since.
+    Waiting {
+        since: f64,
+        keys: Vec<Key>,
+        buttons: [bool; NUM_POINTER_BUTTONS],
+    },
+}
+
+/// What the arming check found this frame.
+enum Step {
+    /// Answers count this frame.
+    Armed,
+    /// No answer counts this frame; check again in `recheck` even if no
+    /// input comes.
+    Unarmed { recheck: Duration },
+}
+
+impl Arming {
+    /// How a newly opened `d` starts: unarmed unless the user opened it.
+    fn for_dialog(d: &Dialog) -> Self {
+        // Only the server's request opens a consent dialog.
+        if matches!(d, Dialog::Consent(_)) {
+            Self::NotShown
+        } else {
+            Self::Armed
+        }
+    }
+
+    /// Advances by this frame's input `i`. Records what is held on the
+    /// first frame (the dialog's one allocation); later frames only drop
+    /// what was released.
+    fn step(&mut self, i: &InputState) -> Step {
+        if matches!(self, Self::NotShown) {
+            let mut buttons = [false; NUM_POINTER_BUTTONS];
+            for (held, b) in buttons.iter_mut().zip(BUTTONS) {
+                *held = i.pointer.button_down(b);
+            }
+            *self = Self::Waiting {
+                since: i.time,
+                keys: i.keys_down.iter().copied().collect(),
+                buttons,
+            };
+        }
+        let Self::Waiting {
+            since,
+            keys,
+            buttons,
+        } = self
+        else {
+            return Step::Armed;
+        };
+        let focus_lost = !i.focused
+            || i.events
+                .iter()
+                .any(|e| matches!(e, Event::WindowFocused(false)));
+        if focus_lost {
+            // egui forgets the keys down but not the buttons.
+            keys.clear();
+            *buttons = [false; NUM_POINTER_BUTTONS];
+        } else {
+            keys.retain(|k| i.key_down(*k));
+            for (held, b) in buttons.iter_mut().zip(BUTTONS) {
+                *held &= i.pointer.button_down(b);
+            }
+        }
+        let shown_for = i.time - *since;
+        let held = !keys.is_empty() || buttons.contains(&true);
+        if shown_for >= ARMING_TIME && (!held || shown_for >= HELD_BOUND) {
+            *self = Self::Armed;
+            // This frame's release, or a repeat in it, must not answer the
+            // dialog it arms: answers count from the next frame, drawn now.
+            return Step::Unarmed {
+                recheck: Duration::ZERO,
+            };
+        }
+        let until = if held { HELD_BOUND } else { ARMING_TIME };
+        Step::Unarmed {
+            recheck: Duration::from_secs_f64((until - shown_for).max(0.0)),
+        }
+    }
+}
 
 impl DialogSlot {
     /// No dialog open: for the app's constructors only.
     pub(super) fn empty() -> Self {
-        Self(None)
+        Self {
+            dialog: None,
+            arming: Arming::Armed,
+        }
     }
 
     /// Whether a dialog is open.
     pub(super) fn is_open(&self) -> bool {
-        self.0.is_some()
+        self.dialog.is_some()
     }
 
     /// The open dialog.
     pub(super) fn as_ref(&self) -> Option<&Dialog> {
-        self.0.as_ref()
+        self.dialog.as_ref()
     }
 
     /// The open dialog, to edit its own state while it is drawn. Not for
     /// replacing it: `*d = …` would skip the refusal and the closing duty.
     pub(super) fn as_mut(&mut self) -> Option<&mut Dialog> {
-        self.0.as_mut()
+        self.dialog.as_mut()
+    }
+
+    /// Empties the slot.
+    fn clear(&mut self) {
+        self.dialog = None;
+        self.arming = Arming::Armed;
     }
 }
 
 impl ClientApp {
     /// Opens `d` unless a dialog is open; returns whether it opened. A
-    /// refused opener changes nothing and sends nothing.
+    /// refused opener changes nothing and sends nothing. A dialog the user
+    /// did not open starts unarmed (see the module docs).
     pub(super) fn open_dialog(&mut self, d: Dialog) -> bool {
         if self.dialog.is_open() {
             return false;
         }
-        self.dialog.0 = Some(d);
+        self.dialog.arming = Arming::for_dialog(&d);
+        self.dialog.dialog = Some(d);
         true
+    }
+
+    /// Whether the open dialog takes answers this frame; called once a
+    /// frame before it is drawn. While it does not, no widget keeps egui's
+    /// keyboard focus: the focus the dialog opened over is taken here (egui
+    /// would leave it for the dialog's first frame), and the dialog's
+    /// disabled buttons take none. A repaint is asked for when it may arm.
+    pub(super) fn arm_dialog(&mut self) -> bool {
+        let step = self.ctx.input(|i| self.dialog.arming.step(i));
+        match step {
+            Step::Armed => true,
+            Step::Unarmed { recheck } => {
+                self.ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.ctx.request_repaint_after(recheck);
+                false
+            }
+        }
     }
 
     /// Closes the open dialog left without an answer, running its duty: a
@@ -66,14 +227,14 @@ impl ClientApp {
             }
             _ => {}
         }
-        self.dialog.0 = None;
+        self.dialog.clear();
         self.repaint_for_waiting_consent();
     }
 
     /// Closes the open dialog after its own choice was carried out (Save,
     /// a consent answer): no duty runs.
     pub(super) fn close_answered_dialog(&mut self) {
-        self.dialog.0 = None;
+        self.dialog.clear();
         self.repaint_for_waiting_consent();
     }
 
@@ -84,7 +245,7 @@ impl ClientApp {
         if matches!(self.dialog.as_ref(), Some(Dialog::Settings(_))) {
             self.restore_settings();
         }
-        self.dialog.0 = None;
+        self.dialog.clear();
     }
 
     /// The next consent dialog opens next frame, not on next input.
