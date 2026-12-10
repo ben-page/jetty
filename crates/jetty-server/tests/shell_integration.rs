@@ -95,6 +95,17 @@ fn run_and_sync(c: &mut TestClient, t: u64, line: &str) {
     c.wait_screen(t, "SYNC-23");
 }
 
+/// Waits until every mark the running command's shell printed has reached the
+/// router. The server shows a terminal's screen as soon as it is parsed, but
+/// routes a read batch's marks only when the batch ends, so the screen can lead
+/// the marks. The tty echoes what is typed to a command that reads no input
+/// (the tests' `sleep`) as new output, which is read in a later batch: seeing
+/// it proves the earlier batches' marks were routed before this returns.
+fn wait_marks_routed(c: &mut TestClient, t: u64) {
+    c.type_str(t, "ECHO-SYNC");
+    c.wait_screen(t, "ECHO-SYNC");
+}
+
 /// Closes `t` and returns the single Recently closed record it leaves.
 fn close_and_record(c: &mut TestClient, t: u64) -> SessionView {
     c.send(&ClientMsg::CloseTerminal {
@@ -164,6 +175,7 @@ fn record_command(c: &mut TestClient, command: &str) -> SessionView {
     let t = new_tab(c);
     c.type_str(t, &format!("{command}\n"));
     c.wait_screen(t, "RERUN-42");
+    wait_marks_routed(c, t);
     let rec = close_and_record(c, t);
     assert_eq!(rec.last_command.as_deref(), Some(command));
     rec
@@ -587,6 +599,7 @@ fn rerun_multi_line(case: &ShellCase) {
     assert!(!screen.contains("CONT> "), "ran line by line: {screen}");
     // The shell reports the whole text as one command line: typed line by
     // line, the loop would be reported in pieces (or the last piece only).
+    wait_marks_routed(&mut c, t);
     let rec = close_and_record(&mut c, t);
     assert_eq!(rec.last_command.as_deref(), Some(case.multi_line));
 }
