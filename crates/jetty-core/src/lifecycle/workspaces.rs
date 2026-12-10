@@ -273,6 +273,7 @@ impl Model {
         checked!(self, {
             let cur = self.shown_workspace(w)?;
             self.detach_workspace(cur, now_unix);
+            // Never refused: `cur` was the only workspace in `w` (invariant 2), so `w` now shows none.
             let (ws, mut fx) = self.attach_window_to_new(w, cwd, launch)?;
             push_unique(&mut fx, Effect::WorkspaceChanged(cur));
             Some((ws, fx))

@@ -19,7 +19,9 @@ pub const DEFAULT_TITLE: &str = "terminal";
 
 /// Wraps the body of every public `Model` method that takes `&mut self`. In this crate's tests it then checks the
 /// model's invariants (listed on [`Model`]) and panics naming the broken one; in every other build it is the body
-/// alone. A closure, so an early `return` or `?` in the body still passes the check.
+/// alone. A closure, so an early `return` or `?` in the body still passes the check. The check also runs at the end
+/// of a public mutator called from inside another, so an internal composition may call one only where the model
+/// is valid again when that call returns.
 macro_rules! checked {
     ($model:ident, $body:block) => {{
         #[allow(clippy::redundant_closure_call)]
@@ -133,6 +135,7 @@ impl Model {
     /// Shows a workspace in window `w`: the most recently detached one, else
     /// a new readable-named workspace (`brave-otter`) with one tab. `None`
     /// (and no change) when `w` already shows a workspace.
+    #[must_use]
     pub fn attach_window(&mut self, w: WindowId) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             self.attach_window_with(w, None, Launch::default())
@@ -142,6 +145,7 @@ impl Model {
     /// Like [`Model::attach_window`]; `cwd` and `launch` apply only when a
     /// new workspace is created (a detached one is reattached as is). `None`
     /// (and no change) when `w` already shows a workspace.
+    #[must_use]
     pub fn attach_window_with(
         &mut self,
         w: WindowId,

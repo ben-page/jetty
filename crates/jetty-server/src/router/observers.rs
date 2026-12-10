@@ -274,6 +274,10 @@ impl Router {
         };
         // `w` is an empty window (an observer), so the model shows nothing in it and never refuses here.
         let Some((ws, fx)) = attached else {
+            tracing::warn!(
+                window = w.get(),
+                "the model refused to show a workspace in an empty window"
+            );
             return;
         };
         let Some(o) = self.observers.remove(&w) else {

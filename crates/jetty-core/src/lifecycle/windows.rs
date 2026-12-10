@@ -48,6 +48,7 @@ impl Model {
     /// Shows detached workspace `ws` in window `w`. `None` (and no change)
     /// when `ws` is unknown or shown elsewhere, or `w` already shows a
     /// workspace.
+    #[must_use]
     pub fn attach_window_to(&mut self, w: WindowId, ws: WorkspaceId) -> Option<Vec<Effect>> {
         checked!(self, {
             if self.shown_workspace(w).is_some() {
@@ -66,6 +67,7 @@ impl Model {
     /// `cwd` in window `w` (New Window), running `launch`. Never takes a
     /// detached workspace. `None` (and no change) when `w` already shows a
     /// workspace.
+    #[must_use]
     pub fn attach_window_to_new(
         &mut self,
         w: WindowId,
