@@ -5,6 +5,7 @@ mod activity;
 mod agent;
 mod client_state;
 mod command;
+pub mod command_line;
 mod context;
 mod ids;
 mod layout;
