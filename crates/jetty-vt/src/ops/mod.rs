@@ -1,7 +1,8 @@
 //! Behavior: what the terminal does for each operation, one module per family.
 //!
-//! Operations receive a [`Ctx`] (and a parsed [`Sequence`](crate::parser::Sequence) where they have parameters).
-//! The dispatch tables route to them; they change [`State`] and report through the sink.
+//! Operations receive a [`Ctx`] and typed arguments (counts, 0-based positions, small enums), which the dispatch
+//! tables decode from the parser's sequences before they route to them. Operations change [`State`] and report
+//! through the sink; none sees the parser.
 
 pub(crate) mod altscreen;
 pub(crate) mod charset;

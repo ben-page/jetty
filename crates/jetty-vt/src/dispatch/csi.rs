@@ -7,7 +7,7 @@ use crate::ops::{
     title::{self, TitleParts},
 };
 use crate::parser::Sequence;
-use crate::state::{KittyFlags, ModifyOtherKeys};
+use crate::state::{CursorShape, CursorStyle, KittyFlags, ModifyOtherKeys};
 
 /// Whether `seq` is `REP`, the one CSI that does not end what it repeats.
 pub(super) fn is_repeat(seq: &Sequence<'_>) -> bool {
@@ -36,7 +36,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b'I') => tabs::forward_tab(ctx, count(seq, 0)),
         (None, [], b'Z') => tabs::backward_tab(ctx, count(seq, 0)),
         (None, [], b'J') => erase_display(ctx, seq),
-        (None, [], b'K') => erase::erase_line(ctx, seq),
+        (None, [], b'K') => erase_line(ctx, seq),
         (None, [], b'L') => edit::insert_lines(ctx, count(seq, 0)),
         (None, [], b'M') => edit::delete_lines(ctx, count(seq, 0)),
         (None, [], b'P') => edit::delete_chars(ctx, count(seq, 0)),
@@ -45,7 +45,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b'T') if seq.params.len() <= 1 => scroll::down(ctx, count(seq, 0)),
         (None, [], b'X') => erase::erase_chars(ctx, count(seq, 0)),
         (None, [], b'b') => edit::repeat(ctx, count(seq, 0)),
-        (None, [], b'g') => tabs::clear_tab_stops(ctx, seq),
+        (None, [], b'g') => clear_tab_stops(ctx, seq),
         (None, [], b'h') => modes::set_ansi(ctx, seq, true),
         (None, [], b'l') => modes::set_ansi(ctx, seq, false),
         (Some(b'?'), [], b'h') => modes::set_dec(ctx, seq, true),
@@ -59,7 +59,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [b'$'], b'p') => reply::request_ansi_mode(ctx, seq.params.value(0)),
         (Some(b'?'), [b'$'], b'p') => reply::request_dec_mode(ctx, seq.params.value(0)),
         (None, [b'!'], b'p') => reset::soft_reset(ctx),
-        (None, [b' '], b'q') => ops::modes::set_cursor_style(ctx, seq),
+        (None, [b' '], b'q') => cursor_style(ctx, seq),
         (None, [], b'r') => set_margins(ctx, seq),
         // SCOSC and SCORC, the same slot as DECSC and DECRC. Any parameter makes them do nothing, as in xterm
         // (`CSI Pl;Pr s` is DECSLRM there, which the engine does not support).
@@ -105,6 +105,42 @@ fn erase_display(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         3 => scrollback::erase_scrollback(ctx),
         _ => {}
     }
+}
+
+/// EL: `CSI 0 K` erases from the cursor to the end of the line, `CSI 1 K` from its start to the cursor and
+/// `CSI 2 K` all of it; every other parameter is consumed.
+fn erase_line(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    match seq.params.value(0) {
+        0 => erase::erase_line_right(ctx),
+        1 => erase::erase_line_left(ctx),
+        2 => erase::erase_line(ctx),
+        _ => {}
+    }
+}
+
+/// TBC: `CSI 0 g` clears the tab stop at the cursor, `CSI 3 g` every stop; every other parameter is consumed.
+fn clear_tab_stops(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    match seq.params.value(0) {
+        0 => tabs::clear_tab_stop(ctx),
+        3 => tabs::clear_all_tab_stops(ctx),
+        _ => {}
+    }
+}
+
+/// DECSCUSR, `CSI Ps SP q`: 0 selects the host's cursor; 1 and 2 a blinking and a steady block, 3 and 4 the same
+/// underline, 5 and 6 the same bar. A value above 6 is consumed.
+fn cursor_style(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    let (shape, blink) = match seq.params.value(0) {
+        0 => (CursorShape::Unset, false),
+        1 => (CursorShape::Block, true),
+        2 => (CursorShape::Block, false),
+        3 => (CursorShape::Underline, true),
+        4 => (CursorShape::Underline, false),
+        5 => (CursorShape::Bar, true),
+        6 => (CursorShape::Bar, false),
+        _ => return,
+    };
+    ops::modes::set_cursor_style(ctx, CursorStyle { shape, blink });
 }
 
 /// DSR: `CSI 5 n` reports the status, `CSI 6 n` the cursor position; other codes get no reply.

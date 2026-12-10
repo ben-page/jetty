@@ -1,7 +1,6 @@
 //! Tab stops and tabbing.
 
 use crate::ops::Ctx;
-use crate::parser::Sequence;
 use crate::state::Screen;
 
 /// The last column of the screen.
@@ -62,12 +61,13 @@ pub(crate) fn backward_tab(ctx: &mut Ctx<'_>, n: u16) {
     screen.cursor.pending_wrap = false;
 }
 
-/// Clears the stop at the cursor (TBC 0 or none) or every stop (TBC 3); other values do nothing.
-pub(crate) fn clear_tab_stops(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Clears the tab stop at the cursor (`TBC 0`).
+pub(crate) fn clear_tab_stop(ctx: &mut Ctx<'_>) {
     let screen = ctx.screen();
-    match seq.params.value(0) {
-        0 => screen.tabs.clear(screen.cursor.col),
-        3 => screen.tabs.clear_all(),
-        _ => {}
-    }
+    screen.tabs.clear(screen.cursor.col);
+}
+
+/// Clears every tab stop (`TBC 3`).
+pub(crate) fn clear_all_tab_stops(ctx: &mut Ctx<'_>) {
+    ctx.screen().tabs.clear_all();
 }

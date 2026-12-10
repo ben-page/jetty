@@ -7,7 +7,6 @@
 use std::ops::Range;
 
 use crate::ops::Ctx;
-use crate::parser::Sequence;
 use crate::state::Screen;
 
 /// Erases from the cursor to the end of the display (`ED 0`).
@@ -33,9 +32,28 @@ pub(crate) fn erase_above(ctx: &mut Ctx<'_>) {
     erase_cells(screen, row, 0..col + 1);
 }
 
-/// Erases part or all of the line (EL): 0 from the cursor, 1 up to it, 2 all. Other values do nothing.
-pub(crate) fn erase_line(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    erase_in_line(ctx.screen(), seq.params.value(0));
+/// Erases from the cursor to the end of the line (`EL 0`).
+pub(crate) fn erase_line_right(ctx: &mut Ctx<'_>) {
+    let screen = ctx.screen();
+    let (_, cols) = dimensions(screen);
+    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    erase_cells(screen, row, col..cols);
+    screen.cursor.pending_wrap = false;
+}
+
+/// Erases from the start of the line to the cursor, inclusive (`EL 1`).
+pub(crate) fn erase_line_left(ctx: &mut Ctx<'_>) {
+    let screen = ctx.screen();
+    let (row, col) = (screen.cursor.row, screen.cursor.col);
+    erase_cells(screen, row, 0..col + 1);
+}
+
+/// Erases the whole line (`EL 2`).
+pub(crate) fn erase_line(ctx: &mut Ctx<'_>) {
+    let screen = ctx.screen();
+    let (_, cols) = dimensions(screen);
+    let row = screen.cursor.row;
+    erase_cells(screen, row, 0..cols);
 }
 
 /// Erases `count` characters from the cursor without moving it (ECH); a count past the line erases to its end.
@@ -46,20 +64,6 @@ pub(crate) fn erase_chars(ctx: &mut Ctx<'_>, count: u16) {
     let count = count.min(cols - col);
     erase_cells(screen, row, col..col + count);
     screen.cursor.pending_wrap = false;
-}
-
-fn erase_in_line(screen: &mut Screen, mode: u16) {
-    let (_, cols) = dimensions(screen);
-    let (row, col) = (screen.cursor.row, screen.cursor.col);
-    match mode {
-        0 => {
-            erase_cells(screen, row, col..cols);
-            screen.cursor.pending_wrap = false;
-        }
-        1 => erase_cells(screen, row, 0..col + 1),
-        2 => erase_cells(screen, row, 0..cols),
-        _ => {}
-    }
 }
 
 fn dimensions(screen: &Screen) -> (u16, u16) {
@@ -109,9 +113,9 @@ mod tests {
             now: Instant::now(),
         };
         erase_below(&mut ctx);
-        erase_in_line(ctx.screen(), 2);
+        erase_line(&mut ctx);
         ctx.screen().cursor.row = 1;
-        erase_in_line(ctx.screen(), 2);
+        erase_line(&mut ctx);
         assert_eq!(ctx.screen().grid.rows()[1].marks(), MarkKinds::PROMPT);
     }
 }
