@@ -109,11 +109,18 @@ At most 20 workspaces and 30 terminals are listed; "More in the Overview…" ope
 ## When config.toml has an error
 
 With every window closed (or none showing a workspace), saving `config.toml` with errors shows one notification:
-"config.toml has an error", or "config.toml has N errors", with the first error as its text. Saving the same errors
-again does not announce them again, and a clean save withdraws the notification. Clicking it opens the Overview, the
-way the tray icon does (an open Overview is raised), and the Overview lists every error. While a window shows a
-workspace, that window's own notice and the settings dialog report the errors, and no notification is shown. Nothing
-is shown when `[notifications] enabled = false`.
+"config.toml has an error", or "config.toml has N errors", with the first error (its line, column and message) as its
+text. Saving the same errors again does not announce them again, nor does an edit that only moves them to other lines.
+A clean save withdraws the notification, even with a window open. Clicking it opens the Overview, the way the tray
+icon does (an open Overview is raised); the window's notice shows the number of errors and the first one, and the
+settings dialog's banner lists them ([settings](settings.md)).
+
+While a window shows a workspace, that window's notice and the settings dialog report the errors and no notification
+is shown; saving other errors then also withdraws a notification still on screen. While notifications are paused
+(**Pause Notifications**), saving with errors shows nothing; errors held back by a pause are announced at the first
+save after it, and a clean save still withdraws. When the tray starts again with no window open (after a crash, or
+notifications turned back on), the errors already in the file are announced. Nothing is shown when
+`[notifications] enabled = false`.
 
 ## What to install
 
