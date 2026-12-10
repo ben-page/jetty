@@ -853,6 +853,7 @@ fn a_file_invalid_at_start_shows_the_banner() {
 #[test]
 fn open_config_sends_a_new_tab_launch() {
     let mut app = ClientApp::for_test();
+    app.set_conn_state(crate::ConnState::Ready);
     app.settings_path = std::path::PathBuf::from("/x/config.toml");
     open(&mut app);
     app.take_sent();
@@ -873,6 +874,20 @@ fn open_config_sends_a_new_tab_launch() {
             "/x/config.toml"
         ))
     );
+    assert!(
+        matches!(app.dialog.as_ref(), Some(Dialog::Settings(_))),
+        "stays open"
+    );
+}
+
+#[test]
+fn open_config_with_no_live_connection_shows_a_notice() {
+    // `for_test` has no connection: the launch would be dropped.
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    click_button(&mut app, "Open config.toml");
+    let notice = app.notice.as_ref().map(|(text, _)| text.as_str());
+    assert_eq!(notice, Some(NOT_CONNECTED_FOR_CONFIG));
     assert!(
         matches!(app.dialog.as_ref(), Some(Dialog::Settings(_))),
         "stays open"

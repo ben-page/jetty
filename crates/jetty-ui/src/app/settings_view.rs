@@ -29,6 +29,11 @@ pub(super) use draw::{SettingsOutcome, show_settings};
 /// The error shown when no writer thread will answer a Save.
 const WRITER_STOPPED: &str = "Settings not saved: the settings writer stopped";
 
+/// The notice for Open config.toml with no live connection to the server,
+/// which would start the editor's tab.
+pub(super) const NOT_CONNECTED_FOR_CONFIG: &str =
+    "Not connected to the server: config.toml was not opened.";
+
 /// The open settings dialog.
 pub(super) struct SettingsDialog {
     /// The edits, over the settings last loaded from the file.
@@ -134,6 +139,9 @@ impl ClientApp {
             // Closing unsaved puts the window back (`close_dialog`'s duty).
             SettingsOutcome::Cancel | SettingsOutcome::Discard => self.close_dialog(),
             // A new tab runs the editor; the dialog stays open.
+            SettingsOutcome::OpenConfig if !self.is_live() => {
+                self.show_notice(NOT_CONNECTED_FOR_CONFIG);
+            }
             SettingsOutcome::OpenConfig => {
                 let spec = open_config_launch(&self.settings_path);
                 self.send(ClientMsg::Launch {

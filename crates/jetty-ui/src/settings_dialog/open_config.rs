@@ -7,13 +7,26 @@ use jetty_protocol::LaunchSpec;
 
 /// The script `sh -c` runs; the config path arrives as `$1`, never inside it.
 ///
-/// `$e` is unquoted on purpose: `nvim -u x` splits into words. With no editor
-/// it says so and starts the user's shell, so the tab stays open.
-pub(crate) const OPEN_CONFIG_SCRIPT: &str = r#"e="${VISUAL:-$EDITOR}"
+/// `$e` is unquoted on purpose: `nvim -u x` splits into words. An editor that
+/// runs ends the tab with its own status. One that cannot start (status 126
+/// or 127, which an editor exiting 127 itself is taken for), or no editor at
+/// all, gets a message and the user's shell, so the tab stays open. The
+/// editor is not `exec`ed: a non-interactive `sh` exits when `exec` fails.
+/// The `trap` leaves Ctrl-C and Ctrl-\ to the editor: without it some `sh`s
+/// end the script on them, during or after the editor. A handler, unlike an
+/// ignored signal, is reset to the default for the editor.
+pub(crate) const OPEN_CONFIG_SCRIPT: &str = r#"trap : INT QUIT
+e="${VISUAL:-$EDITOR}"
 if [ -n "$e" ]; then
-  exec $e "$1"
+  $e "$1"
+  s=$?
+  if [ "$s" -ne 126 ] && [ "$s" -ne 127 ]; then
+    exit "$s"
+  fi
+  printf '%s\n' "Could not start the editor: $e" 'The config file is:' "$1"
+else
+  printf '%s\n' 'No editor is set ($VISUAL or $EDITOR). The config file is:' "$1"
 fi
-printf '%s\n' 'No editor is set ($VISUAL or $EDITOR). The config file is:' "$1"
 exec "${SHELL:-/bin/sh}""#;
 
 /// The launch that opens `path` in the user's editor.
@@ -86,6 +99,65 @@ mod tests {
         );
         assert!(text.lines().any(|l| l == "/tmp/c.toml"), "{text}");
         assert!(out.status.success(), "{:?}", out.status);
+    }
+
+    /// Writes an executable script at `dir/name` with `body` after `#!/bin/sh`.
+    fn script(dir: &Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write the script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn an_editor_that_cannot_start_falls_back_to_the_shell() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The user's shell says it started and exits 42, so a status of 42
+        // means the tab fell through to it.
+        let shell = script(dir.path(), "shell", "echo shell-started; exit 42");
+        let not_executable = dir.path().join("not-executable");
+        std::fs::write(&not_executable, "#!/bin/sh\nexit 0\n").expect("write");
+        let not_executable = not_executable.to_string_lossy().into_owned();
+        let exits_127 = script(dir.path(), "exits-127", "exit 127");
+        let cannot_start = [
+            (
+                "a path that does not exist",
+                "/nonexistent/editor".to_owned(),
+            ),
+            ("a name not on PATH", "jetty-no-such-editor".to_owned()),
+            ("a file that is not executable", not_executable),
+            (
+                "arguments after a missing editor",
+                "/nonexistent/vi -n".to_owned(),
+            ),
+            // Taken for one that cannot start (the plan's decision).
+            ("an editor that exits 127 itself", exits_127),
+        ];
+        for (case, editor) in cannot_start {
+            let out = run(
+                "/tmp/c.toml",
+                &[("EDITOR", editor.as_str()), ("SHELL", shell.as_str())],
+            );
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(42), "{case}: the shell's status");
+            assert!(
+                text.contains(&format!("Could not start the editor: {editor}\n")),
+                "{case}: {text}"
+            );
+            assert!(text.lines().any(|l| l == "/tmp/c.toml"), "{case}: {text}");
+            assert!(text.ends_with("shell-started\n"), "{case}: {text}");
+        }
+        // An editor that runs ends the tab with its own status, arguments
+        // and all, and the shell does not start.
+        let editor = script(dir.path(), "editor", "printf '%s|' \"$@\"; exit 3");
+        let with_args = format!("{editor} -n");
+        let out = run(
+            "/tmp/c.toml",
+            &[("VISUAL", with_args.as_str()), ("SHELL", shell.as_str())],
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "-n|/tmp/c.toml|");
+        assert_eq!(out.status.code(), Some(3));
     }
 
     #[test]
