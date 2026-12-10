@@ -346,7 +346,7 @@ impl ClientApp {
     /// From `logic`: tells the server when this window's focus changes, and
     /// once each connection is ready.
     pub(super) fn report_focus(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
+        let focused = super::window_has_focus(ctx);
         let ready = self.conn_state() == Some(ConnState::Ready);
         if let Some(m) = self.raise.focus.update(focused, ready) {
             self.send(m);
@@ -664,6 +664,65 @@ mod tests {
             "the file's prefs, once"
         );
         assert!(app.dialog.is_open(), "the dialog stays open");
+    }
+
+    /// The window focus reports in `sent`.
+    fn window_reports(sent: &[ClientMsg]) -> Vec<ClientMsg> {
+        sent.iter()
+            .filter(|m| matches!(m, ClientMsg::WindowFocused { .. }))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_hidden_window_reports_its_own_focus_out() {
+        let mut app = showing_two_terminals();
+        app.shown_frame(true);
+        assert_eq!(
+            window_reports(&app.take_sent()),
+            [ClientMsg::WindowFocused { focused: true }]
+        );
+        app.shown_frame(true);
+        assert_eq!(window_reports(&app.take_sent()), [], "once when shown");
+        // The window loses focus while hidden: only `logic` runs.
+        app.hidden_frame(false);
+        assert_eq!(
+            window_reports(&app.take_sent()),
+            [ClientMsg::WindowFocused { focused: false }]
+        );
+        app.hidden_frame(false);
+        assert_eq!(window_reports(&app.take_sent()), [], "once when hidden");
+    }
+
+    #[test]
+    fn a_hidden_window_stops_marking_its_terminals_seen() {
+        use jetty_protocol::{StatusView, TerminalView};
+        let status = |app: &mut ClientApp, s: StatusView| {
+            let mut v = TerminalView::default();
+            v.id = TerminalId::from(1);
+            v.status = s;
+            app.statuses.terminals.insert(v.id, v);
+        };
+        let marks = |sent: Vec<ClientMsg>| -> Vec<ClientMsg> {
+            sent.into_iter()
+                .filter(|m| matches!(m, ClientMsg::MarkSeen { .. }))
+                .collect()
+        };
+        let mut app = showing_two_terminals();
+        status(&mut app, StatusView::Done);
+        app.shown_frame(true);
+        assert_eq!(
+            marks(app.take_sent()),
+            [ClientMsg::MarkSeen {
+                term: TerminalId::from(1)
+            }],
+            "seen while focused"
+        );
+        // The window loses focus while hidden, then the terminal fails.
+        app.hidden_frame(false);
+        status(&mut app, StatusView::Failed);
+        app.hidden_frame(false);
+        assert_eq!(marks(app.take_sent()), [], "not seen while unfocused");
     }
 
     #[test]

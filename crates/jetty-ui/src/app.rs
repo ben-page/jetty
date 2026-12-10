@@ -914,10 +914,7 @@ impl ClientApp {
             crate::overview::overlay::OverviewState::typing_target,
         );
         let after = FocusState {
-            // `raw.focused`: a pass that runs only `logic` (egui's
-            // `run_logic`) updates it and leaves `focused` as the last drawn
-            // pass set it.
-            window: self.ctx.input(|i| i.raw.focused),
+            window: window_has_focus(&self.ctx),
             target,
         };
         let live = self.is_live();
@@ -1107,6 +1104,15 @@ impl eframe::App for ClientApp {
             self.send(ClientMsg::Detach);
         }
     }
+}
+
+/// Whether the window has the operating system's keyboard focus, read so
+/// that it is current in `logic` too: egui's `run_logic`, which eframe runs
+/// for a pass of `logic` alone (a hidden window), updates `raw.focused` and
+/// leaves `focused` as the last drawn pass set it. In a drawn pass the two
+/// are equal.
+fn window_has_focus(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.raw.focused)
 }
 
 /// Watches the settings file, waking `ctx` on a change; the watcher is

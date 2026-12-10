@@ -362,7 +362,7 @@ impl ClientApp {
     /// Marks the terminals in view seen (see [`seen_to_send`]): the active
     /// tab's and the shown scratch terminal, while the window has focus.
     pub(super) fn send_seen(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
+        let focused = super::window_has_focus(ctx);
         if self.overview.is_some() {
             // The overlay covers the panes: only its preview is in view.
             self.overview_seen(focused);

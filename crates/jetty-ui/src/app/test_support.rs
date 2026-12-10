@@ -32,8 +32,8 @@
 //! [`ClientApp::key_frame`] runs a keyboard frame: `handle_keys` and the
 //! per-frame input-method glue.
 //! [`ClientApp::hidden_frame`] runs a pass of a hidden window (only
-//! `logic`'s part that needs no `eframe::Frame`, as egui's `run_logic`);
-//! [`ClientApp::shown_frame`] runs that part and `ui`'s terminal focus report
+//! `logic`'s focus and settings work, through egui's `run_logic`);
+//! [`ClientApp::shown_frame`] runs that work and `ui`'s terminal focus report
 //! in one pass. [`ClientApp::reload_file`] queues a reload of the config file
 //! as the watcher does.
 //!
@@ -630,27 +630,36 @@ impl ClientApp {
     /// One pass of a hidden window: eframe runs only `logic`, through
     /// egui's `run_logic`, which takes the window's focus from `RawInput`
     /// and leaves the rest of the input as the last drawn pass left it.
-    /// Runs `logic`'s part that needs no `eframe::Frame`.
+    /// Runs `logic`'s focus and settings work, in its order.
     pub(super) fn hidden_frame(&mut self, window_focused: bool) {
         let input = RawInput {
             focused: window_focused,
             ..RawInput::default()
         };
         let ctx = self.ctx.clone();
-        let _ = ctx.run_logic(&input, |_| self.sync_settings_and_focus());
+        let _ = ctx.run_logic(&input, |ctx| self.logic_focus_and_settings(ctx));
     }
 
-    /// One pass of a shown window, a second after the last: `logic`'s part
-    /// that needs no `eframe::Frame`, then `ui`'s terminal focus report
-    /// (after drawing, for a change the frame made).
+    /// What `logic` runs that needs no `eframe::Frame` and reads the
+    /// window's focus or the settings, in its order: the seen marks, the
+    /// window's focus report, then `sync_settings_and_focus`.
+    fn logic_focus_and_settings(&mut self, ctx: &egui::Context) {
+        self.send_seen(ctx);
+        self.report_focus(ctx);
+        self.sync_settings_and_focus();
+    }
+
+    /// One pass of a shown window, a second after the last: `logic`'s focus
+    /// and settings work, then `ui`'s terminal focus report (after drawing,
+    /// for a change the frame made).
     pub(super) fn shown_frame(&mut self, window_focused: bool) {
         let time = self.ctx.input(|i| i.time) + 1.0;
         let input = RawInput {
             focused: window_focused,
             ..input_at(AREA, time, Vec::new())
         };
-        self.pass_input(input, |app, _| {
-            app.sync_settings_and_focus();
+        self.pass_input(input, |app, ui| {
+            app.logic_focus_and_settings(&ui.ctx().clone());
             app.report_terminal_focus();
         });
     }
