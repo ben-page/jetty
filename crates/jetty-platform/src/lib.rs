@@ -35,7 +35,7 @@ mod user;
 #[cfg(feature = "wayland-activation")]
 pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
-pub use font::monospace_families;
+pub use font::MonospaceFamilies;
 pub use localtime::next_local_midnight;
 pub use lock::{ServerLock, StateLock, lock_server, lock_state};
 pub use open::open_url;

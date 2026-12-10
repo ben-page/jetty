@@ -736,6 +736,9 @@ impl ClientApp {
     // One straight-line setup of every field; splitting it would only scatter the borrows.
     #[allow(clippy::too_many_lines)]
     pub fn new(cc: &eframe::CreationContext<'_>, opts: AppOptions) -> Result<Self, AppError> {
+        // The system's monospace font, asked now so its wait overlaps the font scan below; answered
+        // once, when the atlas is built, set `font.family` or not: a later clear needs the answer.
+        let monospace = jetty_platform::MonospaceFamilies::ask();
         let ctx = cc.egui_ctx.clone();
         // Ctrl+Plus/Minus/0 are font-size shortcuts here, not egui zoom.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -770,9 +773,8 @@ impl ClientApp {
             &s.emoji_font,
             &s.colors,
             ppp,
-            // Once, at window start, set `font.family` or not: a later clear needs the answer.
             // The desktop's monospace font, then fontconfig's, each as a family name to try.
-            jetty_platform::monospace_families,
+            move || monospace.answer(),
         );
         shared.set_cursor_style(s.cursor.style);
         let transparent = s.window.opacity < 1.0;

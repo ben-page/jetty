@@ -25,7 +25,9 @@ jetty-dbus = { workspace = true, optional = true }
 ## xdg-activation on eframe's Wayland connection: tokens with input serials, and activation (`Activator`).
 wayland-activation = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:raw-window-handle"]
 ## The desktop's settings through the XDG settings portal (`jetty-dbus`): the desktop's monospace font for
-## `monospace_families`. Only jetty-ui enables it; the server never links D-Bus (ADR-0021).
+## `MonospaceFamilies`. Only jetty-ui enables it; the server never links D-Bus (ADR-0021). The desktop and Pango
+## tests run only with it: `cargo test -p jetty-platform` alone skips them, and the gate's `cargo test --workspace`
+## runs them because jetty-ui turns it on (else `cargo test -p jetty-platform --features desktop-settings`).
 desktop-settings = ["dep:jetty-dbus"]
 
 [dev-dependencies]

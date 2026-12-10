@@ -2,31 +2,82 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// The families to try, in order, for the system's monospace font: the desktop's monospace font (with feature
+/// The families to try, in order, for the system's monospace font, asked in the background so that the wait
+/// overlaps the caller's other start-up work (the font scan): the desktop's monospace font (with feature
 /// `desktop-settings`: the settings portal's `monospace-font-name`, its family with its trailing style words and
-/// then without them, one at a time), then the family fontconfig matches for `monospace`
-/// ([`system_monospace_family`]); each name once.
+/// then without them, one at a time), then the family fontconfig matches for `monospace` (`fc-match monospace
+/// --format=%{family[0]}`); each name once.
 ///
-/// Both are asked at once, and the call blocks until both answered or gave up: at most [`ASK_TIMEOUT`] (the
-/// desktop's limit, 1 s, is shorter). Call it once at window start, never on the render loop's hot path. Empty
-/// when neither answers.
-#[cfg(target_os = "linux")]
-#[must_use]
-pub fn monospace_families() -> Vec<String> {
-    let desktop = DesktopQuery::start();
-    let fontconfig = system_monospace_family();
-    in_order(desktop.answer(), fontconfig)
+/// [`MonospaceFamilies::ask`] starts both questions and returns at once; [`MonospaceFamilies::answer`] blocks
+/// until both answered or gave up, at most [`ASK_TIMEOUT`] after `ask` (the desktop's limit, 1 s, is shorter).
+/// Ask once at window start, never on the render loop's hot path. Dropped unanswered, it stops `fc-match`.
+#[derive(Debug)]
+pub struct MonospaceFamilies {
+    /// The desktop's answer; taken by [`MonospaceFamilies::answer`].
+    desktop: Option<DesktopQuery>,
+    /// The running `fc-match`; `None` once collected, or when it could not start.
+    fc_match: Option<Child>,
+    /// When `fc-match` is given up on.
+    deadline: Instant,
 }
 
-/// The families to try for the system's monospace font.
-///
-/// Not implemented on this platform yet: always empty (no answer).
+impl MonospaceFamilies {
+    /// Starts asking the desktop and fontconfig.
+    #[must_use]
+    pub fn ask() -> Self {
+        Self::ask_with(Some(DesktopQuery::start()), fc_match_command(), ASK_TIMEOUT)
+    }
+
+    /// Starts `cmd` as the fontconfig question, given up on `timeout` from now, beside `desktop`.
+    fn ask_with(desktop: Option<DesktopQuery>, cmd: Command, timeout: Duration) -> Self {
+        Self {
+            desktop,
+            fc_match: fc_match_child(cmd),
+            deadline: Instant::now() + timeout,
+        }
+    }
+
+    /// The families to try, in order; empty when neither source answers. `fc-match` gives no answer when it cannot
+    /// start, exits non-zero, prints nothing but whitespace or output that is not UTF-8, or runs past the deadline
+    /// (it is then killed and reaped).
+    #[must_use]
+    pub fn answer(mut self) -> Vec<String> {
+        let fontconfig = self.fc_match.take().and_then(|child| {
+            collect(
+                child,
+                self.deadline.saturating_duration_since(Instant::now()),
+            )
+        });
+        let desktop = self
+            .desktop
+            .take()
+            .map_or_else(Vec::new, DesktopQuery::answer);
+        in_order(desktop, fontconfig)
+    }
+}
+
+impl Drop for MonospaceFamilies {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.fc_match.take() {
+            // Already exited: nothing to do but reap it.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// `cmd` started ([`spawn`]); `None` when it cannot start.
+#[cfg(target_os = "linux")]
+fn fc_match_child(cmd: Command) -> Option<Child> {
+    spawn(cmd)
+}
+
+/// Not implemented on this platform yet: fontconfig is not asked (no answer).
 #[cfg(not(target_os = "linux"))]
-#[must_use]
-pub fn monospace_families() -> Vec<String> {
-    Vec::new()
+fn fc_match_child(_cmd: Command) -> Option<Child> {
+    None
 }
 
 /// The desktop's families, then fontconfig's family when it is not among them.
@@ -44,6 +95,7 @@ use crate::desktop::MonospaceQuery as DesktopQuery;
 
 /// Without feature `desktop-settings` the desktop is not asked: no answer.
 #[cfg(not(all(target_os = "linux", feature = "desktop-settings")))]
+#[derive(Debug)]
 struct DesktopQuery;
 
 #[cfg(not(all(target_os = "linux", feature = "desktop-settings")))]
@@ -58,18 +110,8 @@ impl DesktopQuery {
     }
 }
 
-/// The family the system's fontconfig matches for `monospace`: runs `fc-match monospace
-/// --format=%{family[0]}` once, blocking until it exits (at most [`ASK_TIMEOUT`]).
-///
-/// `None`, "no answer", when `fc-match` cannot start, exits non-zero, prints nothing but
-/// whitespace or output that is not UTF-8, or runs past the timeout (it is then killed).
-#[cfg(target_os = "linux")]
-fn system_monospace_family() -> Option<String> {
-    ask(fc_match_command(), ASK_TIMEOUT)
-}
-
-/// How long [`system_monospace_family`] waits for `fc-match` before it gives up, and so the longest
-/// [`monospace_families`] blocks.
+/// How long after [`MonospaceFamilies::ask`] `fc-match` is given up on, and so the latest
+/// [`MonospaceFamilies::answer`] returns.
 const ASK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How often a running `fc-match` is checked for having exited.
@@ -88,6 +130,7 @@ fn fc_match_command() -> Command {
 
 /// Runs `cmd` ([`spawn`]) and answers what [`collect`] reads from it; `None` if it cannot
 /// start.
+#[cfg(test)]
 fn ask(cmd: Command, timeout: Duration) -> Option<String> {
     collect(spawn(cmd)?, timeout)
 }
@@ -182,6 +225,38 @@ mod tests {
         assert_eq!(
             in_order(vec!["Hack".to_owned()], Some("Hack".to_owned())),
             ["Hack"]
+        );
+    }
+
+    #[test]
+    fn the_answer_is_fontconfigs_family_after_the_desktops() {
+        let asked = MonospaceFamilies::ask_with(None, sh("printf 'Foo, Mono'"), ASK_TIMEOUT);
+        assert_eq!(asked.answer(), ["Foo, Mono"]);
+    }
+
+    #[test]
+    fn the_limit_runs_from_ask_not_from_answer() {
+        // The caller's own start-up work (the font scan) uses up the limit: `answer` then gives up
+        // at once instead of waiting a fresh limit.
+        let limit = Duration::from_millis(1000);
+        let asked = MonospaceFamilies::ask_with(None, sh("exec sleep 30"), limit);
+        std::thread::sleep(Duration::from_millis(900));
+        let started = std::time::Instant::now();
+        assert_eq!(asked.answer(), NONE);
+        let took = started.elapsed();
+        // At most the 100 ms left; a fresh limit would take at least 1000 ms.
+        assert!(took < Duration::from_millis(900), "answer took {took:?}");
+    }
+
+    #[test]
+    fn dropped_unanswered_it_stops_fc_match() {
+        let asked = MonospaceFamilies::ask_with(None, sh("exec sleep 30"), ASK_TIMEOUT);
+        let pid = asked.fc_match.as_ref().map(Child::id).expect("sh starts");
+        drop(asked);
+        // Killed and reaped: no process, not even a zombie, is left under its pid.
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "process {pid} is still there"
         );
     }
 
