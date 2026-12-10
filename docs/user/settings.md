@@ -44,7 +44,7 @@ Settings are in tables. Top-level keys come first in the file, before any `[tabl
 | Setting | Default | Range |
 |---|---|---|
 | `scrollback_lines` | `10000` | 0 to 1,000,000; lines of history per terminal; applies to terminals started after a change |
-| `emoji_font` | `"Noto Color Emoji"` | a font family name, 1 to 128 bytes with no NUL |
+| `emoji_font` | `"Noto Color Emoji"` | a font family name, at most 128 bytes with no NUL; empty is the default |
 | `shell` | none (your login shell) | a list: the program, then its arguments; the program must not be empty; up to 256 entries, each up to 4096 bytes with no NUL; applies to terminals started after a change |
 | `default_profile` | none (the first profile) | the `name` of a profile in `[[profiles]]` |
 | `new_terminal` | `"tab"` | `tab` or `window`; where New Tab opens a terminal ([workspaces](workspaces.md#settings)) |

@@ -1189,6 +1189,22 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_emoji_font_is_accepted() {
+        // What the dialog writes when the field is cleared: it removes the key.
+        let cleared = crate::entry("emoji_font")
+            .unwrap()
+            .edit(&SettingValue::Str(String::new()));
+        assert_eq!(cleared.value, None);
+        // An edit to "" is accepted, and the file it makes loads with no error.
+        let out = done(
+            "emoji_font = \"Twemoji\"\n",
+            &[edit("emoji_font", Some(SettingValue::Str(String::new())))],
+        );
+        assert_eq!(out, "emoji_font = \"\"\n");
+        assert_eq!(loaded(&out).emoji_font, "");
+    }
+
+    #[test]
     fn a_setting_change_writes_the_catalogue_spelling() {
         use crate::catalogue::{Kind, entry};
         // Every choice variant of `SettingChange`, with every value its enum has.

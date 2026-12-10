@@ -525,8 +525,8 @@ pub struct Settings {
     pub keyboard: KeyboardSettings,
     /// Scrollback history per terminal (at most 1,000,000). Default 10,000.
     pub scrollback_lines: usize,
-    /// Emoji font family, 1 to [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL.
-    /// Default `Noto Color Emoji`.
+    /// Emoji font family, at most [`MAX_FONT_FALLBACK_BYTES`] bytes with no
+    /// NUL; empty means the default. Default `Noto Color Emoji`.
     pub emoji_font: String,
     /// Key binding overrides.
     pub keys: KeyOverrides,
@@ -662,9 +662,13 @@ pub(super) fn scrollback_problems(lines: &usize) -> Vec<Problem> {
     ))]
 }
 
-/// An `emoji_font` outside one [`FontSettings::fallbacks`] entry's limits.
+/// A non-empty `emoji_font` outside one [`FontSettings::fallbacks`] entry's
+/// limits. Empty means the default, as for `font.family`.
 #[allow(clippy::ptr_arg)] // one shape for every key's rules
 pub(super) fn emoji_font_problems(name: &String) -> Vec<Problem> {
+    if name.is_empty() {
+        return Vec::new();
+    }
     font_name_problem("emoji_font", name)
         .map(Problem::new)
         .into_iter()

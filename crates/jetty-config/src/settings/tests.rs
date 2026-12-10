@@ -531,8 +531,13 @@ fn font_names_are_capped() {
                 .unwrap_or_else(|err| panic!("{key} at {} bytes should load: {err}", name.len()));
         }
     }
-    // An empty family is the system monospace font, as before.
-    load_strict(&write(&dir, "[font]\nfamily = \"\"\n")).expect("an empty family loads");
+    // Empty is the default font, as before: stored as it is written.
+    let loaded =
+        load_strict(&write(&dir, "[font]\nfamily = \"\"\n")).expect("an empty family loads");
+    assert_eq!(loaded.font.family.as_deref(), Some(""));
+    let loaded =
+        load_strict(&write(&dir, "emoji_font = \"\"\n")).expect("an empty emoji_font loads");
+    assert_eq!(loaded.emoji_font, "");
     for (text, key, needle) in [
         (
             format!("[font]\nfamily = \"{}\"\n", a(max + 1)),
@@ -564,7 +569,6 @@ fn font_names_are_capped() {
             "emoji_font",
             "NUL",
         ),
-        ("emoji_font = \"\"\n".to_owned(), "emoji_font", "empty"),
     ] {
         let l = parse_over(&text, &Settings::default());
         assert_eq!(costs(&l), [Some(key)], "{text:.60?}: {:?}", l.errors);
