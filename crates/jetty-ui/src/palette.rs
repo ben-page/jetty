@@ -47,6 +47,9 @@ pub struct PaletteContext<'a> {
     pub active_tab: Option<usize>,
     /// The focused terminal, if any: what a split splits.
     pub focused: Option<TerminalId>,
+    /// The focused pane, unless it is its workspace's only terminal (which
+    /// cannot move): Move Pane to Workspace's subject.
+    pub movable_pane: Option<TerminalId>,
 }
 
 /// Contributes palette entries.
@@ -454,6 +457,7 @@ mod tests {
                 workspaces: &[],
                 active_tab: None,
                 focused: None,
+                movable_pane: None,
             },
             &mut out,
         );
@@ -773,6 +777,7 @@ mod tests {
             workspaces: &[],
             active_tab: None,
             focused: None,
+            movable_pane: None,
         };
         let sources: Vec<Box<dyn PaletteSource>> = vec![Box::new(ActionSource), Box::new(Profiles)];
         let mut out = Vec::new();

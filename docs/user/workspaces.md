@@ -134,14 +134,18 @@ The **Workspace** menu holds:
   repository's name, and a workspace you renamed keeps its name.
 - **Switch to Workspace:** every workspace, the current one checked. One shown in another window is marked
   "(in another window)".
-- **Move Tab to Workspace** and **Move Pane to Workspace:** the other workspaces, then New Workspace. A pane can move
-  only when it is not its workspace's only terminal; otherwise the submenu says why.
+- **Move Tab to Workspace:** the other workspaces, then New Workspace.
 - **Scratch Terminal** and **Promote Scratch to Tab**, as before.
 
 In menu mode, Switch to Workspace is `w`, and its workspaces are numbered.
 
-A tab's context menu has **Move to Workspace**, and a pane's has **Move Pane to Workspace**. The command palette has
-"Switch to Workspace: *name*", "Move Tab to Workspace: *name*", New Workspace, Rename Workspace and End Workspace. The
+**Move Pane to Workspace** is in the **Pane** menu and a pane's context menu: the other workspaces, then New
+Workspace. A pane can move only when it is not its workspace's only terminal; otherwise the Pane menu's submenu says
+why and the context menu's entry is greyed out.
+
+A tab's context menu has **Move to Workspace**. The command palette has "Switch to Workspace: *name*", "Move Tab to
+Workspace: *name*", "Move Pane to Workspace: *name*" (for the focused pane, when it can move), New Workspace, Rename
+Workspace and End Workspace. The
 actions `new_workspace`, `rename_workspace` and `end_workspace` have no shortcut by default; bind them under `[keys]`.
 
 In the [Overview](notifications-and-tray.md#the-overview), a terminal's row menu has **Move to New Window**, **Move

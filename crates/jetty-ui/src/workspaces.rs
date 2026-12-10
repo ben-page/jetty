@@ -211,7 +211,8 @@ pub fn workspace_switcher(
 
 /// Palette entries: "Switch to Workspace: *name*" for every workspace but
 /// this window's, then "Move Tab to Workspace: *name*" for each of them when
-/// there is an active tab. (New Workspace and Rename Workspace are actions.)
+/// there is an active tab, and "Move Pane to Workspace: *name*" when the
+/// focused pane can move. (New Workspace and Rename Workspace are actions.)
 pub struct WorkspaceSource;
 
 impl PaletteSource for WorkspaceSource {
@@ -223,18 +224,28 @@ impl PaletteSource for WorkspaceSource {
             shortcut: None,
             target: PaletteTarget::Command(Command::OpenWorkspace(e.id)),
         }));
-        let Some(active) = cx.active_tab else {
-            return;
-        };
-        out.extend(others().map(|e| PaletteEntry {
-            label: format!("Move Tab to Workspace: {}", e.name),
-            keywords: "workspace".to_owned(),
-            shortcut: None,
-            target: PaletteTarget::Command(Command::MoveTabToWorkspace(
-                active,
-                WorkspaceChoice::Existing(e.id),
-            )),
-        }));
+        if let Some(active) = cx.active_tab {
+            out.extend(others().map(|e| PaletteEntry {
+                label: format!("Move Tab to Workspace: {}", e.name),
+                keywords: "workspace".to_owned(),
+                shortcut: None,
+                target: PaletteTarget::Command(Command::MoveTabToWorkspace(
+                    active,
+                    WorkspaceChoice::Existing(e.id),
+                )),
+            }));
+        }
+        if let Some(pane) = cx.movable_pane {
+            out.extend(others().map(|e| PaletteEntry {
+                label: format!("Move Pane to Workspace: {}", e.name),
+                keywords: "workspace terminal".to_owned(),
+                shortcut: None,
+                target: PaletteTarget::Command(Command::MovePaneToWorkspace(
+                    pane,
+                    WorkspaceChoice::Existing(e.id),
+                )),
+            }));
+        }
     }
 }
 
@@ -424,6 +435,13 @@ mod tests {
     }
 
     fn palette_rows(active_tab: Option<usize>) -> Vec<(String, PaletteTarget)> {
+        palette_rows_with(active_tab, None)
+    }
+
+    fn palette_rows_with(
+        active_tab: Option<usize>,
+        movable_pane: Option<TerminalId>,
+    ) -> Vec<(String, PaletteTarget)> {
         let s = Settings::default();
         let b = default_bindings();
         let entries = three();
@@ -433,10 +451,46 @@ mod tests {
             workspaces: &entries,
             active_tab,
             focused: None,
+            movable_pane,
         };
         let mut out = Vec::new();
         WorkspaceSource.entries(&cx, &mut out);
         out.into_iter().map(|e| (e.label, e.target)).collect()
+    }
+
+    #[test]
+    fn the_palette_moves_the_focused_pane_to_a_workspace() {
+        let pane = TerminalId::from(7);
+        let rows = palette_rows_with(Some(0), Some(pane));
+        let moves: Vec<&(String, PaletteTarget)> = rows
+            .iter()
+            .filter(|(l, _)| l.starts_with("Move Pane"))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![
+                &(
+                    "Move Pane to Workspace: notes".to_owned(),
+                    PaletteTarget::Command(Command::MovePaneToWorkspace(
+                        pane,
+                        WorkspaceChoice::Existing(id(2))
+                    ))
+                ),
+                &(
+                    "Move Pane to Workspace: scratch".to_owned(),
+                    PaletteTarget::Command(Command::MovePaneToWorkspace(
+                        pane,
+                        WorkspaceChoice::Existing(id(3))
+                    ))
+                ),
+            ]
+        );
+        // A workspace's only terminal (no movable pane) cannot move.
+        assert!(
+            palette_rows_with(Some(0), None)
+                .iter()
+                .all(|(l, _)| !l.starts_with("Move Pane"))
+        );
     }
 
     #[test]

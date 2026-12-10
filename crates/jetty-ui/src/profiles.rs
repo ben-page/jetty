@@ -390,6 +390,7 @@ mod tests {
             workspaces: &[],
             active_tab: None,
             focused: None,
+            movable_pane: None,
         };
         let mut out = Vec::new();
         ProfileSource.entries(&cx, &mut out);
@@ -435,6 +436,7 @@ mod tests {
             workspaces: &[],
             active_tab: None,
             focused: None,
+            movable_pane: None,
         };
         let splits = |cx: &PaletteContext<'_>| {
             let mut out = Vec::new();

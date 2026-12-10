@@ -342,6 +342,12 @@ impl ClientApp {
                 .as_ref()
                 .and_then(|w| usize::try_from(w.active_tab).ok()),
             focused: self.focused,
+            movable_pane: self
+                .ws
+                .as_ref()
+                .zip(self.focused)
+                .filter(|(w, t)| !super::workspaces::only_terminal(w, *t))
+                .map(|(_, t)| t),
         };
         let mut entries = Vec::new();
         ActionSource.entries(&cx, &mut entries);
