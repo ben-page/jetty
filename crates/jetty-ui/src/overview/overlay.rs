@@ -941,7 +941,7 @@ impl OverviewState {
             self.dialog = Some(OverviewDialog::Reopen(*session));
             return;
         }
-        for o in outcome(action, row, view, has_workspace) {
+        for o in outcome(action, row, view, has_workspace, self.window_mode) {
             let effect = match o {
                 Outcome::Send(m) => Effect::Send(m),
                 Outcome::RevealWithToken(t) => Effect::Reveal(t),

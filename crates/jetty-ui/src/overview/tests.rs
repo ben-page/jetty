@@ -815,7 +815,13 @@ fn move_to_new_window_is_offered_for_a_pane_of_a_single_tab_split() {
     let row = row_of(&r, 2);
     assert!(row_actions(&row, &v, &[], WindowMode::Window).contains(&RowAction::MoveToNewWindow));
     assert_eq!(
-        outcome(RowAction::MoveToNewWindow, &row, &v, true),
+        outcome(
+            RowAction::MoveToNewWindow,
+            &row,
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(ClientMsg::MoveTerminalToNewWindow {
             term: TerminalId::from(2)
         })]
@@ -885,7 +891,10 @@ fn scratch_terminal_offers_no_tab_actions() {
         row_actions(&row_of(&r, 2), &v, &[], WindowMode::Window),
         vec![RowAction::Open, RowAction::Mute, RowAction::Watch]
     );
-    assert_eq!(outcome(RowAction::End, &row_of(&r, 2), &v, true), vec![]);
+    assert_eq!(
+        outcome(RowAction::End, &row_of(&r, 2), &v, true, WindowMode::Window),
+        vec![]
+    );
 }
 
 fn reveal(t: u64) -> ClientMsg {
@@ -900,7 +909,13 @@ fn open_here_reveals_and_closes() {
     let v = sample();
     let r = all_rows(&v, &[], Some(1));
     assert_eq!(
-        outcome(RowAction::Open, &row_of(&r, 1), &v, true),
+        outcome(
+            RowAction::Open,
+            &row_of(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(reveal(1)), Outcome::CloseOverlay]
     );
 }
@@ -910,7 +925,13 @@ fn open_elsewhere_needs_a_token() {
     let v = sample();
     let r = all_rows(&v, &[], Some(1));
     assert_eq!(
-        outcome(RowAction::Open, &row_of(&r, 4), &v, true),
+        outcome(
+            RowAction::Open,
+            &row_of(&r, 4),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::RevealWithToken(TerminalId::from(4))]
     );
 }
@@ -920,7 +941,13 @@ fn open_elsewhere_from_an_empty_window_closes_it() {
     let v = sample();
     let r = all_rows(&v, &[], None);
     assert_eq!(
-        outcome(RowAction::Open, &row_of(&r, 4), &v, false),
+        outcome(
+            RowAction::Open,
+            &row_of(&r, 4),
+            &v,
+            false,
+            WindowMode::Window
+        ),
         vec![
             Outcome::RevealWithToken(TerminalId::from(4)),
             Outcome::CloseWindow
@@ -933,34 +960,74 @@ fn open_detached_from_an_empty_window_attaches_here() {
     let v = sample();
     let r = all_rows(&v, &[], None);
     assert_eq!(
-        outcome(RowAction::Open, &row_of(&r, 5), &v, false),
+        outcome(
+            RowAction::Open,
+            &row_of(&r, 5),
+            &v,
+            false,
+            WindowMode::Window
+        ),
         vec![
             Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(3))),
             Outcome::Send(reveal(5)),
             Outcome::CloseOverlay
         ]
     );
-    // From a window with a workspace the server answers with OpenWindow.
+    // From a window in window mode the server answers with OpenWindow.
     let r = all_rows(&v, &[], Some(1));
     assert_eq!(
-        outcome(RowAction::Open, &row_of(&r, 5), &v, true),
+        outcome(
+            RowAction::Open,
+            &row_of(&r, 5),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(reveal(5))]
     );
     // Opening the workspace row itself.
     assert_eq!(
-        outcome(RowAction::OpenWorkspace, &ws_row(&r, 3), &v, true),
+        outcome(
+            RowAction::OpenWorkspace,
+            &ws_row(&r, 3),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Launch(WindowTarget::Workspace(WorkspaceId::from(
             3
         )))]
     );
     let r = all_rows(&v, &[], None);
     assert_eq!(
-        outcome(RowAction::OpenWorkspace, &ws_row(&r, 3), &v, false),
+        outcome(
+            RowAction::OpenWorkspace,
+            &ws_row(&r, 3),
+            &v,
+            false,
+            WindowMode::Window
+        ),
         vec![
             Outcome::AttachHere(AttachTo::Workspace(WorkspaceId::from(3))),
             Outcome::CloseOverlay
         ]
     );
+}
+
+/// A window that switches between workspaces shows a detached terminal's
+/// workspace in place (the server's `deliver`), so the Overview closes
+/// with the one double click, as for a terminal of its own workspace.
+#[test]
+fn open_detached_in_a_switching_window_closes_the_overlay() {
+    let v = sample();
+    let r = all_rows(&v, &[], Some(1));
+    for mode in [WindowMode::Switcher, WindowMode::Single] {
+        assert_eq!(
+            outcome(RowAction::Open, &row_of(&r, 5), &v, true, mode),
+            vec![Outcome::Send(reveal(5)), Outcome::CloseOverlay],
+            "{mode:?}"
+        );
+    }
 }
 
 #[test]
@@ -970,12 +1037,24 @@ fn open_a_workspace_shown_elsewhere_raises_its_window() {
     // Raised as it is: no terminal is revealed, so its window's tab and
     // focused pane stay (#177).
     assert_eq!(
-        outcome(RowAction::Open, &ws_row(&r, 1), &v, true),
+        outcome(
+            RowAction::Open,
+            &ws_row(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::RaiseWithToken(WorkspaceId::from(1))]
     );
     // From a window with no workspace, which then closes.
     assert_eq!(
-        outcome(RowAction::Open, &ws_row(&r, 1), &v, false),
+        outcome(
+            RowAction::Open,
+            &ws_row(&r, 1),
+            &v,
+            false,
+            WindowMode::Window
+        ),
         vec![
             Outcome::RaiseWithToken(WorkspaceId::from(1)),
             Outcome::CloseWindow
@@ -983,7 +1062,13 @@ fn open_a_workspace_shown_elsewhere_raises_its_window() {
     );
     // Its own workspace just closes the overlay.
     assert_eq!(
-        outcome(RowAction::Open, &ws_row(&r, 2), &v, true),
+        outcome(
+            RowAction::Open,
+            &ws_row(&r, 2),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::CloseOverlay]
     );
 }
@@ -995,13 +1080,25 @@ fn move_to_new_window_moves_only_the_terminal() {
     let r = all_rows(&v, &[], Some(2));
     let only = row_of(&r, 4);
     assert_eq!(
-        outcome(RowAction::MoveToNewWindow, &only, &v, true),
-        outcome(RowAction::Open, &only, &v, true)
+        outcome(
+            RowAction::MoveToNewWindow,
+            &only,
+            &v,
+            true,
+            WindowMode::Window
+        ),
+        outcome(RowAction::Open, &only, &v, true, WindowMode::Window)
     );
     // One of two tabs: the terminal moves (its tab with it, alone there).
     let r = all_rows(&v, &[], Some(1));
     assert_eq!(
-        outcome(RowAction::MoveToNewWindow, &row_of(&r, 2), &v, true),
+        outcome(
+            RowAction::MoveToNewWindow,
+            &row_of(&r, 2),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(ClientMsg::MoveTerminalToNewWindow {
             term: TerminalId::from(2)
         })]
@@ -1016,11 +1113,11 @@ fn end_busy_asks_first() {
         term: TerminalId::from(t),
     };
     assert_eq!(
-        outcome(RowAction::End, &row_of(&r, 1), &v, true),
+        outcome(RowAction::End, &row_of(&r, 1), &v, true, WindowMode::Window),
         vec![Outcome::Send(close(1))]
     );
     assert_eq!(
-        outcome(RowAction::End, &row_of(&r, 2), &v, true),
+        outcome(RowAction::End, &row_of(&r, 2), &v, true, WindowMode::Window),
         vec![Outcome::Confirm {
             text: "\"cargo watch\" is still running. End it?".to_owned(),
             then: close(2)
@@ -1039,19 +1136,43 @@ fn mute_toggles_attention() {
         })]
     };
     assert_eq!(
-        outcome(RowAction::Mute, &row_of(&r, 1), &v, true),
+        outcome(
+            RowAction::Mute,
+            &row_of(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         set(1, AttentionView::Muted)
     );
     assert_eq!(
-        outcome(RowAction::Unmute, &row_of(&r, 3), &v, true),
+        outcome(
+            RowAction::Unmute,
+            &row_of(&r, 3),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         set(3, AttentionView::Normal)
     );
     assert_eq!(
-        outcome(RowAction::Watch, &row_of(&r, 1), &v, true),
+        outcome(
+            RowAction::Watch,
+            &row_of(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         set(1, AttentionView::Watched)
     );
     assert_eq!(
-        outcome(RowAction::Unwatch, &row_of(&r, 1), &v, true),
+        outcome(
+            RowAction::Unwatch,
+            &row_of(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         set(1, AttentionView::Normal)
     );
 }
@@ -1065,7 +1186,8 @@ fn move_sends_the_terminal_move_to_the_workspace() {
             RowAction::MoveToWorkspace(WorkspaceId::from(2)),
             &row_of(&r, 2),
             &v,
-            true
+            true,
+            WindowMode::Window
         ),
         vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
             term: TerminalId::from(2),
@@ -1079,11 +1201,23 @@ fn rename_and_mark_seen() {
     let v = sample();
     let r = all_rows(&v, &[], Some(1));
     assert_eq!(
-        outcome(RowAction::Rename, &row_of(&r, 2), &v, true),
+        outcome(
+            RowAction::Rename,
+            &row_of(&r, 2),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::RenameDialog(TabId::from(11))]
     );
     assert_eq!(
-        outcome(RowAction::MarkSeen, &row_of(&r, 4), &v, true),
+        outcome(
+            RowAction::MarkSeen,
+            &row_of(&r, 4),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(ClientMsg::MarkSeen {
             term: TerminalId::from(4)
         })]
@@ -1104,7 +1238,13 @@ fn restore_with_command_asks() {
         .filter(|x| matches!(x, Row::Closed { .. }))
         .collect();
     assert_eq!(
-        outcome(RowAction::Restore, closed_rows[0], &v, true),
+        outcome(
+            RowAction::Restore,
+            closed_rows[0],
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::RerunDialog(SessionId::from(8))]
     );
     let plain = |s: u64| {
@@ -1115,12 +1255,24 @@ fn restore_with_command_asks() {
         })]
     };
     assert_eq!(
-        outcome(RowAction::Restore, closed_rows[1], &v, true),
+        outcome(
+            RowAction::Restore,
+            closed_rows[1],
+            &v,
+            true,
+            WindowMode::Window
+        ),
         plain(9)
     );
     // An empty command is no command; and a window without a workspace sends the same message.
     assert_eq!(
-        outcome(RowAction::Restore, closed_rows[2], &v, false),
+        outcome(
+            RowAction::Restore,
+            closed_rows[2],
+            &v,
+            false,
+            WindowMode::Window
+        ),
         plain(7)
     );
 }
@@ -1392,7 +1544,7 @@ fn workspace_rows_offer_end_workspace() {
             row_actions(&row, &v, &[], WindowMode::Window).contains(&RowAction::EndWorkspace),
             "workspace {n}"
         );
-        let out = outcome(RowAction::EndWorkspace, &row, &v, true);
+        let out = outcome(RowAction::EndWorkspace, &row, &v, true, WindowMode::Window);
         let [Outcome::Confirm { text, then }] = out.as_slice() else {
             panic!("workspace {n}: {out:?}");
         };
@@ -1517,14 +1669,26 @@ fn new_and_repo_workspace_send_their_moves() {
     let r = all_rows(&v, &[], Some(1));
     let t1 = TerminalId::from(1);
     assert_eq!(
-        outcome(RowAction::MoveToNewWorkspace, &row_of(&r, 1), &v, true),
+        outcome(
+            RowAction::MoveToNewWorkspace,
+            &row_of(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
             term: t1,
             to: WorkspaceTarget::New
         })]
     );
     assert_eq!(
-        outcome(RowAction::MoveToRepoWorkspace(t1), &row_of(&r, 1), &v, true),
+        outcome(
+            RowAction::MoveToRepoWorkspace(t1),
+            &row_of(&r, 1),
+            &v,
+            true,
+            WindowMode::Window
+        ),
         vec![Outcome::Send(ClientMsg::MoveTerminalToWorkspace {
             term: t1,
             to: WorkspaceTarget::Repo

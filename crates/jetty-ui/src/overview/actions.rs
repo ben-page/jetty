@@ -208,14 +208,15 @@ pub fn row_actions(
 }
 
 /// What choosing `action` on `row` does. `has_workspace` is false in a
-/// window that shows only the Overview. An action the row does not offer
-/// does nothing (empty).
+/// window that shows only the Overview; `mode` is the window mode. An action
+/// the row does not offer does nothing (empty).
 #[must_use]
 pub fn outcome(
     action: RowAction,
     row: &Row,
     view: &OverviewView,
     has_workspace: bool,
+    mode: WindowMode,
 ) -> Vec<Outcome> {
     match (action, row) {
         (RowAction::Open, Row::Terminal { id, ws, here, .. }) => {
@@ -229,6 +230,11 @@ pub fn outcome(
             match workspace(view, *ws).map(|w| w.window.is_some()) {
                 Some(true) if has_workspace => vec![Outcome::RevealWithToken(*id)],
                 Some(true) => vec![Outcome::RevealWithToken(*id), Outcome::CloseWindow],
+                // The server opens a window for it in window mode, and
+                // shows it here in a window that switches.
+                Some(false) if has_workspace && mode.switches() => {
+                    vec![Outcome::Send(reveal), Outcome::CloseOverlay]
+                }
                 Some(false) if has_workspace => vec![Outcome::Send(reveal)],
                 Some(false) => vec![
                     Outcome::AttachHere(AttachTo::Workspace(*ws)),
@@ -259,7 +265,7 @@ pub fn outcome(
                     term: *id,
                 })]
             } else {
-                outcome(RowAction::Open, row, view, has_workspace)
+                outcome(RowAction::Open, row, view, has_workspace, mode)
             }
         }
         // The server moves the terminal's tab with it when it is alone there.
