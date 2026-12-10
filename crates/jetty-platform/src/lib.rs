@@ -44,8 +44,9 @@ pub use proc::{
 };
 pub use random::random_nonce;
 pub use socket::{
-    ServerLock, accept, connect, connect_at, listen, listen_at, lock_server, own_euid, peer_is_us,
-    peer_pid, set_read_timeout, shutdown_listener, shutdown_stream, shutdown_stream_write,
+    ServerLock, StateLock, accept, connect, connect_at, listen, listen_at, lock_server, lock_state,
+    own_euid, peer_is_us, peer_pid, set_read_timeout, shutdown_listener, shutdown_stream,
+    shutdown_stream_write,
 };
 pub use stdio::redirect_stdout_stderr;
 pub use user::{login_shell, passwd_home};

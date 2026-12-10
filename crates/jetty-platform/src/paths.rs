@@ -30,6 +30,12 @@ pub enum PlatformError {
         /// The lock or socket path that is in use.
         path: PathBuf,
     },
+    /// Another process holds the state folder's lock: another server uses the folder.
+    #[error("another server uses the state folder ({path})")]
+    StateInUse {
+        /// The lock file that is held.
+        path: PathBuf,
+    },
     /// The OS random number generator failed.
     #[error("reading random bytes: {0}")]
     Random(#[source] io::Error),

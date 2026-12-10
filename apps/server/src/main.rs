@@ -55,8 +55,8 @@ use jetty_core::StatusThresholds;
 use jetty_core::{AdapterId, AgentAdapter, AgentError, MAX_HOOK_PAYLOAD};
 use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{
-    PlatformError, config_path, connect_at, create_private_dir_all, listen_at, lock_server,
-    peer_is_us, runtime_dir, socket_path_in, state_dir,
+    PlatformError, StateLock, config_path, connect_at, create_private_dir_all, listen_at,
+    lock_server, lock_state, peer_is_us, runtime_dir, socket_path_in, state_dir,
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{
@@ -782,6 +782,22 @@ fn take_lock<L>(
     }
 }
 
+/// Takes the state folder's lock, so two servers never write the same store files (#299).
+///
+/// # Errors
+/// Another server holds it: this server refuses to start. Any other failure is logged and the
+/// server runs without the lock, as its stores could not write to such a folder either.
+fn take_state_lock(state: &Path) -> anyhow::Result<Option<StateLock>> {
+    match lock_state(state) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(e @ PlatformError::StateInUse { .. }) => Err(e).context("refusing to start"),
+        Err(e) => {
+            tracing::warn!(error = %e, "running without the state folder's lock");
+            Ok(None)
+        }
+    }
+}
+
 fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
     let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
     init_tracing(latency_trace, log);
@@ -817,6 +833,11 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
     let Some(_lock) = lock else {
         return Ok(());
     };
+    // Before the listener, so no client reaches a server that will not run. Taken after the server
+    // lock, so dropped before it: a server waiting for a finishing one's server lock finds the
+    // state folder free.
+    let state = state_dir();
+    let _state_lock = take_state_lock(&state)?;
     let listener = match listen_at(&socket) {
         Ok(l) => l,
         Err(PlatformError::AlreadyRunning { .. }) => {
@@ -830,7 +851,6 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
             tracing::warn!(error = %e, "could not install shell integration; shells start without it");
         })
         .ok();
-    let state = state_dir();
     // After the lock and the main socket: a second server has exited by now,
     // so it never takes the hook socket. The router holds the host; it stops
     // when the last handle goes, after the router.

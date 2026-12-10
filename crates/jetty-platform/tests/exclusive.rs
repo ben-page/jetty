@@ -3,7 +3,7 @@
 //! or lock fd could outlive its owner's drop and fake a live server (#40).
 //! Keep every test that spawns a process out of this binary.
 
-use jetty_platform::{PlatformError, connect_at, listen_at, lock_server};
+use jetty_platform::{PlatformError, connect_at, listen_at, lock_server, lock_state};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
 
 #[test]
@@ -31,5 +31,20 @@ fn server_lock_is_exclusive() -> anyhow::Result<()> {
     ));
     drop(first);
     assert!(lock_server(dir.path()).is_ok());
+    Ok(())
+}
+
+#[test]
+fn state_lock_is_exclusive_and_creates_its_folder() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("state").join("jetty");
+    let first = lock_state(&state)?;
+    assert!(state.join("state.lock").exists());
+    assert!(matches!(
+        lock_state(&state),
+        Err(PlatformError::StateInUse { path }) if path == state.join("state.lock")
+    ));
+    drop(first);
+    assert!(lock_state(&state).is_ok());
     Ok(())
 }

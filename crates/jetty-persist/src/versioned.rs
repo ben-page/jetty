@@ -9,8 +9,9 @@
 //! - **A whole number above `VERSION`**, however large, is newer: `load` returns
 //!   [`StoreError::Newer`], and the file is neither moved nor rewritten. `save` reads the version on
 //!   disk first and refuses a newer file with the same error, so an older build never saves over what
-//!   a newer one wrote. A newer build may write the file between that read and the rename (there is no
-//!   file lock); the window is one save long.
+//!   a newer one wrote. Nothing locks the file itself (the server's `state.lock` keeps a second server
+//!   out of the folder, #299): another process may write it between that read and the rename; the
+//!   window is one save long.
 //! - **No version**, a version that is not a whole number of 1 or more, or a body that does not parse
 //!   as its own version: `load` moves the file aside (`<name>.corrupt-<secs>`) and returns
 //!   [`StoreError::Corrupt`]; the next `load` finds no file. `save` writes over such a file.
