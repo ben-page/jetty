@@ -18,15 +18,19 @@
 //! asks for what is still needed. Moving up stops at the oldest text; moving
 //! down stops at the live bottom. A key pressed while the cursor is off screen
 //! (output pushed it away) first brings its text back
-//! ([`MarkOutcome::Reveal`]) and is applied once a view shows it. A copy
-//! asked for while moves are owed waits for them (later moves are ignored).
+//! ([`MarkOutcome::Reveal`]) and is applied once a view shows it. Keys
+//! pressed while a scroll or reveal is in flight wait and apply in the order
+//! pressed, up to [`MAX_QUEUED_MOVES`] (the newest past it are dropped). A
+//! copy asked for while moves are owed waits for them (later moves are
+//! ignored).
 //!
 //! A scroll or reveal that no view shows within [`SETTLE_SECS`] (it was lost,
-//! or the wheel undid it) expires: the owed rows move the cursor as far as
-//! the current view allows, the rest are dropped, and a waiting copy goes
-//! ahead with the selection as it stands. A wheel scroll by the user settles
-//! a pending one the same way at once. The app supplies the time (`now`, in
-//! seconds) and asks for a frame at [`MarkMode::deadline`].
+//! or the wheel undid it) expires: the waiting moves apply in order, each
+//! move of rows going as far as the current view allows (the rest are
+//! dropped), and a waiting copy goes ahead with the selection as it stands.
+//! A wheel scroll by the user settles a pending one the same way at once.
+//! The app supplies the time (`now`, in seconds) and asks for a frame at
+//! [`MarkMode::deadline`].
 //!
 //! Every key, `Text`, `Paste` and IME event goes to the mode while it is on:
 //! none reaches a terminal.
@@ -41,6 +45,12 @@ use crate::term_view::{cell_of, cell_pos, pos_at};
 
 /// How long a scroll or reveal may go unseen before it expires, in seconds.
 pub const SETTLE_SECS: f64 = 0.25;
+
+/// The most moves held while a scroll or reveal is in flight (rows pressed
+/// back to back, with Shift held alike, count as one). A move pressed past
+/// it is dropped: the newest go, so what applies is always the first moves
+/// pressed, in order.
+pub const MAX_QUEUED_MOVES: usize = 8;
 
 /// What the model needs from a terminal's view: its viewport geometry and
 /// its cells (borrowed, so building one allocates nothing).
@@ -127,6 +137,75 @@ enum Motion {
     Rows(i32),
 }
 
+/// A move as pressed: the motion and whether Shift extended the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Move {
+    motion: Motion,
+    extend: bool,
+}
+
+/// The moves waiting for the viewport, oldest first, at most
+/// [`MAX_QUEUED_MOVES`] (fixed capacity: pressing keys allocates nothing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MoveQueue {
+    moves: [Move; MAX_QUEUED_MOVES],
+    len: usize,
+}
+
+impl MoveQueue {
+    const EMPTY: Self = Self {
+        moves: [Move {
+            motion: Motion::Rows(0),
+            extend: false,
+        }; MAX_QUEUED_MOVES],
+        len: 0,
+    };
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn front(&self) -> Option<Move> {
+        self.moves[..self.len].first().copied()
+    }
+
+    /// Adds `m` behind the others; rows join the rows pressed just before
+    /// them alike (Shift held or not). False, and `m` dropped, when full.
+    fn push(&mut self, m: Move) -> bool {
+        if let (Motion::Rows(n), Some(last)) = (m.motion, self.moves[..self.len].last_mut())
+            && let Motion::Rows(prev) = last.motion
+            && last.extend == m.extend
+        {
+            last.motion = Motion::Rows(prev.saturating_add(n));
+            return true;
+        }
+        let Some(slot) = self.moves.get_mut(self.len) else {
+            return false;
+        };
+        *slot = m;
+        self.len += 1;
+        true
+    }
+
+    /// Replaces the first move's rows (clamped to what can still be moved).
+    fn set_front_rows(&mut self, n: i32) {
+        if let Some(first) = self.moves[..self.len].first_mut() {
+            first.motion = Motion::Rows(n);
+        }
+    }
+
+    fn pop_front(&mut self) -> Option<Move> {
+        let first = self.front()?;
+        self.moves[..self.len].rotate_left(1);
+        self.len -= 1;
+        Some(first)
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
 /// A scroll asked for and not yet seen in a view: where the viewport was
 /// when it was asked, and when it expires.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -171,10 +250,10 @@ pub struct MarkMode {
     pub cursor: Pos,
     /// Where the selection started, while Shift extends one.
     pub anchor: Option<Pos>,
-    /// Rows still to move, from the cursor's text (negative: up).
-    owed: i32,
-    /// A move along the row, applied after the owed rows.
-    queued: Option<Motion>,
+    /// The moves waiting for the viewport, applied in the order pressed.
+    /// A first move of rows counts them from the cursor's text (negative:
+    /// up).
+    queued: MoveQueue,
     /// Copy once the owed moves are done.
     copy_queued: bool,
     /// The scroll asked for and not yet seen.
@@ -211,8 +290,7 @@ impl MarkMode {
             term,
             cursor: at,
             anchor: None,
-            owed: 0,
-            queued: None,
+            queued: MoveQueue::EMPTY,
             copy_queued: false,
             flight: None,
             revealing: None,
@@ -287,16 +365,14 @@ impl MarkMode {
         if self.copy_queued {
             return MarkOutcome::Consumed;
         }
-        if mods.shift {
-            self.anchor.get_or_insert(self.cursor);
-        } else {
-            self.anchor = None;
+        // Past the bound the newest are dropped (see `MAX_QUEUED_MOVES`).
+        if !self.queued.push(Move {
+            motion: m,
+            extend: mods.shift,
+        }) {
+            return MarkOutcome::Consumed;
         }
-        match m {
-            Motion::Rows(n) => self.owed = self.owed.saturating_add(n),
-            other => self.queued = Some(other),
-        }
-        // A move that waits still changed the selection's anchor.
+        // A move that waits may still have changed the selection's anchor.
         match self.advance(v, input.now) {
             MarkOutcome::Consumed => MarkOutcome::Moved,
             outcome => outcome,
@@ -364,27 +440,27 @@ impl MarkMode {
         expired.then(|| self.give_up(v))
     }
 
-    /// Gives up on what the viewport did not show: moves the cursor toward
-    /// the owed row as far as `v` shows (dropping the rest) and applies the
-    /// queued move, or drops both when the cursor is off screen; then a
-    /// waiting copy goes ahead with the selection as it stands.
+    /// Gives up on what the viewport did not show: applies the queued
+    /// moves in order, each move of rows going only as far as `v` shows
+    /// (dropping the rest), or drops them all when the cursor is off screen;
+    /// then a waiting copy goes ahead with the selection as it stands.
     fn give_up(&mut self, v: &MarkView<'_>) -> MarkOutcome {
-        let owed = std::mem::take(&mut self.owed);
-        let queued = self.queued.take();
         let rows = v.rows();
-        if let Some((row, col)) = cell_of(self.cursor, v.row_starts, v.cols)
-            && rows > 0
+        while rows > 0
+            && let Some((row, col)) = cell_of(self.cursor, v.row_starts, v.cols)
+            && let Some(m) = self.queued.pop_front()
         {
-            let target = (i64::from(row) + i64::from(owed)).clamp(0, i64::from(rows - 1));
-            let r = u16::try_from(target).unwrap_or(row);
-            self.set_cell(r, col, v);
-            if let Some(m) = queued
-                && let Some((r, c)) = cell_of(self.cursor, v.row_starts, v.cols)
-            {
-                let (r, c) = along_row(m, r, c, v);
-                self.set_cell(r, c, v);
-            }
+            self.extend(m.extend);
+            let (r, c) = match m.motion {
+                Motion::Rows(n) => {
+                    let target = (i64::from(row) + i64::from(n)).clamp(0, i64::from(rows - 1));
+                    (u16::try_from(target).unwrap_or(row), col)
+                }
+                other => along_row(other, row, col, v),
+            };
+            self.set_cell(r, c, v);
         }
+        self.queued.clear();
         if std::mem::take(&mut self.copy_queued) {
             return MarkOutcome::Copy(self.copy_selection());
         }
@@ -393,12 +469,12 @@ impl MarkMode {
 
     /// Whether moves are waiting for the viewport.
     fn pending(&self) -> bool {
-        self.owed != 0 || self.queued.is_some()
+        !self.queued.is_empty()
     }
 
-    /// Applies the owed rows and the queued move as far as `v` allows, and
-    /// asks for what the rest needs: a reveal while the cursor is off
-    /// screen, else the scroll to the owed row (one at a time); then a
+    /// Applies the queued moves in order as far as `v` allows, and asks for
+    /// what the next needs: a reveal while the cursor is off screen, else
+    /// the scroll to the row a move of rows owes (one at a time); then a
     /// queued copy. `Consumed` while it waits for the viewport.
     fn advance(&mut self, v: &MarkView<'_>, now: f64) -> MarkOutcome {
         if v.rows() == 0 || v.cols == 0 {
@@ -413,39 +489,52 @@ impl MarkMode {
         };
         self.revealing = None;
         let (mut row, mut col) = (row, col);
-        if self.owed != 0 {
-            let (lo, hi) = row_bounds(row, v);
-            self.owed = self.owed.clamp(lo, hi);
-            let target = i64::from(row) + i64::from(self.owed);
-            match u16::try_from(target) {
-                Ok(r) if r < v.rows() => {
-                    self.owed = 0;
-                    self.set_cell(r, col, v);
-                    (row, col) = cell_of(self.cursor, v.row_starts, v.cols).unwrap_or((r, col));
-                }
-                _ => {
-                    if self.flight.is_some() {
-                        return MarkOutcome::Consumed;
+        while let Some(m) = self.queued.front() {
+            // The anchor is taken where the cursor is when its move starts.
+            self.extend(m.extend);
+            let (r, c) = match m.motion {
+                Motion::Rows(n) => {
+                    let (lo, hi) = row_bounds(row, v);
+                    let n = n.clamp(lo, hi);
+                    self.queued.set_front_rows(n);
+                    let target = i64::from(row) + i64::from(n);
+                    match u16::try_from(target) {
+                        Ok(r) if r < v.rows() => (r, col),
+                        _ => {
+                            if self.flight.is_some() {
+                                return MarkOutcome::Consumed;
+                            }
+                            let rows = scroll_needed(target, v);
+                            self.flight = Some(Flight {
+                                rows,
+                                top: v.row_starts.first().copied(),
+                                display_offset: v.display_offset,
+                                deadline: now + SETTLE_SECS,
+                            });
+                            return MarkOutcome::Scroll(rows);
+                        }
                     }
-                    let rows = scroll_needed(target, v);
-                    self.flight = Some(Flight {
-                        rows,
-                        top: v.row_starts.first().copied(),
-                        display_offset: v.display_offset,
-                        deadline: now + SETTLE_SECS,
-                    });
-                    return MarkOutcome::Scroll(rows);
                 }
-            }
-        }
-        if let Some(m) = self.queued.take() {
-            let (r, c) = along_row(m, row, col, v);
+                other => along_row(other, row, col, v),
+            };
+            self.queued.pop_front();
             self.set_cell(r, c, v);
+            (row, col) = cell_of(self.cursor, v.row_starts, v.cols).unwrap_or((r, c));
         }
         if std::mem::take(&mut self.copy_queued) {
             return MarkOutcome::Copy(self.copy_selection());
         }
         MarkOutcome::Moved
+    }
+
+    /// Starts or extends the selection from the cursor for a move with
+    /// Shift (`extend`); drops it for one without.
+    fn extend(&mut self, extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
     }
 
     /// Puts the cursor on viewport cell (`row`, `col`), off a wide
@@ -870,6 +959,72 @@ mod tests {
         // Down moves down one row, with no scroll.
         assert_eq!(send(&mut m, &f, Key::ArrowDown, NONE), MarkOutcome::Moved);
         assert_eq!(m.cursor, p(8, 4));
+    }
+
+    #[test]
+    fn moves_pressed_during_a_scroll_apply_in_order() {
+        // History 3 above lines 10 to 14, live, the cursor on the top row.
+        let mut f = Fixture::new(10, 5);
+        f.history = 3;
+        f.oldest = p(7, 0);
+        let mut m = MarkMode::new(t(), p(10, 4));
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        // Home then Left while the scroll is in flight.
+        assert_eq!(send(&mut m, &f, Key::Home, NONE), MarkOutcome::Moved);
+        assert_eq!(send(&mut m, &f, Key::ArrowLeft, NONE), MarkOutcome::Moved);
+        f.display_offset = 1;
+        f.starts = starts(9, 5);
+        assert_eq!(seen(&mut m, &f), MarkOutcome::Moved);
+        assert_eq!(m.cursor, p(9, 0), "up, then Home, then Left");
+        // Across kinds, Shift included: up, right, up (a second scroll),
+        // then two Shift+Rights extending from where that leaves the cursor.
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        send(&mut m, &f, Key::ArrowRight, NONE);
+        send(&mut m, &f, Key::ArrowUp, NONE);
+        send(&mut m, &f, Key::ArrowRight, SHIFT);
+        send(&mut m, &f, Key::ArrowRight, SHIFT);
+        f.display_offset = 2;
+        f.starts = starts(8, 5);
+        assert_eq!(seen(&mut m, &f), MarkOutcome::Scroll(1));
+        assert_eq!((m.cursor, m.selection()), (p(8, 1), None));
+        f.display_offset = 3;
+        f.starts = starts(7, 5);
+        assert_eq!(seen(&mut m, &f), MarkOutcome::Moved);
+        let sel = m.selection().expect("a selection");
+        assert_eq!((sel.anchor, sel.head), (p(7, 1), p(7, 3)));
+    }
+
+    #[test]
+    fn moves_past_the_bound_are_dropped_and_a_copy_waits_behind_the_rest() {
+        let mut f = Fixture::new(10, 5);
+        f.history = 3;
+        f.oldest = p(7, 0);
+        let mut m = MarkMode::new(t(), p(10, 0));
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
+        // The Up holds one place; the Rights fill the rest, and the newest
+        // past the bound are dropped.
+        let held = MAX_QUEUED_MOVES - 1;
+        for _ in 0..held {
+            assert_eq!(send(&mut m, &f, Key::ArrowRight, SHIFT), MarkOutcome::Moved);
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                send(&mut m, &f, Key::ArrowRight, SHIFT),
+                MarkOutcome::Consumed,
+                "past the bound"
+            );
+        }
+        assert_eq!(send(&mut m, &f, Key::Enter, NONE), MarkOutcome::Consumed);
+        f.display_offset = 1;
+        f.starts = starts(9, 5);
+        let want = Selection {
+            term: t(),
+            anchor: p(9, 0),
+            head: p(9, u32::try_from(held).unwrap()),
+            kind: crate::selection::SelKind::Cell,
+            word: None,
+        };
+        assert_eq!(seen(&mut m, &f), MarkOutcome::Copy(want));
     }
 
     #[test]
