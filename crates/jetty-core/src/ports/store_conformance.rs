@@ -20,6 +20,7 @@
     reason = "a test helper: it panics on a contract violation, by design"
 )]
 
+use crate::time::UnixSeconds;
 use std::fmt::Debug;
 
 use super::{ClientStateStore, ConsentState, ConsentStore, SessionStore, StoreError};
@@ -100,7 +101,7 @@ fn full_record(id: u64) -> SessionRecord {
         id: SessionId::from(id),
         cwd: Some("/home/user/my project/\u{e9}t\u{e9}".to_owned()),
         title: "\"quoted\" \\ back\\slash \u{2713} \u{1F680} title".to_owned(),
-        closed_at_unix: u64::MAX,
+        closed_at_unix: UnixSeconds(u64::MAX),
         last_command: Some("cargo test --workspace -- --nocapture".to_owned()),
         agent: Some(AgentSessionRef {
             adapter: AdapterId::new("claude-code").expect("adapter id"),
@@ -116,7 +117,7 @@ fn bare_record(id: u64) -> SessionRecord {
         id: SessionId::from(id),
         cwd: None,
         title: String::new(),
-        closed_at_unix: 0,
+        closed_at_unix: UnixSeconds(0),
         last_command: None,
         agent: None,
         profile: None,
@@ -133,7 +134,7 @@ fn scattered(n: usize) -> Vec<SessionRecord> {
             } else {
                 bare_record(id)
             };
-            r.closed_at_unix = (i as u64 * 7919) % 1009;
+            r.closed_at_unix = UnixSeconds((i as u64 * 7919) % 1009);
             r.title = format!("terminal {i}");
             r
         })

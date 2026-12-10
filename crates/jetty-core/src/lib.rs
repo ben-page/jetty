@@ -16,6 +16,7 @@ mod ports;
 mod session;
 mod status;
 mod text;
+mod time;
 
 pub use activity::{
     ActivityEntry, ActivityEntryId, ActivityLimits, ActivityLog, EntryState, MAX_COMMAND_CHARS,
@@ -56,6 +57,7 @@ pub use status::{
     loudest,
 };
 pub use text::{truncate_bytes, truncate_chars};
+pub use time::UnixSeconds;
 
 /// The contract suites for adapter crates' tests: the one public path to them.
 #[cfg(any(test, feature = "conformance"))]

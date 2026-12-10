@@ -5,6 +5,7 @@ use crate::context::{GitContext, RepoId};
 use crate::ids::{SessionId, TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
 use crate::model::{Launch, MAX_WORKSPACE_NAME, Tab, Workspace, cut_chars};
+use crate::time::UnixSeconds;
 
 /// Where a moved terminal or tab goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl Model {
 
     /// Creates an empty detached workspace for `git`'s repo, named after the repo (`jetty`, then `jetty-2`, ...).
     /// The caller gives it its first tab before returning.
-    fn create_repo_workspace(&mut self, git: &GitContext, now_unix: u64) -> WorkspaceId {
+    fn create_repo_workspace(&mut self, git: &GitContext, now_unix: UnixSeconds) -> WorkspaceId {
         let id = self.create_workspace(None, Some(now_unix));
         let name = self.repo_workspace_name(&git.repo_name);
         if let Some(wk) = self.workspaces.get_mut(&id) {
@@ -128,7 +129,7 @@ impl Model {
         git: &GitContext,
         cwd: Option<String>,
         launch: Launch,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> (WorkspaceId, Vec<Effect>) {
         checked!(self, {
             let ws = self
@@ -147,7 +148,7 @@ impl Model {
         session: SessionId,
         rerun: bool,
         launch: Option<Launch>,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             if !self.recently.items().iter().any(|r| r.id == session) {
@@ -168,7 +169,7 @@ impl Model {
         &mut self,
         t: TerminalId,
         dest: WorkspaceDest,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             let src = self.workspaces.values().find(|wk| {
@@ -212,7 +213,7 @@ impl Model {
         from: WorkspaceId,
         tab: TabId,
         dest: WorkspaceDest,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             let src = self.workspaces.get(&from)?;
@@ -234,7 +235,7 @@ impl Model {
         &mut self,
         w: WindowId,
         to: WorkspaceId,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<(Option<WindowId>, Vec<Effect>)> {
         checked!(self, {
             let cur = self.shown_workspace(w)?;
@@ -268,7 +269,7 @@ impl Model {
         w: WindowId,
         cwd: Option<String>,
         launch: Launch,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             let cur = self.shown_workspace(w)?;
@@ -300,7 +301,7 @@ impl Model {
         from: WorkspaceId,
         dest: WorkspaceDest,
         git: Option<&GitContext>,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<WorkspaceId> {
         match dest {
             WorkspaceDest::Existing(to) => {
@@ -355,7 +356,12 @@ mod tests {
     }
 
     /// Starts a terminal in `git`'s repo as a new tab of `ws` and moves it to the repo's workspace, which it returns.
-    fn into_repo(m: &mut Model, ws: WorkspaceId, git: GitContext, now_unix: u64) -> WorkspaceId {
+    fn into_repo(
+        m: &mut Model,
+        ws: WorkspaceId,
+        git: GitContext,
+        now_unix: UnixSeconds,
+    ) -> WorkspaceId {
         let t = spawned(&m.new_tab(ws, None))[0];
         m.set_context(t, TerminalContext { git: Some(git) });
         let (to, _) = m
@@ -397,8 +403,8 @@ mod tests {
             worktree: None,
             branch: Branch::Unknown,
         };
-        let first = into_repo(&mut m, a, long_git("/r/1"), 1);
-        let second = into_repo(&mut m, a, long_git("/r/2"), 1);
+        let first = into_repo(&mut m, a, long_git("/r/1"), UnixSeconds(1));
+        let second = into_repo(&mut m, a, long_git("/r/2"), UnixSeconds(1));
         let t = first_terminal(&m, b);
         m.set_context(
             t,
@@ -492,14 +498,14 @@ mod tests {
     fn repo_workspace_names_avoid_taken_names() {
         let (mut m, a, _b) = two_windows();
         m.rename_workspace(a, "jetty".into());
-        let ws = into_repo(&mut m, a, ctx("/r/jetty").git.unwrap(), 7);
+        let ws = into_repo(&mut m, a, ctx("/r/jetty").git.unwrap(), UnixSeconds(7));
         assert_eq!(m.workspace(ws).unwrap().name, "jetty-2");
-        let ws3 = into_repo(&mut m, a, ctx("/q/jetty").git.unwrap(), 7);
+        let ws3 = into_repo(&mut m, a, ctx("/q/jetty").git.unwrap(), UnixSeconds(7));
         assert_eq!(m.workspace(ws3).unwrap().name, "jetty-3");
         let wk = m.workspace(ws).unwrap();
         assert_eq!(wk.repo, Some(rid("/r/jetty")));
         assert_eq!(wk.shown_in, None);
-        assert_eq!(wk.detached_at, Some(7));
+        assert_eq!(wk.detached_at, Some(UnixSeconds(7)));
         assert_eq!(wk.tabs.len(), 1);
         assert_eq!(m.repo_workspace(&rid("/r/jetty")), Some(ws));
         assert_eq!(m.repo_workspace(&rid("/none")), None);
@@ -512,7 +518,12 @@ mod tests {
     fn a_new_tab_in_a_repo_makes_its_workspace_once() {
         let (mut m, _a, _b) = two_windows();
         let git = ctx("/r/jetty").git.unwrap();
-        let (ws, fx) = m.new_tab_in_repo(&git, Some("/r/jetty".into()), Launch::default(), 7);
+        let (ws, fx) = m.new_tab_in_repo(
+            &git,
+            Some("/r/jetty".into()),
+            Launch::default(),
+            UnixSeconds(7),
+        );
         let wk = m.workspace(ws).unwrap();
         assert_eq!(
             (wk.name.as_str(), wk.repo.as_ref()),
@@ -520,10 +531,10 @@ mod tests {
         );
         assert_eq!(
             (wk.tabs.len(), wk.shown_in, wk.detached_at),
-            (1, None, Some(7))
+            (1, None, Some(UnixSeconds(7)))
         );
         assert_eq!(spawned(&fx), vec![first_terminal(&m, ws)]);
-        let (again, _) = m.new_tab_in_repo(&git, None, Launch::default(), 8);
+        let (again, _) = m.new_tab_in_repo(&git, None, Launch::default(), UnixSeconds(8));
         assert_eq!(again, ws);
         assert_eq!(m.workspace(ws).unwrap().tabs.len(), 2);
         assert_eq!(m.workspace(ws).unwrap().active_tab, 1);
@@ -536,7 +547,7 @@ mod tests {
         let (t0, t1) = split_a(&mut m, a);
         let tab_a = tab_ids(&m, a)[0];
         let (ws, fx) = m
-            .move_terminal_to_workspace(t1, WorkspaceDest::Existing(b), 5)
+            .move_terminal_to_workspace(t1, WorkspaceDest::Existing(b), UnixSeconds(5))
             .unwrap();
         assert_eq!(ws, b);
         assert!(fx.contains(&Effect::WorkspaceChanged(a)));
@@ -564,7 +575,7 @@ mod tests {
         m.rename_tab(a, tab, Some("keep".into()));
         let t = m.workspace(a).unwrap().tabs[1].focused;
         let (ws, fx) = m
-            .move_terminal_to_workspace(t, WorkspaceDest::Existing(b), 5)
+            .move_terminal_to_workspace(t, WorkspaceDest::Existing(b), UnixSeconds(5))
             .unwrap();
         assert_eq!(ws, b);
         assert!(!has_kill(&fx));
@@ -580,11 +591,11 @@ mod tests {
         let (mut m, a, _b) = two_windows();
         let t = m.workspace(a).unwrap().tabs[1].focused;
         let (ws, _) = m
-            .move_terminal_to_workspace(t, WorkspaceDest::New, 9)
+            .move_terminal_to_workspace(t, WorkspaceDest::New, UnixSeconds(9))
             .unwrap();
         let wk = m.workspace(ws).unwrap();
         assert_eq!(wk.shown_in, None);
-        assert_eq!(wk.detached_at, Some(9));
+        assert_eq!(wk.detached_at, Some(UnixSeconds(9)));
         assert_eq!(wk.tabs.len(), 1);
     }
 
@@ -596,7 +607,7 @@ mod tests {
         m.set_context(t0, ctx("/r/jetty"));
         m.set_context(t1, ctx("/r/jetty"));
         let (ws, _) = m
-            .move_terminal_to_workspace(t1, WorkspaceDest::Repo, 5)
+            .move_terminal_to_workspace(t1, WorkspaceDest::Repo, UnixSeconds(5))
             .unwrap();
         let wk = m.workspace(ws).unwrap();
         assert_eq!(wk.name, "jetty");
@@ -607,7 +618,7 @@ mod tests {
         let t2 = spawned(&fx)[0];
         m.set_context(t2, ctx("/r/jetty"));
         let (again, _) = m
-            .move_terminal_to_workspace(t2, WorkspaceDest::Repo, 6)
+            .move_terminal_to_workspace(t2, WorkspaceDest::Repo, UnixSeconds(6))
             .unwrap();
         assert_eq!(again, ws);
         assert_eq!(m.workspace(ws).unwrap().tabs.len(), 2);
@@ -621,10 +632,13 @@ mod tests {
         let tab = tab_ids(&m, b)[0];
         let before = m.workspace(b).unwrap().clone();
         assert!(
-            m.move_terminal_to_workspace(t, WorkspaceDest::New, 5)
+            m.move_terminal_to_workspace(t, WorkspaceDest::New, UnixSeconds(5))
                 .is_none()
         );
-        assert!(m.move_tab_to(b, tab, WorkspaceDest::New, 5).is_none());
+        assert!(
+            m.move_tab_to(b, tab, WorkspaceDest::New, UnixSeconds(5))
+                .is_none()
+        );
         assert_eq!(m.workspace(b), Some(&before));
         assert_eq!(m.workspaces().count(), 2);
     }
@@ -637,25 +651,29 @@ mod tests {
         let t = m.workspace(a).unwrap().tabs[1].focused;
         let before = m.workspace(a).unwrap().clone();
         assert!(
-            m.move_terminal_to_workspace(scr, WorkspaceDest::Existing(b), 5)
+            m.move_terminal_to_workspace(scr, WorkspaceDest::Existing(b), UnixSeconds(5))
                 .is_none()
         );
         // No git context.
         assert!(
-            m.move_terminal_to_workspace(t, WorkspaceDest::Repo, 5)
+            m.move_terminal_to_workspace(t, WorkspaceDest::Repo, UnixSeconds(5))
                 .is_none()
         );
         // Same source, unknown destination, unknown terminal.
         assert!(
-            m.move_terminal_to_workspace(t, WorkspaceDest::Existing(a), 5)
+            m.move_terminal_to_workspace(t, WorkspaceDest::Existing(a), UnixSeconds(5))
                 .is_none()
         );
         assert!(
-            m.move_terminal_to_workspace(t, WorkspaceDest::Existing(WorkspaceId::from(999)), 5)
-                .is_none()
+            m.move_terminal_to_workspace(
+                t,
+                WorkspaceDest::Existing(WorkspaceId::from(999)),
+                UnixSeconds(5)
+            )
+            .is_none()
         );
         assert!(
-            m.move_terminal_to_workspace(TerminalId::from(999), WorkspaceDest::New, 5)
+            m.move_terminal_to_workspace(TerminalId::from(999), WorkspaceDest::New, UnixSeconds(5))
                 .is_none()
         );
         // The repo workspace is the source itself.
@@ -664,7 +682,7 @@ mod tests {
         m.workspaces.get_mut(&a).unwrap().repo = Some(rid("/r/jetty"));
         let count = m.workspaces().count();
         assert!(
-            m.move_terminal_to_workspace(t, WorkspaceDest::Repo, 5)
+            m.move_terminal_to_workspace(t, WorkspaceDest::Repo, UnixSeconds(5))
                 .is_none()
         );
         assert_eq!(m.workspaces().count(), count);
@@ -676,25 +694,32 @@ mod tests {
         let (mut m, a, b) = two_windows();
         let tab = tab_ids(&m, a)[1];
         let (ws, _) = m
-            .move_tab_to(a, tab, WorkspaceDest::Existing(b), 5)
+            .move_tab_to(a, tab, WorkspaceDest::Existing(b), UnixSeconds(5))
             .unwrap();
         assert_eq!(ws, b);
         assert_eq!(m.workspace(b).unwrap().tabs.last().unwrap().id, tab);
         // Back, then to a repo workspace through the focused terminal.
         let t = m.workspace(b).unwrap().tabs[1].focused;
         m.set_context(t, ctx("/r/jetty"));
-        let (rws, _) = m.move_tab_to(b, tab, WorkspaceDest::Repo, 6).unwrap();
+        let (rws, _) = m
+            .move_tab_to(b, tab, WorkspaceDest::Repo, UnixSeconds(6))
+            .unwrap();
         assert_eq!(m.workspace(rws).unwrap().name, "jetty");
         assert_eq!(m.workspace(rws).unwrap().tabs[0].id, tab);
         // Refusals: same workspace, unknown tab.
         m.new_tab(b, None);
         let other = tab_ids(&m, b)[1];
         assert!(
-            m.move_tab_to(b, other, WorkspaceDest::Existing(b), 7)
+            m.move_tab_to(b, other, WorkspaceDest::Existing(b), UnixSeconds(7))
                 .is_none()
         );
-        assert!(m.move_tab_to(b, other, WorkspaceDest::Repo, 7).is_none());
-        let (neww, _) = m.move_tab_to(b, other, WorkspaceDest::New, 7).unwrap();
+        assert!(
+            m.move_tab_to(b, other, WorkspaceDest::Repo, UnixSeconds(7))
+                .is_none()
+        );
+        let (neww, _) = m
+            .move_tab_to(b, other, WorkspaceDest::New, UnixSeconds(7))
+            .unwrap();
         assert_eq!(m.workspace(neww).unwrap().tabs[0].id, other);
     }
 
@@ -702,16 +727,16 @@ mod tests {
     fn switch_to_a_detached_workspace() {
         let (mut m, a, b) = two_windows();
         let (c, _) = m.attach_window(w(3)).unwrap();
-        m.detach_window(w(3), 2);
+        m.detach_window(w(3), UnixSeconds(2));
         let fx = m.toggle_scratch(a, None);
         let scr = spawned(&fx)[0];
-        let (swapped, fx) = m.switch_window(w(1), c, 10).unwrap();
+        let (swapped, fx) = m.switch_window(w(1), c, UnixSeconds(10)).unwrap();
         assert_eq!(swapped, None);
         assert!(fx.contains(&Effect::WorkspaceChanged(a)));
         assert!(fx.contains(&Effect::WorkspaceChanged(c)));
         let old = m.workspace(a).unwrap();
         assert_eq!(old.shown_in, None);
-        assert_eq!(old.detached_at, Some(10));
+        assert_eq!(old.detached_at, Some(UnixSeconds(10)));
         assert!(!old.scratch.unwrap().shown);
         assert_eq!(old.scratch.unwrap().terminal, scr);
         let new = m.workspace(c).unwrap();
@@ -727,7 +752,7 @@ mod tests {
         let (mut m, a, b) = two_windows();
         m.toggle_scratch(a, None);
         m.toggle_scratch(b, None);
-        let (other, fx) = m.switch_window(w(1), b, 10).unwrap();
+        let (other, fx) = m.switch_window(w(1), b, UnixSeconds(10)).unwrap();
         assert_eq!(other, Some(w(2)));
         assert!(fx.contains(&Effect::WorkspaceChanged(a)));
         assert!(fx.contains(&Effect::WorkspaceChanged(b)));
@@ -745,13 +770,16 @@ mod tests {
     #[test]
     fn switch_to_unknown_or_current_is_refused() {
         let (mut m, a, _b) = two_windows();
-        assert!(m.switch_window(w(1), a, 5).is_none());
-        assert!(m.switch_window(w(1), WorkspaceId::from(999), 5).is_none());
-        let (c, _) = m.attach_window(w(3)).unwrap();
-        m.detach_window(w(3), 2);
-        assert!(m.switch_window(w(9), c, 5).is_none());
+        assert!(m.switch_window(w(1), a, UnixSeconds(5)).is_none());
         assert!(
-            m.switch_window_to_new(w(9), None, Launch::default(), 5)
+            m.switch_window(w(1), WorkspaceId::from(999), UnixSeconds(5))
+                .is_none()
+        );
+        let (c, _) = m.attach_window(w(3)).unwrap();
+        m.detach_window(w(3), UnixSeconds(2));
+        assert!(m.switch_window(w(9), c, UnixSeconds(5)).is_none());
+        assert!(
+            m.switch_window_to_new(w(9), None, Launch::default(), UnixSeconds(5))
                 .is_none()
         );
         assert_eq!(m.workspace(c).unwrap().shown_in, None);
@@ -762,11 +790,16 @@ mod tests {
     fn switch_to_new_detaches_and_starts_one_tab() {
         let (mut m, a, _b) = two_windows();
         let (ws, fx) = m
-            .switch_window_to_new(w(1), Some("/work".into()), Launch::default(), 10)
+            .switch_window_to_new(
+                w(1),
+                Some("/work".into()),
+                Launch::default(),
+                UnixSeconds(10),
+            )
             .unwrap();
         assert_ne!(ws, a);
         assert_eq!(m.workspace(a).unwrap().shown_in, None);
-        assert_eq!(m.workspace(a).unwrap().detached_at, Some(10));
+        assert_eq!(m.workspace(a).unwrap().detached_at, Some(UnixSeconds(10)));
         let wk = m.workspace(ws).unwrap();
         assert_eq!(wk.shown_in, Some(w(1)));
         assert_eq!(wk.tabs.len(), 1);

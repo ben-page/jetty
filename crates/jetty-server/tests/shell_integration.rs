@@ -12,7 +12,7 @@ use common::{
     ClientOptions, HomeSpawner, TestClient, TestServer, active_terms, attach, canonical_tempdir,
     leaves,
 };
-use jetty_core::{SessionId, SessionRecord, SessionStore, StoreError};
+use jetty_core::{SessionId, SessionRecord, SessionStore, StoreError, UnixSeconds};
 use jetty_protocol::{
     AttachTo, ClientMsg, LaunchCwd, LaunchPlace, LaunchSpec, SessionView, SplitDir, TerminalId,
 };
@@ -228,7 +228,7 @@ impl SessionStore for Preloaded {
             id: SessionId::from(1),
             cwd: None,
             title: "bash".into(),
-            closed_at_unix: 1,
+            closed_at_unix: UnixSeconds(1),
             last_command: Some(self.0.clone()),
             agent: None,
             profile: None,

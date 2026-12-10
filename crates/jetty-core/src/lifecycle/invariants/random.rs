@@ -1,6 +1,7 @@
 //! The random operations `random_operations_keep_the_invariants` applies: a seeded generator, the ids it draws
 //! from, and one call per public mutating `Model` method.
 
+use crate::time::UnixSeconds;
 use std::collections::BTreeSet;
 
 use crate::agent::{AdapterId, AgentSessionId};
@@ -94,7 +95,7 @@ pub(super) struct Args {
     ratio: f32,
     attention: Attention,
     yes: bool,
-    now: u64,
+    now: UnixSeconds,
 }
 
 /// Every public mutating call but `quit_all`, which the test runs in the middle and now and then.
@@ -220,7 +221,7 @@ pub(super) fn draw(rng: &mut Rng, m: &Model, seen: &mut Seen, step: usize) -> (&
         ratio: rng.one_of(&[0.3, 2.0, f32::NAN]),
         attention: rng.one_of(&[Attention::Normal, Attention::Muted, Attention::Watched]),
         yes: rng.below(2) == 0,
-        now: u64::try_from(step).unwrap(),
+        now: UnixSeconds(u64::try_from(step).unwrap()),
     };
     (op, args)
 }
@@ -297,7 +298,7 @@ pub(super) fn loaded(id: u64) -> SessionRecord {
         id: SessionId::from(id),
         cwd: Some("/r/b".into()),
         title: "make".into(),
-        closed_at_unix: id,
+        closed_at_unix: UnixSeconds(id),
         last_command: Some("make test".into()),
         agent: None,
         profile: None,

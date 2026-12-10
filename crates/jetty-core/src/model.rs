@@ -5,6 +5,7 @@ use crate::command::CommandState;
 use crate::context::{RepoId, TerminalContext};
 use crate::ids::{TabId, TerminalId, WindowId, WorkspaceId};
 use crate::layout::Layout;
+use crate::time::UnixSeconds;
 
 /// A terminal's working folder and how it is known.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -140,7 +141,7 @@ pub struct Workspace {
     /// The window showing this workspace, if attached.
     pub shown_in: Option<WindowId>,
     /// Unix time of the last detach, if detached.
-    pub detached_at: Option<u64>,
+    pub detached_at: Option<UnixSeconds>,
     /// The window's drop-down terminal, if one is running.
     pub scratch: Option<Scratch>,
 }

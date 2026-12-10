@@ -339,7 +339,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
-    use jetty_core::TerminalContext;
+    use jetty_core::{TerminalContext, UnixSeconds};
     use jetty_protocol::{AttachTo, TerminalId as WireId};
 
     use super::*;
@@ -656,7 +656,7 @@ mod tests {
             id: jetty_core::SessionId::from(7),
             cwd: None,
             title: "kept".to_owned(),
-            closed_at_unix: 1,
+            closed_at_unix: UnixSeconds(1),
             last_command: None,
             agent: None,
             profile: None,

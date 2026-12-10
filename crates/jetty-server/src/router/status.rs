@@ -435,7 +435,7 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::{Layout, ReportState, SplitDir, StatusReport, TabId, WindowId};
+    use jetty_core::{Layout, ReportState, SplitDir, StatusReport, TabId, UnixSeconds, WindowId};
     use jetty_protocol::AttentionView;
 
     use crate::router::test_support::router;
@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(r.needs_you_count(), 2);
         r.set_attention(ts[0], AttentionView::Muted);
         // Closed: gone from the count.
-        let fx = r.model.close_terminal(ts[1], 0);
+        let fx = r.model.close_terminal(ts[1], UnixSeconds(0));
         r.apply(fx);
         assert_eq!(r.needs_you_count(), 0);
     }
@@ -484,7 +484,9 @@ mod tests {
         r.status_input(ts[0], report(ReportState::Blocked));
         assert_eq!(r.needs_you_count(), 1);
         let tab = r.model.workspace(ws1).expect("ws1").tabs[0].id;
-        let _ = r.model.move_tab_to_workspace(ws1, tab, ws2, None, 0);
+        let _ = r
+            .model
+            .move_tab_to_workspace(ws1, tab, ws2, None, UnixSeconds(0));
         assert!(
             r.model
                 .workspace(ws2)

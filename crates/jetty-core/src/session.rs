@@ -4,6 +4,7 @@ use crate::agent::{AdapterId, AgentSessionId};
 use std::collections::HashSet;
 
 use crate::ids::{ID_LIMIT, SessionId};
+use crate::time::UnixSeconds;
 
 /// Maximum number of Recently closed entries.
 pub const RECENTLY_CLOSED_CAP: usize = 50;
@@ -18,7 +19,7 @@ pub struct SessionRecord {
     /// Last title at close time.
     pub title: String,
     /// Unix time of closing.
-    pub closed_at_unix: u64,
+    pub closed_at_unix: UnixSeconds,
     /// The trusted command that was still running at close time, for re-run.
     pub last_command: Option<String>,
     /// The agent session that ran in the terminal, when one was known at
@@ -103,7 +104,7 @@ mod tests {
             id: SessionId::from(id),
             cwd: None,
             title: format!("t{id}"),
-            closed_at_unix: id,
+            closed_at_unix: UnixSeconds(id),
             last_command: None,
             agent: None,
             profile: None,
@@ -153,8 +154,8 @@ mod tests {
             Some("fix the build")
         );
 
-        m.close_terminal(agent, 2);
-        m.close_terminal(plain, 3);
+        m.close_terminal(agent, UnixSeconds(2));
+        m.close_terminal(plain, UnixSeconds(3));
         let recs = m.recently_closed();
         assert_eq!(recs[0].agent, None, "no agent detected, no agent session");
         assert_eq!(

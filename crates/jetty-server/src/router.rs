@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, never, select};
 use jetty_core::{
-    ContextKey, ContextService, Effect, Model, TerminalContext, TerminalId, WindowId, WorkspaceId,
+    ContextKey, ContextService, Effect, Model, TerminalContext, TerminalId, UnixSeconds, WindowId,
+    WorkspaceId,
 };
 use jetty_protocol::{
     AttachTo, ClientMsg, ClientPrefs, DesktopServicesView, OverviewView, ServerMsg,
@@ -314,10 +315,12 @@ pub(crate) struct Router {
     welcomed_wait: Duration,
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+fn now_unix() -> UnixSeconds {
+    UnixSeconds(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    )
 }
 
 impl Router {
@@ -541,7 +544,7 @@ impl Router {
     /// see `exit`), notes every terminal's folder, then ends them all
     /// (sessions go to Recently closed; the windows are closed when the
     /// returned effects are applied).
-    fn end_everything(&mut self, now: u64) -> Vec<Effect> {
+    fn end_everything(&mut self, now: UnixSeconds) -> Vec<Effect> {
         self.stop_listening();
         let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
         self.observe_cwds(&ts);

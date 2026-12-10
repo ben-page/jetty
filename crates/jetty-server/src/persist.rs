@@ -107,7 +107,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crossbeam_channel::{Receiver, Sender, bounded};
-    use jetty_core::{SessionId, StoreError};
+    use jetty_core::{SessionId, StoreError, UnixSeconds};
 
     use super::*;
     use crate::router::test_support::LIVENESS;
@@ -119,7 +119,7 @@ mod tests {
             id: SessionId::from(n),
             cwd: None,
             title: format!("s{n}"),
-            closed_at_unix: n,
+            closed_at_unix: UnixSeconds(n),
             last_command: None,
             agent: None,
             profile: None,

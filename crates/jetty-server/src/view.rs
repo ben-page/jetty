@@ -320,7 +320,7 @@ pub(crate) fn session_views(records: &[SessionRecord]) -> Vec<SessionView> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::{SessionId, SplitDir, TerminalId, WindowId};
+    use jetty_core::{SessionId, SplitDir, TerminalId, UnixSeconds, WindowId};
     use jetty_protocol::LayoutNode;
 
     #[test]
@@ -529,12 +529,12 @@ mod tests {
             worktree: Some("/x".into()),
             branch: Branch::Unknown,
         };
-        let (first, _) = m.new_tab_in_repo(&git, None, Launch::default(), 1);
+        let (first, _) = m.new_tab_in_repo(&git, None, Launch::default(), UnixSeconds(1));
         let other = GitContext {
             repo: RepoId::new("/y/.git".into()),
             ..git.clone()
         };
-        let (second, _) = m.new_tab_in_repo(&other, None, Launch::default(), 1);
+        let (second, _) = m.new_tab_in_repo(&other, None, Launch::default(), UnixSeconds(1));
         for ws in [first, second] {
             let v = workspace_view(
                 m.workspace(ws).expect("workspace"),
@@ -668,7 +668,7 @@ mod tests {
             id: SessionId::from(7),
             cwd: Some("/w".into()),
             title: "t".into(),
-            closed_at_unix: 1,
+            closed_at_unix: UnixSeconds(1),
             last_command: None,
             agent: None,
             profile: None,
@@ -685,7 +685,7 @@ mod tests {
             id: SessionId::from(id),
             cwd: None,
             title: "t".into(),
-            closed_at_unix: 1,
+            closed_at_unix: UnixSeconds(1),
             last_command: last_command.map(str::to_owned),
             agent: None,
             profile: None,

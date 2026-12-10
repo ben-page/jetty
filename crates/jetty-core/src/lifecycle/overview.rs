@@ -4,6 +4,7 @@
 use super::{Effect, Model};
 use crate::ids::{SessionId, TabId, TerminalId, WorkspaceId};
 use crate::model::{Attention, Launch};
+use crate::time::UnixSeconds;
 
 impl Model {
     /// Detached workspaces, most recently detached last.
@@ -70,7 +71,7 @@ impl Model {
         session: SessionId,
         rerun: bool,
         launch: Option<Launch>,
-        now_unix: u64,
+        now_unix: UnixSeconds,
     ) -> Option<(WorkspaceId, Vec<Effect>)> {
         checked!(self, {
             if !self.recently.items().iter().any(|r| r.id == session) {
@@ -90,6 +91,7 @@ mod tests {
     use crate::lifecycle::test_support::{ctx, first_terminal, run_command, spawned, w};
     use crate::lifecycle::{Effect, Model};
     use crate::model::{Attention, Launch};
+    use crate::time::UnixSeconds;
 
     const NONE: [Effect; 0] = [];
 
@@ -107,8 +109,8 @@ mod tests {
         let (ws1, _) = m.attach_window(w(1)).unwrap();
         let (ws2, _) = m.attach_window(w(2)).unwrap();
         let (ws3, _) = m.attach_window(w(3)).unwrap();
-        m.detach_window(w(3), 5);
-        m.detach_window(w(1), 6);
+        m.detach_window(w(3), UnixSeconds(5));
+        m.detach_window(w(1), UnixSeconds(6));
         assert_eq!(m.detached(), [ws3, ws1]);
         let ids: Vec<_> = m.workspaces().map(|wk| wk.id).collect();
         assert_eq!(ids, [ws1, ws2, ws3]);
@@ -190,7 +192,7 @@ mod tests {
         let t = first_terminal(&m, ws);
         assert_eq!(m.reveal(TerminalId::from(999)), None);
         m.new_tab(ws, None);
-        m.terminal_exited(t, 3);
+        m.terminal_exited(t, UnixSeconds(3));
         assert_eq!(m.reveal(t), None);
     }
 
@@ -200,7 +202,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let t2 = spawned(&m.new_tab(ws, None))[0];
         m.select_tab(ws, 0);
-        m.detach_window(w(1), 5);
+        m.detach_window(w(1), UnixSeconds(5));
         let (got, _) = m.reveal(t2).unwrap();
         assert_eq!(got, ws);
         assert_eq!(m.workspace(ws).unwrap().shown_in, None);
@@ -212,7 +214,7 @@ mod tests {
         m.new_tab_with(ws, Some("/proj".into()), Launch::default());
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         run_command(m, t, "tail -f log");
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         m.recently_closed()[0].id
     }
 
@@ -224,13 +226,15 @@ mod tests {
         let git = ctx("/r/jetty").git.unwrap();
         let count = m.workspaces().count();
         assert_eq!(
-            m.reopen_closed_in_repo(&git, SessionId::from(999), false, None, 9),
+            m.reopen_closed_in_repo(&git, SessionId::from(999), false, None, UnixSeconds(9)),
             None
         );
         assert_eq!(m.workspaces().count(), count);
         assert_eq!(m.repo_workspace(&git.repo), None);
         // A known session makes the repo's workspace, with the reopened tab as its only one.
-        let (rws, fx) = m.reopen_closed_in_repo(&git, sid, false, None, 9).unwrap();
+        let (rws, fx) = m
+            .reopen_closed_in_repo(&git, sid, false, None, UnixSeconds(9))
+            .unwrap();
         let wk = m.workspace(rws).unwrap();
         assert_eq!(
             (wk.tabs.len(), wk.repo.as_ref(), wk.shown_in),
@@ -238,7 +242,10 @@ mod tests {
         );
         assert!(fx.contains(&Effect::PersistRecentlyClosed));
         // Reopened already: refused, and the repo's workspace keeps its one tab.
-        assert_eq!(m.reopen_closed_in_repo(&git, sid, false, None, 9), None);
+        assert_eq!(
+            m.reopen_closed_in_repo(&git, sid, false, None, UnixSeconds(9)),
+            None
+        );
         assert_eq!(m.workspace(rws).unwrap().tabs.len(), 1);
     }
 
@@ -247,12 +254,14 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let sid = closed(&mut m, ws);
-        let (new, fx) = m.reopen_closed_detached(sid, false, None, 9).unwrap();
+        let (new, fx) = m
+            .reopen_closed_detached(sid, false, None, UnixSeconds(9))
+            .unwrap();
         assert_ne!(new, ws);
         let wk = m.workspace(new).unwrap();
         assert_eq!(
             (wk.tabs.len(), wk.shown_in, wk.detached_at),
-            (1, None, Some(9))
+            (1, None, Some(UnixSeconds(9)))
         );
         assert_eq!(m.detached().last(), Some(&new));
         assert!(matches!(
@@ -269,7 +278,9 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let sid = closed(&mut m, ws);
-        let (new, fx) = m.reopen_closed_detached(sid, true, None, 9).unwrap();
+        let (new, fx) = m
+            .reopen_closed_detached(sid, true, None, UnixSeconds(9))
+            .unwrap();
         let t = first_terminal(&m, new);
         assert!(fx.contains(&Effect::TypeAtFirstPrompt {
             id: t,
@@ -284,7 +295,7 @@ mod tests {
         let sid = closed(&mut m, ws);
         let launch = profile_launch(&["claude"]);
         let (new, fx) = m
-            .reopen_closed_detached(sid, true, Some(launch.clone()), 9)
+            .reopen_closed_detached(sid, true, Some(launch.clone()), UnixSeconds(9))
             .unwrap();
         assert!(matches!(
             &fx[0],
@@ -308,7 +319,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let before = m.workspaces().count();
         assert_eq!(
-            m.reopen_closed_detached(SessionId::from(77), false, None, 9),
+            m.reopen_closed_detached(SessionId::from(77), false, None, UnixSeconds(9)),
             None
         );
         assert_eq!(m.workspaces().count(), before);

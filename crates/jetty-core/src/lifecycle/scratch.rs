@@ -70,6 +70,7 @@ mod tests {
     use crate::lifecycle::test_support::{first_terminal, run_command, spawned, w};
     use crate::lifecycle::{Effect, Model};
     use crate::model::{Launch, Scratch};
+    use crate::time::UnixSeconds;
 
     const NONE: [Effect; 0] = [];
 
@@ -182,7 +183,7 @@ mod tests {
         let (mut m, ws, _) = one_window();
         m.toggle_scratch(ws, None);
         let s = scratch_of(&m, ws).unwrap().terminal;
-        m.detach_window(w(1), 5);
+        m.detach_window(w(1), UnixSeconds(5));
         assert!(m.terminal(s).is_some());
         let (got, fx) = m.attach_window(w(2)).unwrap();
         assert_eq!(got, ws);
@@ -223,7 +224,7 @@ mod tests {
     #[test]
     fn toggle_unknown_workspace_is_a_noop() {
         let (mut m, ws, _) = one_window();
-        m.quit_all(1);
+        m.quit_all(UnixSeconds(1));
         assert_eq!(m.toggle_scratch(ws, None), NONE);
     }
 
@@ -232,7 +233,7 @@ mod tests {
         let (mut m, ws, _) = one_window();
         m.toggle_scratch(ws, None);
         let s = scratch_of(&m, ws).unwrap().terminal;
-        let fx = m.terminal_exited(s, 9);
+        let fx = m.terminal_exited(s, UnixSeconds(9));
         assert_eq!(scratch_of(&m, ws), None);
         assert_eq!(m.recently_closed().len(), 1);
         assert!(fx.contains(&Effect::WorkspaceChanged(ws)));
@@ -248,7 +249,7 @@ mod tests {
         m.toggle_scratch(ws, None);
         let s = scratch_of(&m, ws).unwrap().terminal;
         m.toggle_scratch(ws, None);
-        let fx = m.close_terminal(t, 9);
+        let fx = m.close_terminal(t, UnixSeconds(9));
         assert!(fx.contains(&Effect::KillTerminal(s)));
         assert!(fx.contains(&Effect::CloseWindow(w(1))));
         assert_eq!(
@@ -285,7 +286,7 @@ mod tests {
         ));
         let s = scratch_of(&m, ws).unwrap().terminal;
         run_command(&mut m, s, "tail -f log");
-        m.close_terminal(s, 5);
+        m.close_terminal(s, UnixSeconds(5));
         let rec = &m.recently_closed()[0];
         assert_eq!(rec.last_command.as_deref(), Some("tail -f log"));
         let sid = rec.id;
@@ -306,7 +307,7 @@ mod tests {
         m.toggle_scratch(ws, None);
         let s = scratch_of(&m, ws).unwrap().terminal;
         run_command(&mut m, s, "tail -f log");
-        let fx = m.quit_all(9);
+        let fx = m.quit_all(UnixSeconds(9));
         assert!(fx.contains(&Effect::KillTerminal(s)));
         assert!(fx.contains(&Effect::KillTerminal(t)));
         assert_eq!(m.recently_closed().len(), 2);
@@ -324,7 +325,7 @@ mod tests {
         m.toggle_scratch(ws, None);
         let s = scratch_of(&m, ws).unwrap().terminal;
         run_command(&mut m, s, "npm run dev");
-        m.close_terminal(t, 9);
+        m.close_terminal(t, UnixSeconds(9));
         assert!(
             m.recently_closed()
                 .iter()

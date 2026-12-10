@@ -2,6 +2,7 @@
 
 use jetty_core::{
     AdapterId, AgentSessionId, AgentSessionRef, SessionId, SessionRecord, SessionStore, StoreError,
+    UnixSeconds,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -89,7 +90,7 @@ impl From<&SessionRecord> for RecordDto {
             id: r.id.get(),
             cwd: r.cwd.clone(),
             title: r.title.clone(),
-            closed_at_unix: r.closed_at_unix,
+            closed_at_unix: r.closed_at_unix.0,
             last_command: r.last_command.clone(),
             agent: r.agent.as_ref().map(AgentSessionDto::from),
             profile: r.profile.clone(),
@@ -124,7 +125,7 @@ impl From<RecordDto> for SessionRecord {
             id: SessionId::from(r.id),
             cwd: r.cwd,
             title: r.title,
-            closed_at_unix: r.closed_at_unix,
+            closed_at_unix: UnixSeconds(r.closed_at_unix),
             last_command: keep(
                 r.last_command,
                 text_if(jetty_core::is_valid_command_text),
@@ -189,7 +190,7 @@ mod tests {
                 None
             },
             title: format!("title {n}"),
-            closed_at_unix: 1_000 + n,
+            closed_at_unix: UnixSeconds(1_000 + n),
             last_command: None,
             agent: None,
             profile: None,

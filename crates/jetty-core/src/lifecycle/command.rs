@@ -35,6 +35,7 @@ mod tests {
     use crate::lifecycle::test_support::{run_command, spawned, w};
     use crate::lifecycle::{Effect, Model};
     use crate::model::Launch;
+    use crate::time::UnixSeconds;
 
     fn mark(kind: MarkKind) -> ShellMark {
         ShellMark {
@@ -55,7 +56,7 @@ mod tests {
     fn closing_a_running_trusted_command_records_it() {
         let (mut m, _, t) = two_tabs();
         run_command(&mut m, t, "tail -f log");
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         assert_eq!(
             m.recently_closed()[0].last_command.as_deref(),
             Some("tail -f log")
@@ -76,7 +77,7 @@ mod tests {
         ] {
             m.shell_mark(t, mark(kind), &mut out);
         }
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         assert_eq!(m.recently_closed()[0].last_command, None);
     }
 
@@ -86,7 +87,7 @@ mod tests {
         // command, then ended without Jetty killing it.
         let (mut m, _, t) = two_tabs();
         run_command(&mut m, t, "exit");
-        m.terminal_exited(t, 5);
+        m.terminal_exited(t, UnixSeconds(5));
         let rec = &m.recently_closed()[0];
         assert_eq!(rec.last_command, None);
         assert_eq!(rec.cwd.as_deref(), Some("/proj"), "the session is kept");
@@ -96,7 +97,7 @@ mod tests {
     fn quit_all_records_running_commands() {
         let (mut m, _, t) = two_tabs();
         run_command(&mut m, t, "npm run dev");
-        m.quit_all(9);
+        m.quit_all(UnixSeconds(9));
         let with: Vec<_> = m
             .recently_closed()
             .iter()
@@ -110,7 +111,7 @@ mod tests {
     fn reopen_with_rerun_types_the_command_at_first_prompt() {
         let (mut m, ws, t) = two_tabs();
         run_command(&mut m, t, "tail -f log");
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         let sid = m.recently_closed()[0].id;
         let fx = m.reopen_closed(ws, sid, true, None);
         let new = spawned(&fx)[0];
@@ -124,7 +125,7 @@ mod tests {
     fn reopen_without_rerun_or_without_a_command_types_nothing() {
         let (mut m, ws, t) = two_tabs();
         run_command(&mut m, t, "tail -f log");
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         let sid = m.recently_closed()[0].id;
         let fx = m.reopen_closed(ws, sid, false, None);
         assert!(
@@ -141,7 +142,7 @@ mod tests {
             .unwrap()
             .layout
             .terminals()[0];
-        m.close_terminal(plain, 6);
+        m.close_terminal(plain, UnixSeconds(6));
         let sid = m.recently_closed()[0].id;
         let fx = m.reopen_closed(ws, sid, true, None);
         assert_eq!(spawned(&fx).len(), 1);
@@ -164,7 +165,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let fx = m.new_tab_with(ws, None, profile_launch(&["claude"]));
-        m.close_terminal(spawned(&fx)[0], 5);
+        m.close_terminal(spawned(&fx)[0], UnixSeconds(5));
         assert_eq!(
             m.recently_closed()[0].profile.as_deref(),
             Some("Claude Code here")
@@ -174,7 +175,7 @@ mod tests {
     #[test]
     fn reopen_with_launch_starts_it_in_the_records_folder() {
         let (mut m, ws, t) = two_tabs();
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         let sid = m.recently_closed()[0].id;
         let launch = profile_launch(&["claude"]);
         let fx = m.reopen_closed(ws, sid, false, Some(launch.clone()));
@@ -194,7 +195,7 @@ mod tests {
     fn reopen_with_a_command_launch_does_not_rerun() {
         let (mut m, ws, t) = two_tabs();
         run_command(&mut m, t, "tail -f log");
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         let sid = m.recently_closed()[0].id;
         let fx = m.reopen_closed(ws, sid, true, Some(profile_launch(&["claude"])));
         assert_eq!(spawned(&fx).len(), 1);
@@ -206,7 +207,7 @@ mod tests {
         // A shell launch (empty command) still types it.
         let (mut m, ws, t) = two_tabs();
         run_command(&mut m, t, "tail -f log");
-        m.close_terminal(t, 5);
+        m.close_terminal(t, UnixSeconds(5));
         let sid = m.recently_closed()[0].id;
         let fx = m.reopen_closed(ws, sid, true, Some(profile_launch(&[])));
         assert!(

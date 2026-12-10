@@ -50,7 +50,7 @@ fn workspace(wk: &Workspace, model: &Model, facts: &Facts<'_>) -> OverviewWorksp
     v.id = wk.id.into();
     v.name = wire_name(&wk.name);
     v.window = wk.shown_in.map(Into::into);
-    v.detached_at_unix = wk.detached_at;
+    v.detached_at_unix = wk.detached_at.map(|t| t.0);
     v.active_tab = u32::try_from(wk.active_tab).unwrap_or(u32::MAX);
     v.tabs = wk
         .tabs
@@ -105,7 +105,8 @@ mod tests {
     use std::time::Duration;
 
     use jetty_core::{
-        Attention, ReportState, SplitDir, StatusInput, StatusReport, StatusThresholds, WindowId,
+        Attention, ReportState, SplitDir, StatusInput, StatusReport, StatusThresholds, UnixSeconds,
+        WindowId,
     };
     use jetty_protocol::{AttentionView, StatusView};
 
@@ -147,7 +148,7 @@ mod tests {
         let (shown, _) = m.attach_window(WindowId::from(1)).unwrap();
         let (gone, _) = m.attach_window(WindowId::from(2)).unwrap();
         m.new_tab(gone, None);
-        m.detach_window(WindowId::from(2), 42);
+        m.detach_window(WindowId::from(2), UnixSeconds(42));
         m.rename_workspace(gone, "later".into());
         let board = board_for(&m);
         let v = view(&m, &board, &|_| false);

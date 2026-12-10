@@ -12,6 +12,7 @@ use crate::model::{
     AgentInfo, Attention, Cwd, Launch, MAX_WORKSPACE_NAME, Tab, TerminalInfo, Workspace,
 };
 use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
+use crate::time::UnixSeconds;
 
 /// Title given to a terminal before its program reports one (and after the
 /// program resets it). Views treat it as "no program title".
@@ -172,7 +173,7 @@ impl Model {
     fn create_workspace(
         &mut self,
         shown_in: Option<WindowId>,
-        detached_at: Option<u64>,
+        detached_at: Option<UnixSeconds>,
     ) -> WorkspaceId {
         let id: WorkspaceId = self.ids.next();
         let workspaces = &self.workspaces;
@@ -203,7 +204,7 @@ impl Model {
     /// Removes `ws` when it has no tabs left, closing the window showing it
     /// and ending its scratch terminal (recorded in Recently closed, which is
     /// then saved). The one place that decides "this workspace is over".
-    fn retire_if_empty(&mut self, ws: WorkspaceId, now_unix: u64, fx: &mut Vec<Effect>) {
+    fn retire_if_empty(&mut self, ws: WorkspaceId, now_unix: UnixSeconds, fx: &mut Vec<Effect>) {
         let Some(wk) = self.workspaces.get(&ws) else {
             return;
         };
@@ -233,7 +234,7 @@ impl Model {
     /// scratch terminal): a shell that exited on its own was last running
     /// whatever ended it, such as `exit`. The detected agent's session goes
     /// with it when known.
-    fn record_closed(&mut self, info: TerminalInfo, now_unix: u64, ended: bool) {
+    fn record_closed(&mut self, info: TerminalInfo, now_unix: UnixSeconds, ended: bool) {
         let last_command = ended
             .then(|| info.command.rerunnable().map(str::to_owned))
             .flatten();
@@ -256,7 +257,7 @@ impl Model {
     }
 
     /// Detaches the workspace shown in `w`; its terminals keep running.
-    pub fn detach_window(&mut self, w: WindowId, now_unix: u64) {
+    pub fn detach_window(&mut self, w: WindowId, now_unix: UnixSeconds) {
         checked!(self, {
             if let Some(id) = self
                 .workspaces
@@ -270,7 +271,7 @@ impl Model {
     }
 
     /// Marks `id` detached: no window, `detached_at` set, scratch hidden, last in the detached list.
-    fn detach_workspace(&mut self, id: WorkspaceId, now_unix: u64) {
+    fn detach_workspace(&mut self, id: WorkspaceId, now_unix: UnixSeconds) {
         let Some(wk) = self.workspaces.get_mut(&id) else {
             return;
         };
@@ -400,17 +401,17 @@ impl Model {
     }
 
     /// Closes a terminal: kills it and records its session.
-    pub fn close_terminal(&mut self, t: TerminalId, now_unix: u64) -> Vec<Effect> {
+    pub fn close_terminal(&mut self, t: TerminalId, now_unix: UnixSeconds) -> Vec<Effect> {
         checked!(self, { self.end_terminals(&[t], now_unix, true) })
     }
 
     /// A terminal's process ended on its own: like closing, without a kill.
-    pub fn terminal_exited(&mut self, t: TerminalId, now_unix: u64) -> Vec<Effect> {
+    pub fn terminal_exited(&mut self, t: TerminalId, now_unix: UnixSeconds) -> Vec<Effect> {
         checked!(self, { self.end_terminals(&[t], now_unix, false) })
     }
 
     /// Closes a tab and every terminal in it.
-    pub fn close_tab(&mut self, ws: WorkspaceId, tab: TabId, now_unix: u64) -> Vec<Effect> {
+    pub fn close_tab(&mut self, ws: WorkspaceId, tab: TabId, now_unix: UnixSeconds) -> Vec<Effect> {
         checked!(self, {
             let ts = self
                 .workspaces
@@ -421,7 +422,12 @@ impl Model {
         })
     }
 
-    fn end_terminals(&mut self, ts: &[TerminalId], now_unix: u64, kill: bool) -> Vec<Effect> {
+    fn end_terminals(
+        &mut self,
+        ts: &[TerminalId],
+        now_unix: UnixSeconds,
+        kill: bool,
+    ) -> Vec<Effect> {
         let mut fx = Vec::new();
         let mut recorded = false;
         for &t in ts {
@@ -437,7 +443,13 @@ impl Model {
     }
 
     /// Ends one terminal; returns whether it existed.
-    fn end_one(&mut self, t: TerminalId, now_unix: u64, kill: bool, fx: &mut Vec<Effect>) -> bool {
+    fn end_one(
+        &mut self,
+        t: TerminalId,
+        now_unix: UnixSeconds,
+        kill: bool,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
         let Some(info) = self.terminals.remove(&t) else {
             return false;
         };
@@ -504,7 +516,7 @@ impl Model {
     }
 
     /// Ends every terminal, closes every shown window and records the sessions.
-    pub fn quit_all(&mut self, now_unix: u64) -> Vec<Effect> {
+    pub fn quit_all(&mut self, now_unix: UnixSeconds) -> Vec<Effect> {
         checked!(self, {
             let mut fx = Vec::new();
             let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
@@ -893,9 +905,9 @@ mod tests {
     fn detach_then_attach_reuses_workspace() {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1)).unwrap();
-        m.detach_window(w(1), 110);
+        m.detach_window(w(1), UnixSeconds(110));
         assert_eq!(m.workspace(ws).unwrap().shown_in, None);
-        assert_eq!(m.workspace(ws).unwrap().detached_at, Some(110));
+        assert_eq!(m.workspace(ws).unwrap().detached_at, Some(UnixSeconds(110)));
         let (again, fx) = m.attach_window(w(2)).unwrap();
         assert_eq!(again, ws);
         assert_eq!(spawned(&fx).len(), 0);
@@ -919,8 +931,8 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (a, _) = m.attach_window(w(1)).unwrap();
         let (b, _) = m.attach_window(w(2)).unwrap();
-        m.detach_window(w(2), 50);
-        m.detach_window(w(1), 50); // same second: later detach wins
+        m.detach_window(w(2), UnixSeconds(50));
+        m.detach_window(w(1), UnixSeconds(50)); // same second: later detach wins
         assert_eq!(m.attach_window(w(3)).unwrap().0, a);
         assert_eq!(m.attach_window(w(4)).unwrap().0, b);
     }
@@ -955,13 +967,13 @@ mod tests {
         m.new_tab(ws, Some("/home/x".into()));
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
         m.set_title(t, "vim".into());
-        let fx = m.close_terminal(t, 77);
+        let fx = m.close_terminal(t, UnixSeconds(77));
         assert!(fx.contains(&Effect::KillTerminal(t)));
         assert!(fx.contains(&Effect::PersistRecentlyClosed));
         let r = &m.recently_closed()[0];
         assert_eq!(r.cwd.as_deref(), Some("/home/x"));
         assert_eq!(r.title, "vim");
-        assert_eq!(r.closed_at_unix, 77);
+        assert_eq!(r.closed_at_unix, UnixSeconds(77));
         assert!(m.terminal(t).is_none());
         assert_eq!(m.workspace(ws).unwrap().tabs.len(), 1);
     }
@@ -971,7 +983,7 @@ mod tests {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let t = first_terminal(&m, ws);
-        let fx = m.close_terminal(t, 2);
+        let fx = m.close_terminal(t, UnixSeconds(2));
         assert!(fx.contains(&Effect::CloseWindow(w(1))));
         assert!(fx.contains(&Effect::ServerMayExit));
         assert!(m.workspace(ws).is_none());
@@ -981,9 +993,9 @@ mod tests {
     fn closing_terminal_in_detached_workspace_does_not_close_a_window() {
         let mut m = Model::new(vec![]);
         let (ws, _) = m.attach_window(w(1)).unwrap();
-        m.detach_window(w(1), 2);
+        m.detach_window(w(1), UnixSeconds(2));
         let t = first_terminal(&m, ws);
-        let fx = m.terminal_exited(t, 3);
+        let fx = m.terminal_exited(t, UnixSeconds(3));
         assert!(!fx.iter().any(|e| matches!(e, Effect::CloseWindow(_))));
         assert!(!fx.iter().any(|e| matches!(e, Effect::KillTerminal(_))));
         assert!(m.workspace(ws).is_none());
@@ -1053,7 +1065,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let t = spawned(&m.new_tab(ws, Some("/a".into())))[0];
         assert!(m.observe_cwd(t, "/b".into()));
-        m.terminal_exited(t, 5);
+        m.terminal_exited(t, UnixSeconds(5));
         assert_eq!(m.recently_closed()[0].cwd.as_deref(), Some("/b"));
     }
 
@@ -1109,10 +1121,10 @@ mod tests {
         let a = first_terminal(&m, ws);
         let b = spawned(&m.split(ws, a, SplitDir::Right, None))[0];
         let c = spawned(&m.split(ws, b, SplitDir::Right, None))[0];
-        m.close_terminal(c, 2);
+        m.close_terminal(c, UnixSeconds(2));
         assert_eq!(m.workspace(ws).unwrap().tabs[0].focused, b);
         m.focus(ws, a);
-        m.close_terminal(a, 3);
+        m.close_terminal(a, UnixSeconds(3));
         assert_eq!(
             m.workspace(ws).unwrap().tabs[0].focused,
             b,
@@ -1126,7 +1138,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let a = first_terminal(&m, ws);
         let b = spawned(&m.split(ws, a, SplitDir::Right, None))[0];
-        m.close_terminal(a, 2);
+        m.close_terminal(a, UnixSeconds(2));
         assert_eq!(m.workspace(ws).unwrap().tabs[0].focused, b);
     }
 
@@ -1138,12 +1150,12 @@ mod tests {
         m.new_tab(ws, None);
         assert_eq!(m.workspace(ws).unwrap().active_tab, 2);
         let tab = m.workspace(ws).unwrap().tabs[2].id;
-        let fx = m.close_tab(ws, tab, 5);
+        let fx = m.close_tab(ws, tab, UnixSeconds(5));
         assert!(fx.contains(&Effect::WorkspaceChanged(ws)));
         assert_eq!(m.workspace(ws).unwrap().active_tab, 1);
         let first = m.workspace(ws).unwrap().tabs[0].id;
         let keep = m.workspace(ws).unwrap().tabs[1].id;
-        m.close_tab(ws, first, 6);
+        m.close_tab(ws, first, UnixSeconds(6));
         assert_eq!(
             m.workspace(ws).unwrap().tabs[m.workspace(ws).unwrap().active_tab].id,
             keep
@@ -1158,7 +1170,7 @@ mod tests {
         let tab = m.workspace(ws).unwrap().tabs[1].clone();
         let t = tab.layout.terminals()[0];
         let n = spawned(&m.split(ws, t, SplitDir::Down, None))[0];
-        let fx = m.close_tab(ws, tab.id, 9);
+        let fx = m.close_tab(ws, tab.id, UnixSeconds(9));
         assert!(fx.contains(&Effect::KillTerminal(t)));
         assert!(fx.contains(&Effect::KillTerminal(n)));
         assert_eq!(
@@ -1177,7 +1189,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, None);
         let (_ws2, _) = m.attach_window(w(2)).unwrap();
-        let fx = m.quit_all(50);
+        let fx = m.quit_all(UnixSeconds(50));
         let kills = fx
             .iter()
             .filter(|e| matches!(e, Effect::KillTerminal(_)))
@@ -1202,7 +1214,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, Some("/proj".into()));
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
-        m.close_terminal(t, 2);
+        m.close_terminal(t, UnixSeconds(2));
         let sid = m.recently_closed()[0].id;
         let fx = m.reopen_closed(ws, sid, false, None);
         assert!(matches!(
@@ -1222,10 +1234,10 @@ mod tests {
         for i in 0..60 {
             m.new_tab(ws, None);
             let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
-            m.close_terminal(t, i);
+            m.close_terminal(t, UnixSeconds(i));
         }
         assert_eq!(m.recently_closed().len(), 50);
-        assert_eq!(m.recently_closed()[0].closed_at_unix, 59);
+        assert_eq!(m.recently_closed()[0].closed_at_unix, UnixSeconds(59));
     }
 
     #[test]
@@ -1234,7 +1246,7 @@ mod tests {
             id: SessionId::from(7),
             cwd: None,
             title: String::new(),
-            closed_at_unix: 0,
+            closed_at_unix: UnixSeconds(0),
             last_command: None,
             agent: None,
             profile: None,
@@ -1243,7 +1255,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, None);
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
-        m.close_terminal(t, 2);
+        m.close_terminal(t, UnixSeconds(2));
         let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
         assert_eq!(ids.len(), 2);
         assert!(ids[0] > 7, "{ids:?}");
@@ -1254,7 +1266,7 @@ mod tests {
             id: SessionId::from(id),
             cwd: None,
             title: String::new(),
-            closed_at_unix,
+            closed_at_unix: UnixSeconds(closed_at_unix),
             last_command: None,
             agent: None,
             profile: None,
@@ -1273,7 +1285,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, None);
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
-        m.close_terminal(t, 2);
+        m.close_terminal(t, UnixSeconds(2));
         let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
         assert_eq!(ids.len(), 2);
         assert!(ids[0] >= ID_LIMIT, "{ids:?}");
@@ -1287,12 +1299,15 @@ mod tests {
         let mut m = Model::new(recs);
         let kept = m.recently_closed();
         assert_eq!(kept.len(), 50, "duplicate dropped before the cap cut");
-        assert_eq!((kept[0].id.get(), kept[0].closed_at_unix), (9, 100));
+        assert_eq!(
+            (kept[0].id.get(), kept[0].closed_at_unix),
+            (9, UnixSeconds(100))
+        );
         assert_eq!(kept.iter().filter(|r| r.id.get() == 9).count(), 1);
         let (ws, _) = m.attach_window(w(1)).unwrap();
         m.new_tab(ws, None);
         let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
-        m.close_terminal(t, 2);
+        m.close_terminal(t, UnixSeconds(2));
         let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
         let fresh = ids[0];
         assert!(fresh > 50, "{fresh}");
@@ -1307,7 +1322,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         assert!(!m.should_exit(0));
         let t = first_terminal(&m, ws);
-        m.close_terminal(t, 2);
+        m.close_terminal(t, UnixSeconds(2));
         assert!(m.should_exit(0));
         assert!(!m.should_exit(2));
     }
@@ -1397,11 +1412,11 @@ mod tests {
         let mut m = Model::new(vec![]);
         let ghost = WorkspaceId::from(99);
         assert_eq!(m.new_tab(ghost, None), NONE);
-        assert_eq!(m.close_terminal(TerminalId::from(5), 1), NONE);
-        assert_eq!(m.close_tab(ghost, TabId::from(1), 1), NONE);
+        assert_eq!(m.close_terminal(TerminalId::from(5), UnixSeconds(1)), NONE);
+        assert_eq!(m.close_tab(ghost, TabId::from(1), UnixSeconds(1)), NONE);
         let (_, _) = m.attach_window(w(1)).unwrap();
         let before = format!("{m:?}");
-        m.detach_window(w(9), 1);
+        m.detach_window(w(9), UnixSeconds(1));
         assert_eq!(format!("{m:?}"), before);
     }
 
@@ -1555,7 +1570,7 @@ mod tests {
         let ch = m.set_context(t, git("/r/c", "/r/c", "main")).unwrap();
         assert_eq!(ch.offer, None);
         assert!(
-            m.move_terminal_to_workspace(t, WorkspaceDest::New, 1)
+            m.move_terminal_to_workspace(t, WorkspaceDest::New, UnixSeconds(1))
                 .is_none()
         );
         // Alone in its tab beside another tab: it can move, so it is offered.
