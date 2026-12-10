@@ -197,6 +197,8 @@ pub struct Connection<T: Transport> {
     out: Sender<ClientMsg>,
     incoming: Receiver<ServerMsg>,
     repaint: Arc<Repaint>,
+    /// What `Attach` asked for.
+    attach: AttachTo,
 }
 
 impl<T: Transport> Connection<T> {
@@ -205,6 +207,12 @@ impl<T: Transport> Connection<T> {
     #[must_use]
     pub fn proto(&self) -> Option<u32> {
         self.shared.proto()
+    }
+
+    /// What this connection's `Attach` asked for (after
+    /// [`connect_or_start_server`] chose it).
+    pub(crate) fn attach(&self) -> &AttachTo {
+        &self.attach
     }
 
     /// Starts the reader and writer threads and queues `Hello`, then
@@ -262,7 +270,10 @@ impl<T: Transport> Connection<T> {
         };
         // Cannot fail: the receiver is alive.
         let _ = out.send(hello);
-        let _ = out.send(ClientMsg::Attach { to: attach, launch });
+        let _ = out.send(ClientMsg::Attach {
+            to: attach.clone(),
+            launch,
+        });
         let repaint = Arc::new(Repaint(Mutex::new(repaint)));
         {
             let (t, s, r) = (
@@ -286,6 +297,7 @@ impl<T: Transport> Connection<T> {
             out,
             incoming,
             repaint,
+            attach,
         })
     }
 
@@ -1278,6 +1290,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(server.join().unwrap(), AttachTo::Overview);
+        assert_eq!(c.attach(), &AttachTo::Overview);
         drop(c);
 
         // No server: it is started, and the window attaches by default (R25).
@@ -1299,6 +1312,7 @@ mod tests {
         .unwrap();
         let handle = lock(&server).take().unwrap();
         assert_eq!(handle.join().unwrap(), AttachTo::Default);
+        assert_eq!(c.attach(), &AttachTo::Default, "what the app reads");
         drop(c);
         // Other attaches are kept when the server is started.
         assert_eq!(

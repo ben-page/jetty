@@ -36,6 +36,7 @@ impl ClientApp {
             Ok(Ok(conn)) => {
                 // The new connection has heard no focus report.
                 self.focus = FocusState::default();
+                self.empty.connected(conn.attach());
                 self.link = Link::Live(conn);
                 // An overlay opened while connecting: what it sent was
                 // dropped.
