@@ -2118,6 +2118,11 @@ fn assert_refused_then_asked_again(
         unreachable!()
     };
     assert!(text.contains("Could not add"), "{text}");
+    // The change check refused it, not a panic in the racing action (which also says "Could not add").
+    assert!(
+        text.contains("changed while Jetty prepared the change"),
+        "{text}"
+    );
     after();
     let seen = h.barrier();
     assert!(seen.iter().all(|e| !is_notice(e)), "one Notice: {seen:?}");
