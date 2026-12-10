@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use crossbeam_channel::{Receiver, Sender, select, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, select, unbounded};
 use jetty_core::{
     ContextKey, ContextProvider, ContextRetry, ContextService, ContextSink, ContextSpawner,
     TerminalContext, TerminalId,
@@ -28,6 +28,12 @@ pub(crate) const CONTEXT_NICE: i32 = 10;
 /// The context host thread's name.
 const THREAD_NAME: &str = "jetty-context";
 
+/// How long dropping the host waits for its thread: above the 2 s `git` timeout, so a lookup in progress ends first.
+const DEFAULT_STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// Ends the thread's completion signal when the thread body returns or unwinds.
+struct Finished(#[allow(dead_code)] Sender<()>);
+
 /// How often the context host polls and refreshes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -36,6 +42,8 @@ pub struct HostConfig {
     pub watch_poll: Duration,
     /// The shortest time between two refresh-driven resolves of one terminal.
     pub refresh_min: Duration,
+    /// The longest dropping the host waits for its thread before detaching it.
+    pub stop_wait: Duration,
 }
 
 impl HostConfig {
@@ -45,12 +53,20 @@ impl HostConfig {
         Self {
             watch_poll,
             refresh_min,
+            stop_wait: DEFAULT_STOP_WAIT,
         }
+    }
+
+    /// This configuration, but dropping the host waits at most `stop_wait` for its thread.
+    #[must_use]
+    pub fn with_stop_wait(mut self, stop_wait: Duration) -> Self {
+        self.stop_wait = stop_wait;
+        self
     }
 }
 
 impl Default for HostConfig {
-    /// Polls every 2 s and refreshes a terminal at most once a second.
+    /// Polls every 2 s, refreshes a terminal at most once a second and waits 3 s for the thread on drop.
     fn default() -> Self {
         Self::new(Duration::from_secs(2), Duration::from_secs(1))
     }
@@ -76,18 +92,28 @@ impl ContextSpawner for HostSpawner {
     fn start(self: Box<Self>, sink: Arc<dyn ContextSink>) -> Box<dyn ContextService> {
         let Self { providers, cfg } = *self;
         let (tx, rx) = unbounded();
+        let (finished_tx, finished) = bounded::<()>(0);
+        let stop_wait = cfg.stop_wait;
         let spawned = thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || Host::new(providers, sink, cfg).run(&rx));
+            .spawn(move || {
+                // Dropped after the host (and its providers) on return and on unwind.
+                let _finished = Finished(finished_tx);
+                Host::new(providers, sink, cfg).run(&rx);
+            });
         let thread = match spawned {
-            Ok(handle) => Some(handle),
+            Ok(handle) => Some((handle, finished)),
             Err(e) => {
                 // The closure, and with it the receiver, is gone: every send fails and is ignored.
                 warn!(error = %e, "context host thread did not start; terminals get no context");
                 None
             }
         };
-        Box::new(ContextHost { tx, thread })
+        Box::new(ContextHost {
+            tx,
+            thread,
+            stop_wait,
+        })
     }
 }
 
@@ -101,11 +127,15 @@ enum Msg {
 
 /// The handle to the context host thread, returned boxed by [`HostSpawner`].
 ///
-/// Every method sends and returns at once; a host that has stopped ignores them. Dropping it stops the thread
-/// and joins it, which waits at most for the resolve in progress (bounded by the providers' own timeouts).
+/// Every method sends and returns at once; a host that has stopped ignores them. Dropping it sends a stop and
+/// waits at most [`HostConfig::stop_wait`] for the thread; one that has not ended by then is detached with a
+/// warning and ends when its resolve returns. The `git` child is bounded by its own timeout, but a filesystem
+/// call on a path derived from a cwd (a dead mount) is not, so such a thread can outlive the host.
 pub struct ContextHost {
     tx: Sender<Msg>,
-    thread: Option<JoinHandle<()>>,
+    /// The thread and the channel that disconnects when its body ends.
+    thread: Option<(JoinHandle<()>, Receiver<()>)>,
+    stop_wait: Duration,
 }
 
 impl ContextService for ContextHost {
@@ -125,9 +155,18 @@ impl ContextService for ContextHost {
 impl Drop for ContextHost {
     fn drop(&mut self) {
         let _ = self.tx.send(Msg::Stop);
-        if let Some(handle) = self.thread.take()
-            && handle.join().is_err()
-        {
+        let Some((handle, finished)) = self.thread.take() else {
+            return;
+        };
+        // Nothing is ever sent: the channel disconnects when the thread's body returns or unwinds.
+        if finished.recv_timeout(self.stop_wait) == Err(RecvTimeoutError::Timeout) {
+            warn!(
+                wait = ?self.stop_wait,
+                "context host thread did not stop in time; detaching it"
+            );
+            return;
+        }
+        if handle.join().is_err() {
             error!("context host thread panicked");
         }
     }
@@ -451,6 +490,7 @@ mod tests {
     use std::panic;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::thread;
     use std::time::{Duration, SystemTime};
 
     use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, unbounded};
@@ -459,7 +499,7 @@ mod tests {
         ContextSink, ContextSpawner, GitContext, RepoId, TerminalContext, TerminalId,
     };
 
-    use super::{HostConfig, HostSpawner};
+    use super::{ContextHost, HostConfig, HostSpawner};
 
     /// Long enough that a missing message is a bug, not a slow machine.
     const WAIT: Duration = Duration::from_secs(5);
@@ -1143,5 +1183,87 @@ mod tests {
         drop(host);
         // Joined: the provider was dropped before `drop` returned.
         assert_eq!(alive.try_recv(), Err(TryRecvError::Disconnected));
+    }
+
+    fn short_stop() -> HostConfig {
+        HostConfig::default().with_stop_wait(Duration::from_millis(100))
+    }
+
+    #[test]
+    fn drop_returns_when_a_provider_never_returns() {
+        let mut rig = Setup {
+            folders: vec!["a"],
+            gated: true,
+            cfg: Some(short_stop()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        rig.call(); // the resolve, held at the gate
+        let gate = rig.gate.take().unwrap();
+        let Rig { host, alive, .. } = rig;
+        let (done_tx, done) = unbounded();
+        thread::spawn(move || {
+            drop(host);
+            let _ = done_tx.send(());
+        });
+        done.recv_timeout(WAIT)
+            .expect("drop returns although the provider is stuck");
+        assert_eq!(alive.try_recv(), Err(TryRecvError::Empty));
+        drop(gate); // the stuck resolve finishes; the detached thread ends
+        assert_eq!(
+            alive.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn drop_joins_a_resolve_that_finishes_inside_the_wait() {
+        let mut rig = Setup {
+            folders: vec!["a"],
+            gated: true,
+            cfg: Some(HostConfig::default().with_stop_wait(WAIT)),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        rig.call();
+        let gate = rig.gate.take().unwrap();
+        let Rig { host, alive, .. } = rig;
+        let opener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(gate);
+        });
+        drop(host);
+        // Joined, not detached: the provider is already gone.
+        assert_eq!(alive.try_recv(), Err(TryRecvError::Disconnected));
+        opener.join().unwrap();
+    }
+
+    #[test]
+    fn drop_returns_after_a_provider_panicked() {
+        let rig = Setup {
+            folders: vec!["a"],
+            panic_on: Some("/f/a"),
+            cfg: Some(short_stop()),
+            ..Setup::default()
+        }
+        .start();
+        rig.host
+            .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        let Rig { host, .. } = rig;
+        drop(host);
+    }
+
+    #[test]
+    fn drop_of_a_host_whose_thread_never_started_returns() {
+        let (tx, _rx) = unbounded();
+        drop(ContextHost {
+            tx,
+            thread: None,
+            stop_wait: Duration::from_millis(100),
+        });
     }
 }
