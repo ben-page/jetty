@@ -422,3 +422,22 @@ sources = [
 [case.expect]
 screen = ["abcdeX", ""]
 cursor = [0, 6]
+
+[[case]]
+name = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
+covers = ["Resize: rows", "Wide char at the right edge"]
+size = [5, 3]
+steps = [ { bytes = 'abcd中\e[H' }, { resize = [5, 1] } ]
+principle = 1
+sources = [
+  "Jetty issue #280 (github.com/ben-page/jetty/issues/280), ruling: \"wherever a row's wrap is cleared because its continuation is gone, the spacer becomes a blank (`Row::end_line`).\"",
+  "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
+]
+[case.expect]
+screen = ["abcd"]
+scrollback = []
+cursor = [0, 0]
+wrapped = []
+cells = [
+  { row = 0, col = 4, kind = "narrow" },
+]

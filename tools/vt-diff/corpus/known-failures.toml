@@ -804,3 +804,18 @@ reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASC
 engine = "alacritty"
 case = "esc_before_non_ascii_abandons_the_sequence"
 reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"
+
+[[failure]]
+engine = "alacritty"
+case = "dch_blanks_a_leading_spacer_instead_of_shifting_it"
+reason = "shifts the leading spacer left with the row, so column 3 holds a spacer instead of a blank"
+
+[[failure]]
+engine = "alacritty"
+case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
+reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
+
+[[failure]]
+engine = "rio"
+case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
+reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
