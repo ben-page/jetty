@@ -17,7 +17,7 @@ mod worker;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, never, select};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, never, select};
 use jetty_config::NotificationSettings;
 use jetty_dbus::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use jetty_protocol::{
@@ -39,6 +39,19 @@ const PAUSE_HOUR: Duration = Duration::from_hours(1);
 /// The pause "Until Tomorrow" falls back to when the local midnight is unknown.
 const PAUSE_DAY: Duration = Duration::from_hours(24);
 
+/// Why [`TrayService::run`] returned; the helper's exit code follows from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The server connection ended (a hang-up, or a message the reader refused).
+    ServerGone,
+    /// The server sent `WindowClosed`.
+    ServerClosed,
+    /// The helper said goodbye (`Detach`): nothing left to show, or the settings turned both off.
+    Goodbye,
+    /// The session bus connection ended. No `Detach` was sent, so the server restarts the helper.
+    BusLost,
+}
+
 /// What the service listens to besides the server. A closed channel is simply no longer listened to.
 #[derive(Debug)]
 pub struct Inputs {
@@ -55,6 +68,9 @@ pub struct Inputs {
     pub enabled: Receiver<(bool, bool)>,
     /// The desktop-services check, sent once about 3 s after start.
     pub check: Receiver<ServiceCheck>,
+    /// Disconnects when the session bus connection ends (`jetty_dbus::Connection::closed`); `never()` without
+    /// a bus. The loop then ends at once, without a `Detach`.
+    pub bus_closed: Receiver<()>,
 }
 
 /// The tray helper's service.
@@ -113,7 +129,9 @@ where
         self
     }
 
-    /// Runs until the server connection ends or the server sends `WindowClosed`; with neither a notifier nor a
+    /// Runs until the server connection ends, the server sends `WindowClosed` or the bus connection ends
+    /// (`Inputs::bus_closed`; no `Detach`, so the server restarts the helper, and it wins over anything else
+    /// that is ready); with neither a notifier nor a
     /// tray it sends `Detach` (a goodbye: the server will not restart the helper) and returns at once. `clock`
     /// is the time; `midnight` the next local midnight, for "Pause Notifications → Until Tomorrow". Never
     /// panics on bad input.
@@ -123,7 +141,7 @@ where
         inputs: Inputs,
         clock: &dyn Fn() -> Instant,
         midnight: &dyn Fn() -> Option<Instant>,
-    ) {
+    ) -> Ended {
         let notes = self
             .notifier
             .and_then(|n| started("notification", NoteWorker::start(n)));
@@ -133,7 +151,7 @@ where
         if notes.is_none() && icon.is_none() {
             tracing::info!("neither notifications nor a tray icon: saying goodbye");
             let _ = out.send(ClientMsg::Detach);
-            return;
+            return Ended::Goodbye;
         }
         let start_notes = self.notifier_starter.map(|s| {
             Box::new(move || {
@@ -172,7 +190,7 @@ where
             start_notes,
             start_icon,
         };
-        state.serve(inputs, clock);
+        state.serve(inputs, clock)
     }
 }
 
@@ -235,11 +253,11 @@ enum Event {
 #[derive(PartialEq, Eq)]
 enum Next {
     Continue,
-    Stop,
+    Stop(Ended),
 }
 
 impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
-    fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) {
+    fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> Ended {
         let Inputs {
             server,
             mut notes,
@@ -247,14 +265,20 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             mut settings,
             mut enabled,
             mut check,
+            bus_closed,
         } = inputs;
         let mut done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
         loop {
+            // First, whatever else is ready: a lost bus must reach the server as a failed exit, not as a goodbye.
+            if bus_closed.try_recv() == Err(TryRecvError::Disconnected) {
+                return Self::bus_lost();
+            }
             let event = select! {
+                recv(bus_closed) -> _ => return Self::bus_lost(),
                 recv(server) -> m => {
                     let Ok(m) = m else {
                         tracing::info!("the server connection ended");
-                        return;
+                        return Ended::ServerGone;
                     };
                     Event::Server(m)
                 },
@@ -276,8 +300,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 },
                 recv(enabled) -> e => {
                     let Ok(e) = e else { enabled = never(); continue; };
-                    if self.follow(e, clock()) == Next::Stop {
-                        return;
+                    if let Next::Stop(why) = self.follow(e, clock()) {
+                        return why;
                     }
                     done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
                     continue;
@@ -290,6 +314,9 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     continue;
                 },
             };
+            if bus_closed.try_recv() == Err(TryRecvError::Disconnected) {
+                return Self::bus_lost();
+            }
             // Whatever arrived before this event applies first: a settings reload, an enable change, and the
             // worker's results (an id the event may refer to).
             for s in settings.try_iter() {
@@ -298,8 +325,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             // So does a pending enable change: a notifier the user just turned on exists before the event that
             // needs it. Only the last value counts.
             if let Some(e) = enabled.try_iter().last() {
-                if self.follow(e, clock()) == Next::Stop {
-                    return;
+                if let Next::Stop(why) = self.follow(e, clock()) {
+                    return why;
                 }
                 done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
             }
@@ -309,10 +336,17 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     self.worker_done(d, now);
                 }
             }
-            if self.handle(event, now) == Next::Stop {
-                return;
+            if let Next::Stop(why) = self.handle(event, now) {
+                return why;
             }
         }
+    }
+
+    fn bus_lost() -> Ended {
+        tracing::warn!(
+            "the session bus connection ended; exiting so the server restarts the helper"
+        );
+        Ended::BusLost
     }
 
     fn handle(&mut self, event: Event, now: Instant) -> Next {
@@ -359,7 +393,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             }
             ServerMsg::WindowClosed => {
                 tracing::info!("the server closed the tray's connection");
-                return Next::Stop;
+                return Next::Stop(Ended::ServerClosed);
             }
             _ => {}
         }

@@ -8,6 +8,9 @@
 //! notification client nor a tray icon (both disabled, or no session bus) it says goodbye (`Detach`), so the
 //! server does not restart it.
 //!
+//! It exits unsuccessfully (so the server restarts it) when the session bus connection ends or when the server
+//! sends a message it refuses; a server that hangs up, `WindowClosed` and a goodbye exit successfully.
+//!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`; default `warn`), to stderr.
 
 use std::io::Cursor;
@@ -17,13 +20,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
-use crossbeam_channel::{Sender, bounded, unbounded};
+use crossbeam_channel::{Sender, bounded, never, unbounded};
 use jetty_config::{NotificationSettings, SettingChange, Settings};
 use jetty_dbus::{Connection, Notifications, StatusNotifier};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
-    ConfigWriter, Hints, Inputs, Launch, Launcher, MenuState, ServiceCheck, SniTray, Starter,
-    TrayError, TrayService, check_services, connect_tray, tray_model,
+    ConfigWriter, Ended, Hints, Inputs, Launch, Launcher, MenuState, ReadEnd, ServiceCheck,
+    SniTray, Starter, TrayError, TrayService, check_services, connect_tray, tray_model,
 };
 
 /// The window program: a sibling of this executable.
@@ -232,6 +235,32 @@ fn schedule_check(bus: Connection, check: Sender<ServiceCheck>) {
     }
 }
 
+/// Whether the helper ends successfully. Unsuccessfully (so the server restarts it, ADR-0026) when the session
+/// bus connection ended, or when the server connection ended because its reader refused a message. A server
+/// that hangs up, `WindowClosed` and a goodbye are successful. `read` is only looked at when the loop ended
+/// because the server connection did.
+fn succeeded(ended: Ended, read: Option<ReadEnd>) -> bool {
+    match ended {
+        Ended::BusLost => false,
+        Ended::ServerGone => read != Some(ReadEnd::Refused),
+        Ended::ServerClosed | Ended::Goodbye => true,
+    }
+}
+
+/// The exit code for [`succeeded`], with the reason logged when it is a failure.
+fn exit_code(ended: Ended, read: Option<ReadEnd>) -> ExitCode {
+    if succeeded(ended, read) {
+        ExitCode::SUCCESS
+    } else {
+        tracing::warn!(
+            ?ended,
+            ?read,
+            "exiting unsuccessfully so the server restarts the helper"
+        );
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> anyhow::Result<ExitCode> {
     init_tracing();
     let config_path = jetty_platform::config_path();
@@ -253,6 +282,7 @@ fn main() -> anyhow::Result<ExitCode> {
             |e| tracing::warn!(error = %e, "no session bus: no notifications or tray icon"),
         )
         .ok();
+    let bus_closed = bus.as_ref().map_or_else(never, Connection::closed);
     let (notes_tx, notes) = bounded(256);
     let (tray_tx, tray) = bounded(256);
     let (check_tx, check) = bounded(1);
@@ -313,7 +343,7 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Some((notifier, tray)) = starters {
         service = service.with_starters(notifier, tray);
     }
-    service.run(
+    let ended = service.run(
         conn.out,
         Inputs {
             server: conn.incoming,
@@ -322,13 +352,15 @@ fn main() -> anyhow::Result<ExitCode> {
             settings: settings_rx,
             enabled: enabled_rx,
             check,
+            bus_closed,
         },
         &Instant::now,
         &next_midnight,
     );
     // The writer ends once the service's sender is gone; give a last `Detach` the time to go out.
     let _ = conn.flushed.recv_timeout(FLUSH_WAIT);
-    Ok(ExitCode::SUCCESS)
+    // The reader says why it stopped before `incoming` closes, which is what ended the loop.
+    Ok(exit_code(ended, conn.read_end.try_recv().ok()))
 }
 
 #[cfg(test)]
@@ -354,6 +386,28 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn exit_code_follows_why_the_helper_ended() {
+        let reads = [None, Some(ReadEnd::Closed), Some(ReadEnd::Refused)];
+        for read in reads {
+            assert!(!succeeded(Ended::BusLost, read), "bus lost, {read:?}");
+            assert!(
+                succeeded(Ended::ServerClosed, read),
+                "WindowClosed, {read:?}"
+            );
+            assert!(succeeded(Ended::Goodbye, read), "goodbye, {read:?}");
+        }
+        assert!(succeeded(Ended::ServerGone, None));
+        assert!(
+            succeeded(Ended::ServerGone, Some(ReadEnd::Closed)),
+            "a hang-up"
+        );
+        assert!(
+            !succeeded(Ended::ServerGone, Some(ReadEnd::Refused)),
+            "a refusal"
+        );
     }
 
     #[test]

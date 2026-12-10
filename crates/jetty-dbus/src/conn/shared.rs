@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 
 use super::bus_method;
 use crate::rule::{BUS_NAME, owner_rule};
@@ -119,6 +119,10 @@ pub(super) struct Shared {
     /// Signalled (with `state`) when an owner watch leaves [`WatchPhase::InFlight`] or the connection ends.
     pub(super) owner_settled: Condvar,
     pub(super) objects: Mutex<HashMap<String, Handler>>,
+    /// Dropped by [`Shared::end`]: the connection's closed notification (receivers see it disconnect).
+    pub(super) closed_tx: Mutex<Option<Sender<()>>>,
+    /// The receiving end handed out by [`Connection::closed`](super::Connection::closed).
+    pub(super) closed_rx: Receiver<()>,
 }
 
 /// Locks `m`, recovering the data if a holder panicked (every critical section here leaves it consistent).
@@ -187,6 +191,8 @@ impl Shared {
         let objects = mem::take(&mut *lock(&self.objects));
         drop(objects);
         self.shutdown();
+        // Last, so whoever wakes on it finds the connection already refusing calls.
+        drop(lock(&self.closed_tx).take());
     }
 
     pub(super) fn remove_subscription(&self, id: u64) {
@@ -233,6 +239,7 @@ impl Shared {
     /// A `Shared` over one end of a socket pair, with serials starting at `serial`; the other end is returned.
     pub(super) fn for_test(serial: u32) -> (Self, UnixStream) {
         let (a, b) = UnixStream::pair().unwrap();
+        let (closed_tx, closed_rx) = crossbeam_channel::bounded(0);
         let shared = Self {
             writer: Mutex::new(a.try_clone().unwrap()),
             control: a,
@@ -241,6 +248,8 @@ impl Shared {
             state: Mutex::new(State::default()),
             owner_settled: Condvar::new(),
             objects: Mutex::new(HashMap::new()),
+            closed_tx: Mutex::new(Some(closed_tx)),
+            closed_rx,
         };
         (shared, b)
     }

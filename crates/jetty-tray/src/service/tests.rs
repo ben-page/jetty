@@ -149,7 +149,9 @@ struct Harness {
     launches: Receiver<(Launch, Option<String>)>,
     writes: Receiver<()>,
     now: Arc<Mutex<Instant>>,
-    ended: Receiver<()>,
+    ended: Receiver<Ended>,
+    /// Dropping it is the session bus going away.
+    bus_closed: Option<Sender<()>>,
     hints_dir: tempfile::TempDir,
 }
 
@@ -204,11 +206,12 @@ fn start(o: Options) -> Harness {
     )
     .with_starters(note_starter, tray_starter);
     let (ended_tx, ended) = bounded(1);
+    let (bus_tx, bus_closed) = bounded::<()>(0);
     let clock_now = Arc::clone(&now);
     thread::spawn(move || {
         let clock = move || *clock_now.lock().unwrap();
         let midnight = move || Some(t0 + MIDNIGHT);
-        service.run(
+        let why = service.run(
             out_tx,
             Inputs {
                 server,
@@ -217,11 +220,12 @@ fn start(o: Options) -> Harness {
                 settings,
                 enabled,
                 check,
+                bus_closed,
             },
             &clock,
             &midnight,
         );
-        let _ = ended_tx.send(());
+        let _ = ended_tx.send(why);
     });
     Harness {
         out,
@@ -239,6 +243,7 @@ fn start(o: Options) -> Harness {
         writes,
         now,
         ended,
+        bus_closed: Some(bus_tx),
         hints_dir,
     }
 }
@@ -302,8 +307,9 @@ impl Harness {
             .unwrap();
     }
 
-    fn ended(&self) {
-        self.ended.recv_timeout(WAIT).expect("the loop ended");
+    /// Why the loop ended; panics when it does not.
+    fn ended(&self) -> Ended {
+        self.ended.recv_timeout(WAIT).expect("the loop ended")
     }
 }
 
@@ -661,14 +667,14 @@ fn bodies_are_plain_for_a_server_without_markup() {
 fn server_gone_ends_the_loop() {
     let mut h = start(Options::default());
     h.server = None;
-    h.ended();
+    assert_eq!(h.ended(), Ended::ServerGone);
 }
 
 #[test]
 fn window_closed_ends_the_loop() {
     let h = start(Options::default());
     h.send(ServerMsg::WindowClosed);
-    h.ended();
+    assert_eq!(h.ended(), Ended::ServerClosed);
 }
 
 #[test]
@@ -679,7 +685,35 @@ fn everything_disabled_says_goodbye() {
         ..Options::default()
     });
     assert_eq!(h.next_out(), ClientMsg::Detach);
-    h.ended();
+    assert_eq!(h.ended(), Ended::Goodbye);
+}
+
+#[test]
+fn a_lost_bus_ends_the_loop_without_a_goodbye() {
+    // A running service: the bus goes, the loop ends, and nothing says goodbye.
+    let mut h = start(Options::default());
+    h.bus_closed = None;
+    assert_eq!(h.ended(), Ended::BusLost);
+    assert!(
+        h.out.try_recv().is_err(),
+        "a Detach would stop the server restarting the helper"
+    );
+
+    // Server messages queued when the bus goes: the lost bus still wins, and a queued WindowClosed is not
+    // taken for a goodbye.
+    let mut h = start(Options::default());
+    h.bus_closed = None;
+    // The loop may be gone already; either way the first thing it saw was the bus.
+    let _ = h.server.as_ref().unwrap().send(ServerMsg::WindowClosed);
+    assert_eq!(h.ended(), Ended::BusLost);
+    assert!(h.out.try_recv().is_err());
+
+    // The bus and the server gone together: the bus is the one reported (the server is gone either way).
+    let mut h = start(Options::default());
+    h.bus_closed = None;
+    h.server = None;
+    assert_eq!(h.ended(), Ended::BusLost);
+    assert!(h.out.try_recv().is_err());
 }
 
 #[test]

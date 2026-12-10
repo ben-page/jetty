@@ -156,6 +156,7 @@ fn overview_notifies_and_a_click_reveals_through_the_bus() {
                 settings: never(),
                 enabled: never(),
                 check: never(),
+                bus_closed: never(),
             },
             &Instant::now,
             &|| None,

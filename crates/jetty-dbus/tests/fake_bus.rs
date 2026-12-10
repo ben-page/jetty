@@ -653,6 +653,44 @@ fn a_frame_that_cannot_be_resynchronised_ends_the_connection() {
 }
 
 #[test]
+fn closed_reports_the_end_of_the_connection() {
+    let ended = |rx: &Receiver<()>| {
+        assert!(
+            matches!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected)),
+            "closed never receives, it disconnects"
+        );
+    };
+    // The bus goes away.
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    let rx = c.closed();
+    assert!(
+        matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "open while the bus is there"
+    );
+    drop(bus);
+    ended(&rx);
+    // A receiver taken after the end is already disconnected.
+    ended(&c.closed());
+    // An explicit close.
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    let rx = c.closed();
+    c.close();
+    ended(&rx);
+    // A frame that cannot be resynchronised.
+    let c = bus.connect();
+    let rx = c.closed();
+    let mut garbage = unknown_type_frame();
+    garbage[0] = b'x';
+    bus.send_raw(c.unique_name(), &garbage);
+    ended(&rx);
+}
+
+#[test]
 fn dropping_every_clone_closes_the_connection() {
     let bus = FakeBus::new();
     let watcher = bus.connect();

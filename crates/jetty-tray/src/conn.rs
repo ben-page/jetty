@@ -32,6 +32,18 @@ pub struct TrayConnection {
     /// Closes (never receives) once the writer has finished: wait on it before exiting so a last `Detach` is
     /// written.
     pub flushed: Receiver<()>,
+    /// Why the reader stopped; one value, sent before `incoming` closes (so once `incoming` has closed, a
+    /// `try_recv` finds it). Never sent when the receiving side went away first.
+    pub read_end: Receiver<ReadEnd>,
+}
+
+/// Why the reader of the server connection stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadEnd {
+    /// The server hung up, or the connection broke.
+    Closed,
+    /// The server sent a message that fails validation or does not decode.
+    Refused,
 }
 
 /// `&Stream` is `Read`; this makes the shared stream `Read` by value.
@@ -102,9 +114,13 @@ pub fn connect_tray(stream: Stream) -> Result<TrayConnection, TrayError> {
     set_read_timeout(&stream, None)?;
 
     let (in_tx, incoming) = unbounded();
+    let (end_tx, read_end) = bounded(1);
     thread::Builder::new()
         .name("jetty-tray-read".into())
-        .spawn(move || read_loop(&mut reader, &in_tx))?;
+        .spawn(move || {
+            // Sent before `in_tx` drops (at the end of this closure), so a closed `incoming` has it ready.
+            let _ = end_tx.send(read_loop(&mut reader, &in_tx));
+        })?;
     let (out, out_rx) = unbounded::<ClientMsg>();
     let (done, flushed) = bounded::<()>(0);
     thread::Builder::new()
@@ -117,6 +133,7 @@ pub fn connect_tray(stream: Stream) -> Result<TrayConnection, TrayError> {
         out,
         incoming,
         flushed,
+        read_end,
     })
 }
 
@@ -139,27 +156,33 @@ fn handshake_error(e: std::io::Error) -> TrayError {
     }
 }
 
-/// Queues every valid server message until the stream ends, breaks, or carries an invalid message (treated as
-/// the server being gone). Returning closes `incoming`.
-fn read_loop(reader: &mut FrameReader<SharedStream>, incoming: &Sender<ServerMsg>) {
+/// Queues every valid server message until the stream ends, breaks, or carries a message that fails validation
+/// or does not decode, and says which. Returning closes `incoming` (the sender drops with the caller's closure).
+fn read_loop(reader: &mut FrameReader<SharedStream>, incoming: &Sender<ServerMsg>) -> ReadEnd {
     loop {
         match reader.read_msg::<ServerMsg>() {
             Ok(Some(msg)) => {
                 if let Err(e) = validate_server_msg(&msg) {
-                    tracing::warn!(error = %e, "invalid message from the server; treating it as gone");
-                    return;
+                    tracing::warn!(error = %e, "invalid message from the server; ending");
+                    return ReadEnd::Refused;
                 }
                 if incoming.send(msg).is_err() {
-                    return;
+                    return ReadEnd::Closed;
                 }
             }
             Ok(None) => {
                 tracing::debug!("the server closed the connection");
-                return;
+                return ReadEnd::Closed;
+            }
+            // The framing reports an oversized frame and a body that does not decode as `InvalidData`; every
+            // other error is the socket's.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                tracing::warn!(error = %e, "undecodable message from the server; ending");
+                return ReadEnd::Refused;
             }
             Err(e) => {
                 tracing::debug!(error = %e, "the server connection broke");
-                return;
+                return ReadEnd::Closed;
             }
         }
     }

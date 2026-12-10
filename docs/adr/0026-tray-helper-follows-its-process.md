@@ -1,6 +1,6 @@
 # 0026. The server restarts the tray helper by its process, not its connection
 
-- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`)
+- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`); amended 2026-12-10: the helper exits unsuccessfully when its session bus connection ends or its reader refuses a server message
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 
@@ -19,6 +19,10 @@ This supersedes ADR-0021's "starts it once … starts it again when it disconnec
   goodbye, or no server to attach to) does not.
 - Every window with a workspace that attaches starts the helper when none is running, so a failed launch or an exited
   helper is tried again.
+- The helper ends unsuccessfully, without a goodbye, when its session bus connection ends (for any reason) or when
+  its reader refuses a server message (it fails validation or does not decode), so the restart rule above brings it
+  back. A server that hangs up, `WindowClosed` and a goodbye end it successfully. A server that always sends the bad
+  message uses up the budget, then the tray stays off.
 - A goodbye still means never again for this server's life. All launches share ADR-0021's budget of 3 per 10 minutes.
 - The helper's stderr is the server's (the server log when daemonized).
 

@@ -143,6 +143,7 @@ impl Connection {
         let unique_name = hello(&mut reader, &mut writer).map_err(handshake_error)?;
         stream.set_read_timeout(None)?;
 
+        let (closed_tx, closed_rx) = bounded(0);
         let shared = Arc::new(Shared {
             writer: Mutex::new(writer),
             control: stream,
@@ -151,6 +152,8 @@ impl Connection {
             state: Mutex::new(State::default()),
             owner_settled: Condvar::new(),
             objects: Mutex::new(HashMap::new()),
+            closed_tx: Mutex::new(Some(closed_tx)),
+            closed_rx,
         });
         let (calls_tx, calls_rx) = bounded(DISPATCH_QUEUE);
         {
@@ -337,6 +340,13 @@ impl Connection {
         msg.signature = Signature::parse(sig)?;
         msg.body = body;
         self.send(msg).map(|_| ())
+    }
+
+    /// A receiver that never receives a value and disconnects once the connection has ended, for any reason (the
+    /// bus went away, a frame could not be read, a write failed, [`Connection::close`]). Taken after the end it
+    /// is already disconnected.
+    pub fn closed(&self) -> Receiver<()> {
+        self.shared().closed_rx.clone()
     }
 
     /// Ends the connection now, as dropping the last clone would.

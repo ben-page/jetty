@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use jetty_protocol::ClientMsg;
 
-use super::{Loop, Next};
+use super::{Ended, Loop, Next};
 use crate::launch::Launcher;
 use crate::ports::ConfigWriter;
 
@@ -31,7 +31,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         if self.notes.is_none() && self.icon.is_none() {
             tracing::info!("neither notifications nor a tray icon any more: saying goodbye");
             let _ = self.out.send(ClientMsg::Detach);
-            return Next::Stop;
+            return Next::Stop(Ended::Goodbye);
         }
         Next::Continue
     }
