@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
-use jetty_core::{SessionRecord, SessionStore};
+use jetty_core::{NewerOnce, SessionRecord, SessionStore};
 
 use crate::join::{Joined, join_within};
 
@@ -44,15 +44,14 @@ impl PersistWriter {
                 // Dropped last, also on a panic: the store has gone first.
                 let _ended = ended_tx;
                 let store = store;
+                let newer = NewerOnce::new();
                 // `recv` fails once the queue is closed and empty.
                 while let Ok(mut items) = rx.recv() {
                     // Only the newest list matters.
                     while let Ok(newer) = rx.try_recv() {
                         items = newer;
                     }
-                    if let Err(e) = store.save(&items) {
-                        tracing::warn!(error = %e, "could not save Recently closed");
-                    }
+                    save_logged(&*store, &newer, &items);
                 }
             })?;
         Ok(Self {
@@ -90,6 +89,17 @@ impl PersistWriter {
                 wait = ?self.wait,
                 "the last save did not finish in time; Recently closed may be stale"
             ),
+        }
+    }
+}
+
+/// Saves `items`; a refusal is logged, the first one to a newer file at `warn`, later ones at `debug`.
+fn save_logged(store: &dyn SessionStore, newer: &NewerOnce, items: &[SessionRecord]) {
+    if let Err(e) = store.save(items) {
+        if newer.is_first(&e) {
+            tracing::warn!(error = %e, "could not save Recently closed");
+        } else {
+            tracing::debug!(error = %e, "could not save Recently closed");
         }
     }
 }
@@ -247,5 +257,57 @@ mod tests {
         assert!(finish_twice_returns(w), "finish returned");
         release.join().expect("release thread");
         assert_eq!(*seen.lock().expect("seen"), vec![rec(1), rec(2)]);
+    }
+
+    /// Refuses every save as a newer file refuses it.
+    struct NewerStore;
+
+    impl SessionStore for NewerStore {
+        fn load(&self) -> Result<Vec<SessionRecord>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _: &[SessionRecord]) -> Result<(), StoreError> {
+            Err(StoreError::Newer {
+                path: "recent.json".into(),
+                found: 9,
+                supported: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn a_newer_store_file_is_warned_about_once() {
+        let log = capture_logs(|| {
+            let newer = NewerOnce::new();
+            save_logged(&NewerStore, &newer, &rec(1));
+            save_logged(&NewerStore, &newer, &rec(2));
+        });
+        assert_eq!(log.matches("WARN").count(), 1, "{log}");
+        assert_eq!(log.matches("DEBUG").count(), 1, "{log}");
+    }
+
+    /// Everything `f` logs on this thread, one line per event.
+    fn capture_logs(f: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().expect("buf").extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let sink = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buf.0.lock().expect("buf").clone();
+        String::from_utf8(bytes).expect("utf8")
     }
 }

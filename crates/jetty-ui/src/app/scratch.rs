@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
+use jetty_core::{ClientState, ClientStateStore, NewerOnce};
 use jetty_protocol::{ClientMsg, ScratchView, TerminalId, WorkspaceView};
 use jetty_render::{TermCallback, ViewKey};
 
@@ -36,6 +37,17 @@ pub(super) fn selection_survives_scratch(sel_term: TerminalId, ws: &WorkspaceVie
         .as_ref()
         .is_some_and(|s| s.shown && s.term == sel_term);
     shown_scratch || shows_in_tab(ws, sel_term)
+}
+
+/// Saves `state`; a refusal is logged, the first one to a newer file at `warn`, later ones at `debug`.
+fn save_logged(store: &dyn ClientStateStore, newer: &NewerOnce, state: ClientState) {
+    if let Err(e) = store.save(&state) {
+        if newer.is_first(&e) {
+            tracing::warn!(error = %e, "could not save the scratch terminal height");
+        } else {
+            tracing::debug!(error = %e, "could not save the scratch terminal height");
+        }
+    }
 }
 
 impl ClientApp {
@@ -145,13 +157,12 @@ impl ClientApp {
     /// the filesystem or waits on it).
     fn save_client_state(&self) {
         let store = Arc::clone(&self.client_state_store);
+        let newer = Arc::clone(&self.client_state_newer);
         let state = self.client_state;
         let spawned = thread::Builder::new()
             .name("jetty-save-state".into())
             .spawn(move || {
-                if let Err(e) = store.save(&state) {
-                    tracing::warn!(error = %e, "could not save the scratch terminal height");
-                }
+                save_logged(&*store, &newer, state);
             });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "could not save the scratch terminal height");
@@ -195,7 +206,56 @@ impl ClientApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jetty_core::StoreError;
     use jetty_protocol::{LayoutNode, TabView};
+    use std::sync::Mutex;
+
+    /// Refuses every save as a newer file refuses it.
+    struct NewerStore;
+
+    impl ClientStateStore for NewerStore {
+        fn load(&self) -> Result<ClientState, StoreError> {
+            Ok(ClientState::default())
+        }
+        fn save(&self, _: &ClientState) -> Result<(), StoreError> {
+            Err(StoreError::Newer {
+                path: "client.json".into(),
+                found: 9,
+                supported: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn a_newer_store_file_is_warned_about_once() {
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let sink = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let newer = NewerOnce::new();
+            let state = ClientState::default();
+            save_logged(&NewerStore, &newer, state);
+            save_logged(&NewerStore, &newer, state);
+        });
+        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("WARN").count(), 1, "{log}");
+        assert_eq!(log.matches("DEBUG").count(), 1, "{log}");
+    }
 
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)

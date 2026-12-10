@@ -49,7 +49,7 @@ pub use notify::{
 pub use pacer::PushPacer;
 pub use ports::{
     ClientStateStore, ConsentState, ConsentStore, ContextProvider, ContextRetry, ContextService,
-    ContextSink, ContextSpawner, SessionStore, StoreCause, StoreError,
+    ContextSink, ContextSpawner, NewerOnce, SessionStore, StoreCause, StoreError,
 };
 pub use session::{AgentSessionRef, RECENTLY_CLOSED_CAP, RecentlyClosed, SessionRecord};
 pub use status::{

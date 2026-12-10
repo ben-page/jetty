@@ -1,6 +1,7 @@
 //! Ports implemented by adapter crates.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::agent::AdapterId;
 use crate::client_state::ClientState;
@@ -44,6 +45,25 @@ pub enum StoreError {
         /// The newest version this build reads and writes.
         supported: u32,
     },
+}
+
+/// Tells a caller whether a failed save is worth a `warn`: a store keeps refusing to save over a newer
+/// file ([`StoreError::Newer`]) on every save, so only the first such refusal is. One per store instance.
+#[derive(Debug, Default)]
+pub struct NewerOnce(AtomicBool);
+
+impl NewerOnce {
+    /// A tracker that has seen no refusal.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True when `e` deserves a `warn`: any error but [`StoreError::Newer`], and the first `Newer`.
+    /// Later `Newer` refusals are false; log them at `debug`.
+    pub fn is_first(&self, e: &StoreError) -> bool {
+        !matches!(e, StoreError::Newer { .. }) || !self.0.swap(true, Ordering::Relaxed)
+    }
 }
 
 /// Persistence of Recently closed session records.
@@ -201,6 +221,33 @@ mod tests {
     use super::*;
 
     /// The stores move to the threads that write them: a boxed store is `Send` because its trait is.
+    fn newer() -> StoreError {
+        StoreError::Newer {
+            path: "f".into(),
+            found: 9,
+            supported: 1,
+        }
+    }
+
+    #[test]
+    fn only_the_first_newer_refusal_is_first() {
+        let once = NewerOnce::new();
+        assert!(once.is_first(&newer()));
+        assert!(!once.is_first(&newer()));
+        assert!(!once.is_first(&newer()));
+    }
+
+    #[test]
+    fn other_errors_are_always_first() {
+        let once = NewerOnce::new();
+        assert!(once.is_first(&StoreError::Corrupt("x".into())));
+        assert!(once.is_first(&StoreError::Corrupt("x".into())));
+        assert!(
+            once.is_first(&newer()),
+            "an earlier other error does not use up the Newer"
+        );
+    }
+
     #[test]
     fn the_store_traits_are_send() {
         fn send<T: Send + ?Sized>() {}

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use jetty_core::AdapterId;
 use jetty_core::TerminalId;
-use jetty_core::{ConsentState, ConsentStore};
+use jetty_core::{ConsentState, ConsentStore, NewerOnce};
 
 use super::Registered;
 use crate::files::{Symlink, read_regular};
@@ -18,6 +18,8 @@ use crate::service::AgentEvent;
 /// and the questions not yet answered).
 pub(super) struct Consent {
     store: Box<dyn ConsentStore>,
+    /// Whether a refusal to save over a newer file has been warned about.
+    newer: NewerOnce,
     stored: Vec<(AdapterId, ConsentState)>,
     not_now: HashSet<AdapterId>,
     asked: HashSet<AdapterId>,
@@ -32,6 +34,7 @@ impl Consent {
         });
         Self {
             store,
+            newer: NewerOnce::new(),
             stored,
             not_now: HashSet::new(),
             asked: HashSet::new(),
@@ -62,7 +65,12 @@ impl Consent {
             None => self.stored.push((id.clone(), state)),
         }
         if let Err(e) = self.store.save(&self.stored) {
-            tracing::warn!(adapter = %id, error = %e, "agent consent not saved");
+            // A newer store file refuses every save: say so once at `warn`.
+            if self.newer.is_first(&e) {
+                tracing::warn!(adapter = %id, error = %e, "agent consent not saved");
+            } else {
+                tracing::debug!(adapter = %id, error = %e, "agent consent not saved");
+            }
         }
     }
 
@@ -135,6 +143,55 @@ fn read_settings(path: &Path) -> io::Result<Option<Vec<u8>>> {
 mod tests {
     use super::*;
     use crate::files::tests::{mkfifo, within_5s};
+    use jetty_core::StoreError;
+    use std::sync::{Arc, Mutex};
+
+    /// Refuses every save as a newer file refuses it.
+    struct NewerStore;
+
+    impl ConsentStore for NewerStore {
+        fn load(&self) -> Result<Vec<(AdapterId, ConsentState)>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _: &[(AdapterId, ConsentState)]) -> Result<(), StoreError> {
+            Err(StoreError::Newer {
+                path: "consent.json".into(),
+                found: 9,
+                supported: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn a_newer_store_file_is_warned_about_once() {
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let sink = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut consent = Consent::new(Box::new(NewerStore));
+            let id = AdapterId::new("claude-code").unwrap();
+            consent.remember(&id, ConsentState::Never);
+            consent.remember(&id, ConsentState::Added);
+        });
+        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("WARN").count(), 1, "{log}");
+        assert_eq!(log.matches("DEBUG").count(), 1, "{log}");
+    }
 
     /// The settings file is read through a symlink (dotfiles keep it elsewhere), but a FIFO at
     /// its path never stalls the host thread: it is unreadable, so nothing is asked.

@@ -327,6 +327,7 @@ impl ClientApp {
             windows: windows::WindowsUi::default(),
             client_state: ClientState::default(),
             client_state_store: Arc::new(NoStore),
+            client_state_newer: Arc::default(),
             pending_paste: None,
             copy_targets: std::collections::VecDeque::new(),
             dialog: super::dialog_slot::DialogSlot::empty(),

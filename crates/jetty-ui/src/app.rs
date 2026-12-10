@@ -660,6 +660,8 @@ pub struct ClientApp {
     windows: windows::WindowsUi,
     client_state: ClientState,
     client_state_store: Arc<dyn ClientStateStore>,
+    /// Whether a refusal to save over a newer client-state file has been warned about.
+    client_state_newer: Arc<jetty_core::NewerOnce>,
     pending_paste: Option<TerminalId>,
     /// Who asked for each outstanding `SelectText*`, in request order: the
     /// server answers every request exactly once, in order.
@@ -861,6 +863,7 @@ impl ClientApp {
             windows: windows::WindowsUi::default(),
             client_state: opts.client_state,
             client_state_store: opts.client_state_store,
+            client_state_newer: Arc::default(),
             pending_paste: None,
             copy_targets: VecDeque::new(),
             dialog: dialog_slot::DialogSlot::empty(),

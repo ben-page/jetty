@@ -23,6 +23,7 @@ tracing.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 jetty-core = { workspace = true, features = ["conformance"] }
 criterion.workspace = true
 insta.workspace = true
