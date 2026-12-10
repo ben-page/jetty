@@ -11,9 +11,12 @@ publish.workspace = true
 testing = []
 
 [dependencies]
-crossbeam-channel.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+# The connection layer (unix only) uses channels.
+[target.'cfg(unix)'.dependencies]
+crossbeam-channel.workspace = true
 
 [dev-dependencies]
 # This crate's own tests use the fake bus.

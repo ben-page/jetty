@@ -14,8 +14,16 @@
 //!
 //! The connection layer (unix only) uses threads and channels, no async runtime (ADR-0011): per connection a
 //! reader thread and a dispatch thread (see [`Connection`]). With the `testing` feature,
-//! `testing::FakeBus` is an in-process bus for tests.
+//! `testing::FakeBus` is an in-process bus for tests. Off unix only the wire layer and the object types
+//! are built.
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "off unix the connection layer, the only user of the wire layer's crate-private helpers, is not built"
+    )
+)]
 
 mod address;
 mod auth;
