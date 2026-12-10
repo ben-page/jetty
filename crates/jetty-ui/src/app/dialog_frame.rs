@@ -51,6 +51,7 @@ pub(super) fn dialog<R>(
     // The padding and the frame's stroke: the cap is the outer width.
     let edges = frame.total_margin().sum().x;
     let id = modal_id();
+    let opening = super::dialog_slot::opening(ctx);
     let remembered_id = id.with("buttons-width");
     let remembered = ctx.data_mut(|d| *d.get_temp_mut_or_default::<f32>(remembered_id));
     let last_size = ctx.memory(|m| m.area_rect(id)).map(|r| r.size());
@@ -59,7 +60,9 @@ pub(super) fn dialog<R>(
         ui.set_max_width(max);
         // At least as wide as the buttons, so the row below fits them.
         ui.set_min_width(remembered.min(max));
+        // A fresh scroll area per opening: a dialog opens at its top.
         ScrollArea::vertical()
+            .id_salt(opening)
             .max_height(body_max_height(window.height()))
             .show(ui, body);
         ui.add_space(BUTTON_GAP);
@@ -234,6 +237,53 @@ mod tests {
             let b = button(&out, label);
             assert!(screen.contains_rect(b), "{label}: {b:?}");
         }
+    }
+
+    /// A wheel scroll down, the pointer in the middle of the dialog.
+    fn scroll_down(app: &ClientApp) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(dialog_rect(app).center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -300.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_long_dialog_opens_at_its_top_after_another_was_scrolled() {
+        let lines: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+        let body = lines.join("\n");
+        let screen = window(600.0, 400.0);
+        let top_of_body = |app: &ClientApp, out: &egui::FullOutput| {
+            let d = dialog_rect(app);
+            let (_, t) = text(out, &body);
+            t.top() - d.top()
+        };
+        let mut app = ClientApp::for_test();
+        // Keyboard Shortcuts, scrolled down and closed.
+        assert!(app.open_dialog(shortcuts()));
+        app.show_dialog(screen, 8, Vec::new());
+        app.show_dialog(screen, 2, scroll_down(&app));
+        app.close_dialog();
+        // A long confirm opens with its first line in view.
+        assert!(app.open_dialog(confirm(&body)));
+        let out = app.show_dialog(screen, 8, Vec::new());
+        let gap = top_of_body(&app, &out);
+        assert!((PAD..PAD + 5.0).contains(&gap), "scrolled by {gap}");
+        // The same kind reopened after it was scrolled.
+        app.show_dialog(screen, 2, scroll_down(&app));
+        app.close_dialog();
+        assert!(app.open_dialog(confirm(&body)));
+        let out = app.show_dialog(screen, 8, Vec::new());
+        let gap = top_of_body(&app, &out);
+        assert!(
+            (PAD..PAD + 5.0).contains(&gap),
+            "reopened, scrolled by {gap}"
+        );
     }
 
     /// Keyboard Shortcuts as `show_shortcuts` opens it.
