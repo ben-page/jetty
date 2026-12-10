@@ -29,6 +29,9 @@ const IDENTITY: &[&str] = &[
     "INSIDE_EMACS",
     "NVIM",
     "VIM_TERMINAL",
+    "ZED_TERM",
+    "TERMINAL_EMULATOR",
+    "COLORFGBG",
 ];
 
 /// Identity variables by name prefix.
@@ -42,6 +45,16 @@ const IDENTITY_PREFIXES: &[&str] = &[
     "GNOME_TERMINAL_",
     "ZELLIJ",
     "VSCODE_",
+];
+
+/// Names an identity prefix would take that are the user's own configuration, documented by the
+/// terminal or multiplexer that reads them: they pass. Listed by exact name, never by pattern.
+const PREFIX_EXEMPT: &[&str] = &[
+    "KITTY_CONFIG_DIRECTORY",
+    "WEZTERM_CONFIG_FILE",
+    "WEZTERM_CONFIG_DIR",
+    "ZELLIJ_CONFIG_DIR",
+    "ZELLIJ_CONFIG_FILE",
 ];
 
 /// Variables valid for one process launch only.
@@ -82,9 +95,10 @@ fn removed(name: &OsStr, vscode_askpass: bool) -> bool {
     is(IDENTITY)
         || is(ONE_SHOT)
         || is(JETTY_PER_TERMINAL)
-        || IDENTITY_PREFIXES
+        || (IDENTITY_PREFIXES
             .iter()
             .any(|p| n.starts_with(p.as_bytes()))
+            && !is(PREFIX_EXEMPT))
         || (vscode_askpass && n == b"GIT_ASKPASS")
 }
 
@@ -295,6 +309,42 @@ mod tests {
         assert_eq!(get(&env, "WINDOWS"), Some(OsStr::new("1")));
         // `ZELLIJ` is a bare prefix, so it also takes `ZELLIJX`.
         assert_eq!(get(&env, "ZELLIJX"), None);
+    }
+
+    #[test]
+    fn a_user_s_terminal_configuration_folders_survive_the_prefix_rules() {
+        let list = [
+            ("KITTY_CONFIG_DIRECTORY", "/home/u/kitty"),
+            ("WEZTERM_CONFIG_FILE", "/home/u/wez.lua"),
+            ("WEZTERM_CONFIG_DIR", "/home/u/wez"),
+            ("ZELLIJ_CONFIG_DIR", "/home/u/zellij"),
+            ("ZELLIJ_CONFIG_FILE", "/home/u/zellij.kdl"),
+        ];
+        let mut server = pairs(&list);
+        // The exemption is by exact name, not a `*_CONFIG_*` pattern.
+        server.extend(pairs(&[
+            ("KITTY_CONFIG_OTHER", "1"),
+            ("ZELLIJ_CONFIG", "1"),
+        ]));
+        let env = child_env(server, &[]);
+        for (k, v) in list {
+            assert_eq!(get(&env, k), Some(OsStr::new(v)), "{k}");
+        }
+        assert_eq!(get(&env, "KITTY_CONFIG_OTHER"), None);
+        assert_eq!(get(&env, "ZELLIJ_CONFIG"), None);
+    }
+
+    #[test]
+    fn other_terminals_names_and_colours_are_removed() {
+        let list = [
+            ("ZED_TERM", "true"),
+            ("TERMINAL_EMULATOR", "JetBrains-JediTerm"),
+            ("COLORFGBG", "15;0"),
+        ];
+        let env = child_env(pairs(&list), &[]);
+        for (k, _) in list {
+            assert_eq!(get(&env, k), None, "{k}");
+        }
     }
 
     #[test]
