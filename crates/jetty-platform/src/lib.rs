@@ -1,5 +1,5 @@
 //! Linux OS integration for Jetty: paths, the server socket, fd polling,
-//! random nonces, the monotonic clock.
+//! random nonces, the monotonic clock, the system's monospace font family.
 //!
 //! This crate is the product library crates' home for system calls of their
 //! own and for `unsafe` code (a tool may make its own, as
@@ -18,6 +18,7 @@
 #[cfg(feature = "wayland-activation")]
 mod activation;
 mod clock;
+mod font;
 mod localtime;
 mod lock;
 mod open;
@@ -31,6 +32,7 @@ mod user;
 #[cfg(feature = "wayland-activation")]
 pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
+pub use font::system_monospace_family;
 pub use localtime::next_local_midnight;
 pub use lock::{ServerLock, StateLock, lock_server, lock_state};
 pub use open::open_url;
