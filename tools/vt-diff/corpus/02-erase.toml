@@ -187,3 +187,81 @@ cells = [
   { row = 0, col = 0, bg = "default" },
   { row = 1, col = 0, bg = "4" },
 ]
+
+[[case]]
+name = "ech_blanks_take_only_the_background"
+covers = ["`CSI Ps X`", "Background color erase"]
+size = [6, 1]
+steps = [ { bytes = 'abcd\e[1;4;41m\e[2G\e[2X' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm-snapshots fe8ad11 util.c, do_erase_char() (line 2396), called for CASE_ECH (charproc.c line 4059), clears with 'ClearRight(xw, param);', which reaches ClearInLine2() (line 2168) and 'ClearCells(xw, flags, len, row, col);' (line 2242)",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);': cleared cells take the current colors and only the color flags, never the other attributes",
+]
+[case.expect]
+screen = ["a  d"]
+cursor = [0, 1]
+cells = [
+  { row = 0, col = 1, attrs = [], bg = "1" },
+  { row = 0, col = 2, attrs = [], bg = "1" },
+  { row = 0, col = 3, text = "d", bg = "default" },
+]
+
+[[case]]
+name = "el0_blanks_take_only_the_background"
+covers = ["`CSI 0 K`", "Background color erase"]
+size = [6, 1]
+steps = [ { bytes = 'abcd\e[1;4;42m\e[3G\e[K' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm-snapshots fe8ad11 util.c, do_erase_line() (line 2411), called for CASE_EL (charproc.c line 4052), clears with ClearRight(), ClearLeft() or ClearLine() (lines 2276, 2326, 2351), each reaching ClearCells() through ClearInLine() or ScrnClearCells()",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);': cleared cells take the current colors and only the color flags, never the other attributes",
+]
+[case.expect]
+screen = ["ab"]
+cursor = [0, 2]
+cells = [
+  { row = 0, col = 1, text = "b", bg = "default" },
+  { row = 0, col = 2, attrs = [], bg = "2" },
+  { row = 0, col = 5, attrs = [], bg = "2" },
+]
+
+[[case]]
+name = "el1_blanks_take_only_the_background"
+covers = ["`CSI 1 K` · `CSI 2 K`", "Background color erase"]
+size = [6, 1]
+steps = [ { bytes = 'abcd\e[1;4;43m\e[2G\e[1K' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm-snapshots fe8ad11 util.c, do_erase_line() (line 2411), called for CASE_EL (charproc.c line 4052), clears with ClearRight(), ClearLeft() or ClearLine() (lines 2276, 2326, 2351), each reaching ClearCells() through ClearInLine() or ScrnClearCells()",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);': cleared cells take the current colors and only the color flags, never the other attributes",
+]
+[case.expect]
+screen = ["  cd"]
+cursor = [0, 1]
+cells = [
+  { row = 0, col = 0, attrs = [], bg = "3" },
+  { row = 0, col = 1, attrs = [], bg = "3" },
+  { row = 0, col = 2, text = "c", bg = "default" },
+]
+
+[[case]]
+name = "el2_blanks_take_only_the_background"
+covers = ["`CSI 1 K` · `CSI 2 K`", "Background color erase"]
+size = [6, 1]
+steps = [ { bytes = 'abcd\e[1;4;45m\e[2K' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm-snapshots fe8ad11 util.c, do_erase_line() (line 2411), called for CASE_EL (charproc.c line 4052), clears with ClearRight(), ClearLeft() or ClearLine() (lines 2276, 2326, 2351), each reaching ClearCells() through ClearInLine() or ScrnClearCells()",
+  "xterm screen.c, ClearCells() (line 863): 'flags = (int) ((unsigned) flags | TERM_COLOR_FLAGS(xw)); ... CellColor p = xtermColorPair(xw);': cleared cells take the current colors and only the color flags, never the other attributes",
+]
+[case.expect]
+screen = [""]
+cells = [
+  { row = 0, col = 0, attrs = [], bg = "5" },
+  { row = 0, col = 5, attrs = [], bg = "5" },
+]

@@ -111,3 +111,23 @@ cursor = [0, 1]
 cells = [
   { row = 0, col = 0, bg = "1" },
 ]
+
+[[case]]
+name = "su_blanks_take_only_the_background"
+covers = ["`CSI Ps S`", "Background color erase"]
+size = [5, 2]
+steps = [ { bytes = 'a\r\nb\e[1;4;44m\e[S' } ]
+principle = 1
+sources = [
+  "xterm terminfo source (xterm-basic, which xterm-256color reaches through xterm-new and xterm+nofkeys, line 1202): 'bce,'",
+  "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), called for CASE_SU (charproc.c line 5435), shifts the lines with ScrnDeleteLine() (lines 980, 986), whose new bottom lines are cleared by 'ScrnClearLines(xw, sb, where, n, size);' (screen.c line 1313)",
+  "xterm screen.c, ScrnClearLines() (line 1089): 'ScrnClearLines(XtermWidget xw, ScrnBuf sb, int where, unsigned n, unsigned size) ... memset(work->charData, 0, clearSize * sizeof(CharData)); if (TERM_COLOR_FLAGS(xw)) { FillIAttr(work->attribs, flags, (size_t) clearSize); ... CellColor p = xtermColorPair(xw);'",
+]
+[case.expect]
+screen = ["b", ""]
+cursor = [1, 1]
+cells = [
+  { row = 0, col = 0, text = "b", bg = "default" },
+  { row = 1, col = 0, attrs = [], bg = "4" },
+  { row = 1, col = 4, attrs = [], bg = "4" },
+]
