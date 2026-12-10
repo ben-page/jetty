@@ -18,7 +18,7 @@ pub fn login_shell() -> Option<String> {
 #[must_use]
 pub fn passwd_home() -> Option<PathBuf> {
     let user = User::from_uid(Uid::current()).ok()??;
-    (user.dir.is_absolute()).then_some(user.dir)
+    user.dir.is_absolute().then_some(user.dir)
 }
 
 #[cfg(test)]
@@ -27,8 +27,8 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    /// The shell field `getent passwd <uid>` reports, if `getent` is available.
-    fn getent_shell() -> Option<String> {
+    /// The `index`th field of `getent passwd <uid>`, if `getent` is available and the field is not empty.
+    fn getent_field(index: usize) -> Option<String> {
         let uid = Uid::current().as_raw().to_string();
         let out = Command::new("getent")
             .args(["passwd", &uid])
@@ -38,8 +38,18 @@ mod tests {
             return None;
         }
         let line = String::from_utf8(out.stdout).ok()?;
-        let shell = line.trim_end().rsplit(':').next()?.to_owned();
-        (!shell.is_empty()).then_some(shell)
+        let field = line.trim_end().split(':').nth(index)?.to_owned();
+        (!field.is_empty()).then_some(field)
+    }
+
+    /// The shell field (the last, seventh).
+    fn getent_shell() -> Option<String> {
+        getent_field(6)
+    }
+
+    /// The home field (the sixth).
+    fn getent_home() -> Option<String> {
+        getent_field(5)
     }
 
     #[test]
@@ -51,20 +61,6 @@ mod tests {
             return;
         };
         assert_eq!(login_shell(), Some(expected));
-    }
-
-    /// The home field `getent passwd <uid>` reports, if `getent` is available.
-    fn getent_home() -> Option<String> {
-        let uid = Uid::current().as_raw().to_string();
-        let out = Command::new("getent")
-            .args(["passwd", &uid])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let line = String::from_utf8(out.stdout).ok()?;
-        line.trim_end().split(':').nth(5).map(str::to_owned)
     }
 
     #[test]
