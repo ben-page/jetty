@@ -459,25 +459,39 @@ pub fn file_change_time(meta: &std::fs::Metadata) -> (i64, i64) {
 
 /// Creates `path` and any missing parents; directories created get mode 0700.
 ///
-/// The leaf `path` is then opened without following a symlink and checked through that handle: a
-/// symlink is refused (`ENOTDIR`), a folder owned by another user is refused, and an existing folder
-/// with other permission bits is set to mode 0700 (older builds made state folders 0755). Only the
-/// leaf is checked through a handle: parent folders that already existed are followed (a
-/// symlinked parent included) and left as they are.
+/// The leaf `path` is then opened and checked through that one handle (no check on the path, then
+/// use). A real folder is opened without following a symlink. A leaf that is a symlink is followed
+/// only if the link itself is owned by the effective user (a dotfile manager makes one); its target
+/// folder is then checked through the handle like a real leaf. Either way the folder must be owned
+/// by the effective user, and an existing folder with other permission bits is set to mode 0700
+/// (older builds made state folders 0755). Only the leaf is checked: parent folders that already
+/// existed are followed (a symlinked parent included) and left as they are.
 ///
 /// # Errors
-/// Any I/O error from creating, opening or setting the mode of the folders; a symlinked leaf fails
-/// with `ENOTDIR` (Linux reports that, not `ELOOP`, for `O_DIRECTORY | O_NOFOLLOW` on a symlink;
-/// `AlreadyExists` when it dangles), a file in its place with `AlreadyExists`, and
-/// another user's folder with `PermissionDenied`.
+/// Any I/O error from creating, opening or setting the mode of the folders. `PermissionDenied`
+/// when the leaf is a symlink owned by another user, or when the folder (the target, for a
+/// symlink) is owned by another user. `AlreadyExists` when a file is in the leaf's place, a
+/// symlink dangles or a symlink points at a file.
 pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)?;
+    let mut flags = OFlags::DIRECTORY;
+    let link = std::fs::symlink_metadata(path)?;
+    if link.file_type().is_symlink() {
+        if link.uid() != crate::own_euid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the symlink is owned by another user",
+            ));
+        }
+    } else {
+        flags |= OFlags::NOFOLLOW;
+    }
     let dir = OpenOptions::new()
         .read(true)
-        .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits().cast_signed())
+        .custom_flags(flags.bits().cast_signed())
         .open(path)?;
     let meta = dir.metadata()?;
     if meta.uid() != crate::own_euid() {
@@ -912,22 +926,58 @@ mod tests {
     }
 
     #[test]
-    fn a_symlinked_leaf_folder_is_refused() {
+    fn a_symlink_the_user_owns_to_a_folder_the_user_owns_is_followed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let real = dir.path().join("real");
         std::fs::create_dir(&real).expect("mkdir");
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        create_private_dir_all(&link).expect("an owned symlink to an owned folder is accepted");
+        assert_eq!(mode_of(&real), 0o700, "the target ends up private");
         assert!(
-            create_private_dir_all(&link).is_err(),
-            "a symlink is refused"
+            std::fs::symlink_metadata(&link)
+                .expect("lstat")
+                .file_type()
+                .is_symlink(),
+            "the link itself is left in place"
         );
-        assert_eq!(mode_of(&real), 0o755, "the target keeps its mode");
-        // A file where the leaf should be is refused too.
+        // A file where the leaf should be is refused.
         let file = dir.path().join("file");
         std::fs::write(&file, b"").expect("write");
         assert!(create_private_dir_all(&file).is_err());
+    }
+
+    #[test]
+    fn a_symlink_to_another_users_folder_is_refused() {
+        // `/` belongs to root; as root the check cannot be shown (and must not chmod `/`).
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/", &link).expect("symlink");
+        let err = create_private_dir_all(&link).expect_err("root's folder is refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        // A symlink owned by another user cannot be made without root, so the link-owner
+        // refusal (the same PermissionDenied, from the lstat uid) has no test here.
+    }
+
+    #[test]
+    fn a_dangling_symlink_and_a_symlink_to_a_file_fail() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).expect("symlink");
+        assert!(create_private_dir_all(&dangling).is_err());
+        assert!(
+            !dir.path().join("missing").exists(),
+            "nothing is created through it"
+        );
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").expect("write");
+        let to_file = dir.path().join("to-file");
+        std::os::unix::fs::symlink(&file, &to_file).expect("symlink");
+        assert!(create_private_dir_all(&to_file).is_err());
     }
 
     #[test]
