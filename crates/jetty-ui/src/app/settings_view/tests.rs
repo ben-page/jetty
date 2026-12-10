@@ -626,11 +626,13 @@ fn await_reply(app: &mut ClientApp) {
 
 /// What `logic` and then `ui` do with the settings in one frame: the
 /// watcher's reloads, then the dialog (its Save reply); then the prefs a
-/// change sends (in the next frame's `logic`).
-fn settings_frame(app: &mut ClientApp) {
+/// change sends (in the next frame's `logic`, which comes only as soon as
+/// the returned repaint delay says). Returns that delay.
+fn settings_frame(app: &mut ClientApp) -> Duration {
     app.sync_settings_and_focus();
-    app.show_dialog(big(), 1, Vec::new());
+    let out = app.show_dialog(big(), 1, Vec::new());
     app.sync_prefs();
+    out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
 }
 
 /// A window mode other than `s`'s, as the file spells it.
@@ -675,8 +677,11 @@ fn save_applies_the_written_settings_without_a_watcher() {
     // reply before the test holds it.
     app.save_settings();
     await_reply(&mut app);
-    settings_frame(&mut app);
+    // The reply's frame asks for the next at once: its effects (the prefs,
+    // the renderer's changes) are carried out there, not at the next input.
+    let delay = settings_frame(&mut app);
     assert!(!app.dialog.is_open(), "closes on the writer's reply");
+    assert_eq!(delay, Duration::ZERO, "a repaint at once");
     let file = jetty_config::load(&path).expect("the file reads");
     assert_eq!(
         new_terminal.read(&app.settings),
@@ -771,6 +776,29 @@ fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
         TabStyle::Scroll,
         "the file read back applies"
     );
+}
+
+#[test]
+fn a_save_reply_asks_for_the_next_frame_at_once() {
+    // A reply with no wake from a writer: the app itself must ask for the
+    // frame that carries out what the reply changed (`logic`'s prefs, the
+    // renderer's changes), not wait for the next input.
+    let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    the_dialog(&mut app).saving = Some(rx);
+    // Frames until the dialog is settled and asks for nothing but the
+    // pending Save's backstop.
+    let out = app.show_dialog(big(), 6, Vec::new());
+    assert!(delay(&out) > Duration::ZERO, "{:?}", delay(&out));
+    let mut saved = app.settings.clone();
+    saved.tabs.style = TabStyle::Scroll;
+    tx.send(Ok(Ok(saved))).expect("send");
+    let out = app.show_dialog(big(), 1, Vec::new());
+    assert!(!app.dialog.is_open());
+    assert_eq!(delay(&out), Duration::ZERO);
 }
 
 #[test]

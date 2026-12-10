@@ -191,6 +191,9 @@ impl ClientApp {
                 // over the preview, with the dialog closed.
                 self.close_answered_dialog();
                 self.apply_reload(file);
+                // What it changed is carried out next frame (`logic`'s
+                // prefs, the renderer's changes): ask for it now.
+                self.ctx.request_repaint();
                 return true;
             }
             Ok(Err(e)) => d.error = Some(e.to_string()),

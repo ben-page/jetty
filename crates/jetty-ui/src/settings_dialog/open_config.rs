@@ -61,6 +61,13 @@ mod tests {
     /// Runs the launch's command under `sh` with a clean environment plus
     /// `env`; fails the test, naming it, when there is no `/bin/sh`.
     fn run(path: &str, env: &[(&str, &str)]) -> std::process::Output {
+        run_fed(path, env, "")
+    }
+
+    /// [`run`], with `input` on the command's standard input.
+    fn run_fed(path: &str, env: &[(&str, &str)], input: &str) -> std::process::Output {
+        use std::io::Write;
+        use std::process::Stdio;
         assert!(
             Path::new(SH).exists(),
             "this test needs {SH}, which does not exist"
@@ -70,7 +77,15 @@ mod tests {
         cmd.args(&spec.command[1..]).env_clear();
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.envs(env.iter().copied());
-        cmd.output().expect("sh runs")
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("sh runs");
+        let mut stdin = child.stdin.take().expect("piped");
+        // A child that never reads its input closes the pipe: not an error.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        child.wait_with_output().expect("sh ends")
     }
 
     #[test]
@@ -101,25 +116,30 @@ mod tests {
         assert!(out.status.success(), "{:?}", out.status);
     }
 
-    /// Writes an executable script at `dir/name` with `body` after `#!/bin/sh`.
-    fn script(dir: &Path, name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
+    /// An editor (a `$VISUAL` or `$EDITOR` value) that runs `body`: `/bin/sh`
+    /// reading it from `dir/name`. No file a test wrote is executed: a process forked by
+    /// another test thread while the file was open for writing would hold
+    /// that handle until its own exec, and exec'ing the file then fails
+    /// with "Text file busy" (status 126, read as "cannot start").
+    fn sh_script(dir: &Path, name: &str, body: &str) -> String {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write the script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        path.to_string_lossy().into_owned()
+        std::fs::write(&path, format!("{body}\n")).expect("write the script");
+        format!("{SH} {}", path.to_string_lossy())
     }
 
     #[test]
     fn an_editor_that_cannot_start_falls_back_to_the_shell() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // The user's shell says it started and exits 42, so a status of 42
-        // means the tab fell through to it.
-        let shell = script(dir.path(), "shell", "echo shell-started; exit 42");
+        // The user's shell is `/bin/sh`, reading this from its input: it says
+        // it started and exits 42, so a status of 42 means the tab fell
+        // through to it.
+        let shell = ("SHELL", SH);
+        let shell_input = "echo shell-started; exit 42\n";
+        // Never executable, so no write handle can make it busy instead.
         let not_executable = dir.path().join("not-executable");
         std::fs::write(&not_executable, "#!/bin/sh\nexit 0\n").expect("write");
         let not_executable = not_executable.to_string_lossy().into_owned();
-        let exits_127 = script(dir.path(), "exits-127", "exit 127");
+        let exits_127 = sh_script(dir.path(), "exits-127", "exit 127");
         let cannot_start = [
             (
                 "a path that does not exist",
@@ -135,9 +155,10 @@ mod tests {
             ("an editor that exits 127 itself", exits_127),
         ];
         for (case, editor) in cannot_start {
-            let out = run(
+            let out = run_fed(
                 "/tmp/c.toml",
-                &[("EDITOR", editor.as_str()), ("SHELL", shell.as_str())],
+                &[("EDITOR", editor.as_str()), shell],
+                shell_input,
             );
             let text = String::from_utf8_lossy(&out.stdout);
             assert_eq!(out.status.code(), Some(42), "{case}: the shell's status");
@@ -150,11 +171,12 @@ mod tests {
         }
         // An editor that runs ends the tab with its own status, arguments
         // and all, and the shell does not start.
-        let editor = script(dir.path(), "editor", "printf '%s|' \"$@\"; exit 3");
+        let editor = sh_script(dir.path(), "editor", "printf '%s|' \"$@\"; exit 3");
         let with_args = format!("{editor} -n");
-        let out = run(
+        let out = run_fed(
             "/tmp/c.toml",
-            &[("VISUAL", with_args.as_str()), ("SHELL", shell.as_str())],
+            &[("VISUAL", with_args.as_str()), shell],
+            shell_input,
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout), "-n|/tmp/c.toml|");
         assert_eq!(out.status.code(), Some(3));

@@ -137,8 +137,12 @@ impl SettingsWriter {
                         // Read back here, not on the UI thread, so the
                         // window applies what was written without a watcher.
                         let result = write_settings(&path, &edits).map(|()| load(&path));
-                        if let Err(e) = &result {
-                            tracing::warn!(error = %e, "settings not saved");
+                        match &result {
+                            Err(e) => tracing::warn!(error = %e, "settings not saved"),
+                            Ok(Err(e)) => {
+                                tracing::warn!(error = %e, "settings saved but not read back");
+                            }
+                            Ok(Ok(_)) => {}
                         }
                         // The dialog may have gone; nobody then wants the answer.
                         let _ = reply.send(result);
