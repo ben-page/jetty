@@ -35,7 +35,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use jetty_agents::{
@@ -53,8 +53,8 @@ use jetty_platform::{
 };
 use jetty_pty::{PtySpawner, install_shell_integration};
 use jetty_server::{
-    AgentEvents, HelperExit, HelperLauncher, LiveSettings, NoAgents, QueueBudget, ServerConfig,
-    run_with_shutdown, shell_choice,
+    AgentEvents, HelperExit, HelperLauncher, LiveSettings, NoAgents, QueueBudget, STORE_WAIT,
+    ServerConfig, run_with_shutdown, shell_choice,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -71,6 +71,15 @@ const HOOK_STDIN_MAX: u64 = MAX_HOOK_PAYLOAD as u64;
 const HOOK_LINE_MAX: usize = 64 * 1024;
 /// The hook client gives up after this long in total.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a server started while another finishes waits for the server
+/// lock: the finishing server's store wait, plus a margin for its closing
+/// windows' grace (2 s) and the rest of its exit.
+const LOCK_WAIT: Duration = STORE_WAIT.saturating_add(Duration::from_secs(5));
+/// The first pause before the server lock is tried again; it doubles after
+/// each try, up to [`LOCK_BACKOFF_MAX`].
+const LOCK_BACKOFF: Duration = Duration::from_millis(20);
+/// The longest pause between tries of the server lock.
+const LOCK_BACKOFF_MAX: Duration = Duration::from_millis(500);
 
 /// The status engine's time limits from the `[status]` settings.
 fn status_thresholds(s: &StatusSettings) -> StatusThresholds {
@@ -496,6 +505,53 @@ fn spawn_signal_thread(shutdown: crossbeam_channel::Sender<()>) -> anyhow::Resul
     Ok(())
 }
 
+/// Sleeps `d`, cut short at `deadline`; `false` once `deadline` has passed.
+fn pause_until(deadline: Instant, d: Duration) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return false;
+    }
+    std::thread::sleep(d.min(left));
+    true
+}
+
+/// Takes the server lock with `lock`. While another process holds it: if a
+/// server `answers` on the socket, it is running, and `None` is returned at
+/// once; if none answers, a server is finishing (it stops listening first and
+/// lets go of the lock last), so the lock is tried again after a `pause`
+/// that starts at [`LOCK_BACKOFF`] and doubles up to [`LOCK_BACKOFF_MAX`],
+/// until `pause` says the wait is over (`None`).
+///
+/// # Errors
+/// Any failure of `lock` other than [`PlatformError::AlreadyRunning`].
+fn take_lock<L>(
+    mut lock: impl FnMut() -> Result<L, PlatformError>,
+    mut answers: impl FnMut() -> bool,
+    mut pause: impl FnMut(Duration) -> bool,
+) -> Result<Option<L>, PlatformError> {
+    let mut backoff = LOCK_BACKOFF;
+    let mut said = false;
+    loop {
+        match lock() {
+            Ok(l) => return Ok(Some(l)),
+            Err(PlatformError::AlreadyRunning { .. }) => {}
+            Err(e) => return Err(e),
+        }
+        if answers() {
+            tracing::info!("a server is already running; exiting");
+            return Ok(None);
+        }
+        if !std::mem::replace(&mut said, true) {
+            tracing::info!("a server is finishing; waiting for its lock");
+        }
+        if !pause(backoff) {
+            tracing::warn!(wait = ?LOCK_WAIT, "the finishing server kept its lock; exiting");
+            return Ok(None);
+        }
+        backoff = backoff.saturating_mul(2).min(LOCK_BACKOFF_MAX);
+    }
+}
+
 fn serve() -> anyhow::Result<()> {
     let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
     init_tracing(latency_trace);
@@ -520,15 +576,18 @@ fn serve() -> anyhow::Result<()> {
     let dir = runtime_dir().context("runtime directory")?;
     // The lock comes first: bind and listen are separate steps, so a second
     // server starting at the same moment could otherwise take the socket.
-    let _lock = match lock_server(&dir) {
-        Ok(lock) => lock,
-        Err(PlatformError::AlreadyRunning { .. }) => {
-            tracing::info!("a server is already running; exiting");
-            return Ok(());
-        }
-        Err(e) => return Err(e).context("take the server lock"),
+    let socket = socket_path_in(&dir);
+    let lock_deadline = Instant::now() + LOCK_WAIT;
+    let lock = take_lock(
+        || lock_server(&dir),
+        || connect_at(&socket).is_ok(),
+        |d| pause_until(lock_deadline, d),
+    )
+    .context("take the server lock")?;
+    let Some(_lock) = lock else {
+        return Ok(());
     };
-    let listener = match listen_at(&socket_path_in(&dir)) {
+    let listener = match listen_at(&socket) {
         Ok(l) => l,
         Err(PlatformError::AlreadyRunning { .. }) => {
             tracing::info!("a server is already listening; exiting");
@@ -592,8 +651,8 @@ fn serve() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use jetty_core::AgentIntegration;
+    use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader, Cursor};
-    use std::time::Instant;
 
     #[test]
     fn live_settings_maps_every_field() {
@@ -1058,6 +1117,101 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert_eq!(next_line(&listener).len(), HOOK_LINE_MAX + 1);
+    }
+
+    fn taken() -> PlatformError {
+        PlatformError::AlreadyRunning {
+            path: PathBuf::from("server.lock"),
+        }
+    }
+
+    #[test]
+    fn a_running_server_is_left_alone_at_once() {
+        let tries = Cell::new(0);
+        let got = take_lock(
+            || {
+                tries.set(tries.get() + 1);
+                Err::<(), _>(taken())
+            },
+            || true,
+            |_| panic!("no wait while a server answers"),
+        )
+        .unwrap();
+        assert_eq!(got, None);
+        assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn a_finishing_server_is_waited_for_with_backoff() {
+        let tries = Cell::new(0);
+        let pauses = RefCell::new(Vec::new());
+        let got = take_lock(
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() < 4 { Err(taken()) } else { Ok(7) }
+            },
+            || false,
+            |d| {
+                pauses.borrow_mut().push(d);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(got, Some(7));
+        assert_eq!(
+            *pauses.borrow(),
+            vec![LOCK_BACKOFF, LOCK_BACKOFF * 2, LOCK_BACKOFF * 4]
+        );
+    }
+
+    #[test]
+    fn a_server_that_never_finishes_is_given_up_on() {
+        let pauses = RefCell::new(Vec::new());
+        let got = take_lock(
+            || Err::<(), _>(taken()),
+            || false,
+            |d| {
+                pauses.borrow_mut().push(d);
+                pauses.borrow().len() < 20
+            },
+        )
+        .unwrap();
+        assert_eq!(got, None);
+        let pauses = pauses.borrow();
+        assert_eq!(pauses.len(), 20, "tried until the wait was over");
+        assert_eq!(pauses.iter().max(), Some(&LOCK_BACKOFF_MAX));
+    }
+
+    #[test]
+    fn a_server_that_starts_answering_is_left_alone() {
+        let asked = Cell::new(0);
+        let got = take_lock(
+            || Err::<(), _>(taken()),
+            || {
+                asked.set(asked.get() + 1);
+                asked.get() > 2
+            },
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(got, None);
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn a_lock_that_fails_otherwise_is_an_error() {
+        let got = take_lock(
+            || {
+                Err::<(), _>(PlatformError::Io {
+                    context: "lock",
+                    path: PathBuf::from("server.lock"),
+                    source: std::io::Error::other("injected"),
+                })
+            },
+            || panic!("no probe after a failed lock"),
+            |_| panic!("no wait after a failed lock"),
+        );
+        assert!(matches!(got, Err(PlatformError::Io { .. })));
     }
 
     /// Stdin that never ends.
