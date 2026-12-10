@@ -51,7 +51,7 @@ pub(crate) use status::StatusBoard;
 use status::publish_visibility;
 
 use crate::client::{ClientLink, Outbox, Shown};
-use crate::damage::{DamageMap, ServerSink};
+use crate::damage::{DamageMap, PendingEvents, ServerSink};
 use crate::helper::{Helper, HelperEnd};
 use crate::latency::KeyStamps;
 use crate::output_activity::OutputActivity;
@@ -85,8 +85,9 @@ pub(crate) enum RouterMsg {
     FromClient(WindowId, ClientMsg),
     /// A client's connection ended.
     ClientGone(WindowId),
-    /// Title / cwd / bell events from a terminal's reader.
-    TermEvents(TerminalId, Vec<TermEvent>),
+    /// A terminal's reader left events in its pending slot (see
+    /// [`PendingEvents`]): sent once per empty-to-pending change.
+    TermEvents(TerminalId),
     /// A terminal's process ended (with its exit code; `None` for a signal)
     /// and its output is drained.
     TermExited(TerminalId, Option<i32>),
@@ -244,6 +245,10 @@ pub(crate) struct Router {
     live: Receiver<LiveSettings>,
     sink: Arc<dyn TerminalSink>,
     damage: Arc<DamageMap>,
+    /// Each terminal's events not yet applied, shared with the sink.
+    pending: Arc<PendingEvents>,
+    /// A taken slot's events while they are applied, kept for its capacity.
+    taken: Vec<TermEvent>,
     /// No exit before the first client: the server is started for one. A
     /// refused client counts, so a server started for it does not idle.
     had_client: bool,
@@ -326,6 +331,7 @@ impl Router {
             source,
         })?;
         let activity = Arc::new(OutputActivity::default());
+        let pending = Arc::new(PendingEvents::default());
         let helper = Helper::new(cfg.helper, tx.clone(), cfg.helper_wanted);
         Ok(Self {
             model: Model::new(recent).with_name_seed(name_seed()),
@@ -349,9 +355,12 @@ impl Router {
             sink: Arc::new(ServerSink::new(
                 Arc::clone(&damage),
                 Arc::clone(&activity),
+                Arc::clone(&pending),
                 tx,
             )),
             damage,
+            pending,
+            taken: Vec::new(),
             had_client: false,
             closing: Vec::new(),
             pending_drop: None,
@@ -440,7 +449,9 @@ impl Router {
         match wake {
             Wake::Msg(m) => {
                 *blame = panics::blamed(&m);
-                if !self.dropped(*blame) {
+                if self.dropped(*blame) {
+                    self.discard(&m);
+                } else {
                     self.handle(m);
                 }
                 *blame = None;
@@ -522,8 +533,11 @@ impl Router {
             RouterMsg::Attach(link) => self.attach(link),
             RouterMsg::FromClient(w, m) => self.command(w, m),
             RouterMsg::ClientGone(w) => self.detach(w),
-            RouterMsg::TermEvents(t, ev) => self.term_events(t, ev),
+            RouterMsg::TermEvents(t) => self.term_events(t),
             RouterMsg::TermExited(t, code) => {
+                // Its reader sent every events wake before its exit, so
+                // nothing is left pending here.
+                self.pending.remove(t);
                 self.terms.remove(&t);
                 self.stopped.remove(&t);
                 self.forget_previews(t);

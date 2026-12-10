@@ -277,8 +277,14 @@ impl Router {
         }
     }
 
-    pub(super) fn term_events(&mut self, t: TerminalId, events: Vec<TermEvent>) {
+    /// Applies what terminal `t`'s pending slot holds, in arrival order.
+    pub(super) fn term_events(&mut self, t: TerminalId) {
         let _span = tracing::debug_span!("terminal", id = t.get()).entered();
+        // The slot's lock is held only for the take: the reader merges into
+        // a fresh slot while these are applied, and wakes the router again.
+        // A panic below leaves `taken` empty, which only costs its capacity.
+        let mut events = std::mem::take(&mut self.taken);
+        self.pending.take(t, &mut events);
         // Whether the terminal's tab title may have changed.
         let mut retitled = false;
         // Whether its status or status message changed.
@@ -287,7 +293,7 @@ impl Router {
         // have changed).
         let mut reported = false;
         let now = self.since_start();
-        for ev in events {
+        for ev in events.drain(..) {
             match ev {
                 TermEvent::Title(title) => {
                     self.model.set_title(t, title);
@@ -319,6 +325,7 @@ impl Router {
                 _ => {}
             }
         }
+        self.taken = events;
         if restatused {
             self.status_changed(&[t]);
         }

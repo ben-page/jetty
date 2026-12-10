@@ -34,6 +34,9 @@ use parking_lot::{Mutex, RwLock};
 use crate::output_activity::OutputActivity;
 use crate::router::RouterMsg;
 
+mod pending_events;
+pub(crate) use pending_events::PendingEvents;
+
 /// One client's dirty terminals plus its wake channel, and the terminals
 /// whose damage it consumes.
 pub(crate) struct ClientDamage {
@@ -163,11 +166,13 @@ impl DamageMap {
 }
 
 /// The server's [`TerminalSink`]: damage goes through the [`DamageMap`],
-/// output is counted in [`OutputActivity`] for the status poll, events and
-/// exits go to the router.
+/// output is counted in [`OutputActivity`] for the status poll, events merge
+/// into the terminal's [`PendingEvents`] slot (the router is woken once per
+/// empty-to-pending change), and exits go to the router.
 pub(crate) struct ServerSink {
     damage: Arc<DamageMap>,
     activity: Arc<OutputActivity>,
+    pending: Arc<PendingEvents>,
     router: Sender<RouterMsg>,
 }
 
@@ -175,11 +180,13 @@ impl ServerSink {
     pub(crate) fn new(
         damage: Arc<DamageMap>,
         activity: Arc<OutputActivity>,
+        pending: Arc<PendingEvents>,
         router: Sender<RouterMsg>,
     ) -> Self {
         Self {
             damage,
             activity,
+            pending,
             router,
         }
     }
@@ -194,9 +201,11 @@ impl TerminalSink for ServerSink {
     }
 
     fn events(&self, t: TerminalId, ev: Vec<TermEvent>) {
-        // Unbounded: never blocks the PTY reader. Fails only once the router
-        // has ended, when nobody needs the events.
-        let _ = self.router.send(RouterMsg::TermEvents(t, ev));
+        if self.pending.merge(t, ev) {
+            // Unbounded: never blocks the PTY reader. Fails only once the
+            // router has ended, when nobody needs the events.
+            let _ = self.router.send(RouterMsg::TermEvents(t));
+        }
     }
 
     fn exited(&self, t: TerminalId, code: Option<i32>) {
@@ -208,7 +217,31 @@ impl TerminalSink for ServerSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossbeam_channel::bounded;
+    use crossbeam_channel::{bounded, unbounded};
+
+    #[test]
+    fn event_batches_coalesce_into_one_wake_per_terminal() {
+        let (tx, rx) = unbounded();
+        let sink = ServerSink::new(
+            Arc::default(),
+            Arc::default(),
+            Arc::new(PendingEvents::default()),
+            tx,
+        );
+        let (a, b) = (TerminalId::from(1), TerminalId::from(2));
+        for i in 0..1000 {
+            sink.events(a, vec![TermEvent::Bell, TermEvent::Title(format!("{i}"))]);
+        }
+        sink.events(b, vec![TermEvent::Bell]);
+        let wakes: Vec<TerminalId> = rx
+            .try_iter()
+            .map(|m| match m {
+                RouterMsg::TermEvents(t) => t,
+                _ => panic!("only events wakes"),
+            })
+            .collect();
+        assert_eq!(wakes, vec![a, b]);
+    }
 
     #[test]
     fn marks_coalesce_into_one_wake_and_dedupe() {

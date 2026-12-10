@@ -35,7 +35,7 @@ pub(super) struct Blame {
 /// the terminal, so a panic there leaves state no kill can clean up.
 pub(super) fn blamed(msg: &RouterMsg) -> Option<Blame> {
     let (term, what, event) = match msg {
-        RouterMsg::TermEvents(t, _) => (*t, "terminal events", true),
+        RouterMsg::TermEvents(t) => (*t, "terminal events", true),
         RouterMsg::Context(ContextKey::Terminal(t), _) => (*t, "context answer", true),
         RouterMsg::Agent(ev) => (agent_terminal(ev)?, "agent event", true),
         RouterMsg::FromClient(_, m) => (command_terminal(m)?, "client command", false),
@@ -142,6 +142,15 @@ impl Router {
     /// stopped after a panic.
     pub(super) fn dropped(&self, blame: Option<Blame>) -> bool {
         blame.is_some_and(|b| b.event && self.stopped.contains(&b.term))
+    }
+
+    /// Drops a message [`dropped`](Self::dropped) names. An events wake
+    /// takes its terminal's slot and drops what it held.
+    pub(super) fn discard(&mut self, msg: &RouterMsg) {
+        if let RouterMsg::TermEvents(t) = msg {
+            self.pending.take(*t, &mut self.taken);
+            self.taken.clear();
+        }
     }
 
     /// After a panic in a loop turn: with `blame` naming a terminal the
@@ -262,7 +271,7 @@ mod tests {
     #[test]
     fn a_terminals_own_messages_blame_it_and_drop_once_it_stops() {
         for (i, msg) in [
-            RouterMsg::TermEvents(t(3), Vec::new()),
+            RouterMsg::TermEvents(t(3)),
             RouterMsg::Context(ContextKey::Terminal(t(3)), TerminalContext::default()),
             RouterMsg::Agent(AgentEvent::Ended { terminal: t(3) }),
         ]
@@ -338,18 +347,24 @@ mod tests {
         let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
         let term = r.model.workspace(ws).expect("workspace").terminals()[0];
         let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let titled = |s: &str| {
-            Wake::Msg(RouterMsg::TermEvents(
-                term,
-                vec![jetty_term::TermEvent::Title(s.to_owned())],
-            ))
+        let titled = |r: &Router, s: &str| {
+            let ev = vec![jetty_term::TermEvent::Title(s.to_owned())];
+            assert!(r.pending.merge(term, ev), "the slot was empty");
+            Wake::Msg(RouterMsg::TermEvents(term))
         };
         let title = |r: &Router| r.model.terminal(term).map(|i| i.title.clone());
 
         r.stopped.insert(term);
-        r.turn(titled("dropped"), &mut None, &mut poll);
+        let wake = titled(&r, "dropped");
+        r.turn(wake, &mut None, &mut poll);
         assert_ne!(title(&r).as_deref(), Some("dropped"));
+        // Its slot was taken and dropped: the next events wake again.
+        let wake = titled(&r, "dropped too");
+        r.turn(wake, &mut None, &mut poll);
+        assert_ne!(title(&r).as_deref(), Some("dropped too"));
 
+        // A slot left behind (none is, in the server) still goes at exit.
+        assert!(r.pending.merge(term, vec![jetty_term::TermEvent::Bell]));
         r.turn(
             Wake::Msg(RouterMsg::TermExited(term, Some(0))),
             &mut None,
@@ -359,6 +374,7 @@ mod tests {
             !r.stopped.contains(&term),
             "its exit is handled as any exit"
         );
+        assert!(!r.pending.holds(term), "its slot goes with it");
     }
 
     #[test]
@@ -368,11 +384,8 @@ mod tests {
         let term = r.model.workspace(ws).expect("workspace").terminals()[0];
         let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let ev = vec![jetty_term::TermEvent::Title("applied".to_owned())];
-        r.turn(
-            Wake::Msg(RouterMsg::TermEvents(term, ev)),
-            &mut None,
-            &mut poll,
-        );
+        assert!(r.pending.merge(term, ev));
+        r.turn(Wake::Msg(RouterMsg::TermEvents(term)), &mut None, &mut poll);
         let title = r.model.terminal(term).map(|i| i.title.clone());
         assert_eq!(title.as_deref(), Some("applied"));
     }
