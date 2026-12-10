@@ -34,7 +34,7 @@ use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -57,6 +57,7 @@ use jetty_server::{
     ServerConfig, run_with_shutdown, shell_choice,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -394,12 +395,94 @@ fn open_log(path: &Path, warn: &mut impl FnMut(String)) -> anyhow::Result<File> 
     if let Err(e) = rotate_log(path) {
         warn(format!("jetty-server: {} not rotated: {e}", path.display()));
     }
+    open_append(path).with_context(|| format!("open log {}", path.display()))
+}
+
+/// Opens `path` for appending, creating it private to the user.
+fn open_append(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("open log {}", path.display()))
+}
+
+/// A daemonized server's log may grow this many bytes within a run before it is rotated.
+const LOG_RUN_MAX: u64 = 8 * 1024 * 1024;
+
+/// The environment variable `daemonize` sets on the server it starts, naming the log that
+/// server's stderr is. Its presence is how `serve` knows it is the daemonized child.
+const LOG_PATH_ENV: &str = "JETTY_SERVER_LOG";
+
+/// The daemonized server's tracing writer: appends to the log and, when a write would take it
+/// past `max` bytes, renames it to `<path>.1` (replacing an older one) and starts a new private
+/// log. The process's stderr (panic output, the tray helper's inherited stderr) keeps its
+/// original handle, which after a rotation points at `<path>.1`. A rotation that fails keeps
+/// appending to the current file, and tries again after another `max` bytes.
+struct RotatingLog {
+    path: PathBuf,
+    max: u64,
+    state: Mutex<LogState>,
+}
+
+struct LogState {
+    file: File,
+    written: u64,
+}
+
+impl RotatingLog {
+    fn open(path: PathBuf, max: u64) -> std::io::Result<Self> {
+        let file = open_append(&path)?;
+        let written = file.metadata().map_or(0, |m| m.len());
+        Ok(Self {
+            path,
+            max,
+            state: Mutex::new(LogState { file, written }),
+        })
+    }
+
+    /// Moves the full log aside and opens a new one; on any failure the current file stays.
+    fn rotate(&self, state: &mut LogState) {
+        let mut old = self.path.as_os_str().to_owned();
+        old.push(".1");
+        if std::fs::rename(&self.path, old).is_ok()
+            && let Ok(file) = open_append(&self.path)
+        {
+            state.file = file;
+        }
+        // Either way the count restarts, so a failing rotation is retried once per `max` bytes,
+        // not once per line.
+        state.written = 0;
+    }
+}
+
+impl Write for &RotatingLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // A poisoned lock still guards a usable file: the logger never panics.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        if state.written > 0 && state.written.saturating_add(len) > self.max {
+            self.rotate(&mut state);
+        }
+        let n = state.file.write(buf)?;
+        state.written = state
+            .written
+            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.file.flush()
+    }
+}
+
+impl<'a> MakeWriter<'a> for RotatingLog {
+    type Writer = &'a RotatingLog;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self
+    }
 }
 
 /// The server's stdout and stderr: the log at `path`, or `/dev/null` (with a warning on this
@@ -437,7 +520,8 @@ fn server_stdio_with(
 fn daemonize() -> anyhow::Result<()> {
     let dir = state_dir();
     create_private_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let (out, err) = server_stdio(&dir.join("server.log"));
+    let log = dir.join("server.log");
+    let (out, err) = server_stdio(&log);
     let exe = std::env::current_exe().context("locate own executable")?;
     Command::new(exe)
         .arg("--foreground")
@@ -445,6 +529,7 @@ fn daemonize() -> anyhow::Result<()> {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
+        .env(LOG_PATH_ENV, &log)
         .spawn()
         .context("start background server")?;
     Ok(())
@@ -473,14 +558,25 @@ fn init_tracing(latency_trace: bool) {
         .ok()
         .and_then(|v| v.parse::<tracing::Level>().ok())
         .unwrap_or(tracing::Level::INFO);
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_max_level(LevelFilter::TRACE)
-        .with_writer(std::io::stderr)
         .with_ansi(false)
-        .with_thread_names(true)
-        .finish()
-        .with(log_filter(level, latency_trace))
-        .init();
+        .with_thread_names(true);
+    // Daemonized: through the size-capped writer. Otherwise (or if it cannot open): stderr.
+    let rotating = std::env::var_os(LOG_PATH_ENV)
+        .and_then(|p| RotatingLog::open(PathBuf::from(p), LOG_RUN_MAX).ok());
+    match rotating {
+        Some(log) => builder
+            .with_writer(log)
+            .finish()
+            .with(log_filter(level, latency_trace))
+            .init(),
+        None => builder
+            .with_writer(std::io::stderr)
+            .finish()
+            .with(log_filter(level, latency_trace))
+            .init(),
+    }
 }
 
 /// A termination signal the server handles.
@@ -1157,6 +1253,55 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert_eq!(next_line(&listener).len(), HOOK_LINE_MAX + 1);
+    }
+
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn writes_under_the_run_cap_never_rotate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        (&log).write_all(b"12345").unwrap();
+        (&log).write_all(b"67890").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"1234567890");
+        assert!(!dir.path().join("server.log.1").exists());
+    }
+
+    #[test]
+    fn a_write_past_the_run_cap_rotates_once_then_again_replacing_the_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let old = dir.path().join("server.log.1");
+        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"aaaaaaaa");
+        assert_eq!(std::fs::read(&path).unwrap(), b"bbbb");
+        assert_eq!(mode_of(&path), 0o600);
+
+        (&log).write_all(b"cccccccc").unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"bbbb");
+        assert_eq!(std::fs::read(&path).unwrap(), b"cccccccc");
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[test]
+    fn a_failed_run_rotation_keeps_appending_and_does_not_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let old = dir.path().join("server.log.1");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("f"), b"x").unwrap();
+        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        (&log).write_all(b"cc").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"aaaaaaaabbbbcc");
+        assert!(old.join("f").exists());
     }
 
     #[test]
