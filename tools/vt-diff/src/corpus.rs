@@ -1,4 +1,4 @@
-//! Byte streams fed to both engines: targeted cases, the Plan B bench payloads, and random
+//! Byte streams fed to an engine: targeted cases, the Plan B bench payloads, and random
 //! escape-sequence streams.
 
 /// One input to a terminal.
@@ -177,7 +177,7 @@ pub fn builtin() -> Vec<Case> {
             2,
             "\x1b[?2027h👨\u{200d}👩\u{200d}👧!",
         ),
-        // Origin mode: setting or resetting it homes the cursor (VT100); xterm and Alacritty on set.
+        // Origin mode: setting or resetting it homes the cursor (VT100, xterm, tmux, Ghostty).
         c("origin_mode_set_homes_cursor", 20, 5, "abc\x1b[?6h"),
         c(
             "origin_mode_region_set_reset",
@@ -205,8 +205,8 @@ pub fn builtin() -> Vec<Case> {
             6,
             "x\x1b[2;4r\x1b[48;2;1;2;3m\x1b[2;1H\x1b[1T\x1b[4;1H\n\x1b[0m\x1b[r",
         ),
-        // Harness check: a rio-vt background-only cell keeps its blue channel where other cells
-        // keep an extras id, so a blue of 1 must not read as extras slot 1 (the combining mark).
+        // Harness check: a background-only cell must keep its blue channel of 1 as a color, not read it
+        // as an extras slot (the combining mark).
         c(
             "bg_only_cells_beside_combining_mark",
             10,
@@ -215,7 +215,7 @@ pub fn builtin() -> Vec<Case> {
         ),
         // Fuzz difference classes (issue #110), one minimal case each.
         // Writing over the right half of a wide char blanks its left half; xterm keeps that
-        // cell's colors and Ghostty gives it the current background (both blue here).
+        // cell's colors and Ghostty gives it the current background (the case sets a blue one).
         c(
             "overwrite_wide_right_half_bce",
             10,
@@ -272,8 +272,8 @@ pub fn builtin() -> Vec<Case> {
             Step::Resize(10, 8),
         ],
     });
-    // Rows erased with a background color, then a narrower window: rio-vt's no-reflow fast path
-    // drops the colored cells that its full reflow path would wrap.
+    // Rows erased with a background color, then a narrower window: the colored cells must wrap
+    // as they do on a full reflow, not be dropped by a no-reflow fast path.
     v.push(Case {
         name: "resize_narrow_bce_erased_rows".into(),
         cols: 6,
@@ -323,56 +323,19 @@ pub fn builtin() -> Vec<Case> {
     v
 }
 
-#[allow(clippy::cast_possible_truncation)] // `% 26` fits u8
-/// The Plan B parse payloads (crates/jetty-term/benches/pipeline.rs), about 1 MiB each.
+// The generators live in one file that `jetty-term`'s `pipeline` bench includes too.
+#[allow(dead_code, missing_docs)]
+#[path = "../../../crates/jetty-vt/benches/payloads.rs"]
+mod payloads;
+
+/// The parse payloads (`crates/jetty-vt/benches/payloads.rs`), about 1 MiB each.
 pub fn bench_payloads(cols: usize, rows: usize) -> Vec<(&'static str, Vec<u8>)> {
-    const N: usize = 1 << 20;
-    let mut scrolling = Vec::new();
-    while scrolling.len() < N {
-        scrolling.extend_from_slice(b"y\r\n");
-    }
-    let mut full = Vec::new();
-    while full.len() < N {
-        for letter in b'A'..=b'Z' {
-            full.extend(std::iter::repeat_n(letter, cols));
-            full.extend_from_slice(b"\r\n");
-        }
-    }
-    let mut dense = Vec::new();
-    let mut offset = 0usize;
-    while dense.len() < N {
-        let letter = char::from(b'A' + (offset % 26) as u8);
-        dense.extend_from_slice(b"\x1b[H");
-        for line in 1..=rows {
-            for column in 1..=cols {
-                let index = line + column + offset;
-                let fg = index % 156 + 100;
-                let bg = 255 - index % 156 + 100;
-                dense.extend_from_slice(
-                    format!("\x1b[38;5;{fg};48;5;{bg};1;3;4m{letter}").as_bytes(),
-                );
-            }
-        }
-        offset += 1;
-    }
-    let mut text = Vec::new();
-    let mut line = 0usize;
-    while text.len() < N {
-        text.extend((0..80).map(|i| b'a' + ((line + i) % 26) as u8));
-        text.extend_from_slice(b"\r\n");
-        line += 1;
-    }
-    let mut unicode = Vec::new();
-    while unicode.len() < N {
-        unicode.extend_from_slice("héllo wörld 中文字符 😀 ∑∫√ ".as_bytes());
-        unicode.extend_from_slice(b"\r\n");
-    }
     vec![
-        ("scrolling", scrolling),
-        ("scrolling_fullscreen", full),
-        ("dense_cells", dense),
-        ("text", text),
-        ("unicode", unicode),
+        ("scrolling", payloads::scrolling()),
+        ("scrolling_fullscreen", payloads::scrolling_fullscreen(cols)),
+        ("dense_cells", payloads::dense_cells(cols, rows)),
+        ("text", payloads::text()),
+        ("unicode", payloads::unicode()),
     ]
 }
 

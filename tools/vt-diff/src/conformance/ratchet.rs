@@ -27,6 +27,12 @@ pub struct KnownFailure {
     pub case: String,
     /// One line: what the engine does instead.
     pub reason: String,
+    /// The mismatches the entry excuses, each as [`CaseResult::failures`] reports it. When present, the
+    /// case must fail with exactly these on the engine: another mismatch is unexpected and a listed
+    /// one that no longer occurs is stale. Absent, the entry excuses the whole case (the coarse rule
+    /// `tools/vt-reference`'s foreign entries keep).
+    #[serde(default)]
+    pub mismatches: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -36,7 +42,8 @@ struct RawKnownFailures {
     failure: Vec<KnownFailure>,
 }
 
-/// Parses `known-failures.toml`: `[[failure]]` tables of `engine`, `case` and `reason`.
+/// Parses `known-failures.toml`: `[[failure]]` tables of `engine`, `case`, `reason` and, optionally,
+/// `mismatches`.
 ///
 /// # Errors
 ///
@@ -61,7 +68,8 @@ pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
 
 /// What is wrong between the known-failures list and a run of the corpus, one line per problem: an entry
 /// with an empty reason, for no case, for an engine not in `engines`, or listed twice; a failure
-/// the list does not name; an entry whose case now passes. Empty when the list is exactly right.
+/// the list does not name; an entry whose case now passes; for an entry that lists `mismatches`, a
+/// mismatch it does not list and a listed one that no longer occurs. Empty when the list is exactly right.
 ///
 /// `results` is a run of the whole corpus, so its case names are the corpus's.
 #[must_use]
@@ -100,8 +108,28 @@ pub fn audit(known: &[KnownFailure], results: &[CaseResult], engines: &[&str]) -
         }
     }
     for (engine, case) in &listed {
-        if engines.contains(engine) && !failing.contains_key(&(*engine, *case)) {
+        if engines.contains(engine)
+            && cases.contains(case)
+            && !failing.contains_key(&(*engine, *case))
+        {
             problems.push(format!("stale entry: {engine} {case} now passes"));
+        }
+    }
+    for f in known {
+        let (Some(excused), Some(actual)) = (
+            &f.mismatches,
+            failing.get(&(f.engine.as_str(), f.case.as_str())),
+        ) else {
+            continue;
+        };
+        for m in actual.iter().filter(|m| !excused.contains(m)) {
+            problems.push(format!("unexpected mismatch: {} {}: {m}", f.engine, f.case));
+        }
+        for m in excused.iter().filter(|m| !actual.contains(m)) {
+            problems.push(format!(
+                "stale mismatch: {} {}: {m} no longer occurs",
+                f.engine, f.case
+            ));
         }
     }
     problems
@@ -200,6 +228,7 @@ reason = "does something else"
                 engine: "rio".into(),
                 case: "c".into(),
                 reason: "does something else".into(),
+                mismatches: None,
             }]
         );
         assert_eq!(load_known_failures("# only a comment\n").unwrap(), vec![]);
@@ -246,6 +275,7 @@ reason = "does something else"
             engine: engine.into(),
             case: case.into(),
             reason: reason.into(),
+            mismatches: None,
         }
     }
 
@@ -286,7 +316,6 @@ reason = "does something else"
                 "xterm both: unknown engine",
                 "unexpected failure: alacritty both: m1; m2",
                 "stale entry: rio fine now passes",
-                "stale entry: rio ghost now passes",
             ]
         );
         let clean = [known("rio", "twice", "r")];
@@ -295,5 +324,45 @@ reason = "does something else"
             audit(&clean, &[failing_on("twice", &["rio"])], &["rio"]),
             none
         );
+    }
+
+    #[test]
+    fn a_known_failure_does_not_hide_a_new_mismatch() {
+        let exact = |mismatches: &[&str]| KnownFailure {
+            mismatches: Some(mismatches.iter().map(|m| (*m).to_owned()).collect()),
+            ..known("rio", "c", "r")
+        };
+        let fails = |mismatches: &[&str]| CaseResult {
+            name: "c".into(),
+            failures: vec![(
+                "rio".to_owned(),
+                mismatches.iter().map(|m| (*m).to_owned()).collect(),
+            )],
+            unsupported: Vec::new(),
+        };
+        let audit_of =
+            |entry: KnownFailure, result: CaseResult| audit(&[entry], &[result], &["rio"]);
+        let none: Vec<String> = Vec::new();
+        // Exactly the listed mismatches: clean.
+        assert_eq!(audit_of(exact(&["m1", "m2"]), fails(&["m1", "m2"])), none);
+        // One listed, one new: the new one is reported.
+        assert_eq!(
+            audit_of(exact(&["m1"]), fails(&["m1", "m2"])),
+            ["unexpected mismatch: rio c: m2"]
+        );
+        // The listed one is gone and another remains: both are reported.
+        assert_eq!(
+            audit_of(exact(&["m1"]), fails(&["m2"])),
+            [
+                "unexpected mismatch: rio c: m2",
+                "stale mismatch: rio c: m1 no longer occurs"
+            ]
+        );
+        // An entry without `mismatches` still excuses the whole case.
+        assert_eq!(audit_of(known("rio", "c", "r"), fails(&["m1", "m2"])), none);
+        // The listed mismatches parse from the file.
+        let doc =
+            "[[failure]]\nengine = \"rio\"\ncase = \"c\"\nreason = \"r\"\nmismatches = [\"m1\"]\n";
+        assert_eq!(load_known_failures(doc).unwrap(), [exact(&["m1"])]);
     }
 }

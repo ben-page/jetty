@@ -101,22 +101,21 @@ impl Snap {
     /// Differences between `a` and `b`, which `a_name` and `b_name` label; each is prefixed with its kind
     /// (`size`, `cursor`, `text`, `color`, `attrs`).
     pub fn diff(a: &Snap, b: &Snap, a_name: &str, b_name: &str) -> Vec<String> {
-        let r = b;
         let width = a_name.len().max(b_name.len());
         let mut out = Vec::new();
-        if a.history != r.history || a.lines.len() != r.lines.len() {
+        if a.history != b.history || a.lines.len() != b.lines.len() {
             out.push(format!(
                 "size: history {a_name} {} {b_name} {}; lines {a_name} {} {b_name} {}",
                 a.history,
-                r.history,
+                b.history,
                 a.lines.len(),
-                r.lines.len()
+                b.lines.len()
             ));
         }
-        if a.cursor != r.cursor {
+        if a.cursor != b.cursor {
             out.push(format!(
                 "cursor: {a_name} {:?} {b_name} {:?}",
-                a.cursor, r.cursor
+                a.cursor, b.cursor
             ));
         }
         // Normalize what neither engine draws: a tab cell is a space on screen; on a blank cell
@@ -154,18 +153,18 @@ impl Snap {
                 .map(|l| l.iter().map(norm).collect())
                 .collect(),
         };
-        let r = &Snap {
-            history: r.history,
-            cursor: r.cursor,
-            pending_wrap: r.pending_wrap,
-            lines: r
+        let b = &Snap {
+            history: b.history,
+            cursor: b.cursor,
+            pending_wrap: b.pending_wrap,
+            lines: b
                 .lines
                 .iter()
                 .map(|l| l.iter().map(norm).collect())
                 .collect(),
         };
         // Align from the bottom: the screens line up even if history lengths differ.
-        for (i, (la, lr)) in a.lines.iter().rev().zip(r.lines.iter().rev()).enumerate() {
+        for (i, (la, lr)) in a.lines.iter().rev().zip(b.lines.iter().rev()).enumerate() {
             let line = -(i as i64) - 1;
             let ta: String = la.iter().map(|c| c.text.as_str()).collect();
             let tr: String = lr.iter().map(|c| c.text.as_str()).collect();

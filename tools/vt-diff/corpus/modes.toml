@@ -1,4 +1,4 @@
-# ANSI and DEC private modes. Case format: see src/spec.rs. Every expected value is a ruling under
+# ANSI and DEC private modes. Case format: see src/spec/. Every expected value is a ruling under
 # design §6.1, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07).
 

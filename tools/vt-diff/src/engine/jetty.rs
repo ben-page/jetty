@@ -1,4 +1,4 @@
-//! Adapter for `jetty-vt`, the engine under development.
+//! Adapter for `jetty-vt`, the engine Jetty ships.
 
 mod events;
 mod query;

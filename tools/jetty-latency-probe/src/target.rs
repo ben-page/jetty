@@ -1216,7 +1216,7 @@ Num       RefCount Protocol Flags    Type St Inode Path
         // An unknown or invalid key loads as an error beside the other keys.
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         // The argument list, not its text: a renamed key makes Jetty fall back
-        // to the login shell; with an unknown key `load` is an `Err` instead.
+        // to the login shell.
         let shell: Vec<String> = SHELL.iter().map(|arg| (*arg).to_owned()).collect();
         assert_eq!(loaded.settings.shell, Some(shell));
     }

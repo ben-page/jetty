@@ -6,3 +6,4 @@
 # engine = "jetty-vt"
 # case   = "<case name>"
 # reason = "<one line: what the engine does instead>"
+# mismatches = ["<each mismatch line as the runner prints it>"]   # exact: another mismatch, or one gone, fails the gate

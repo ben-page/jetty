@@ -18,7 +18,7 @@ evidence = [
   "Reset: xterm charproc.c, dpmodes() (line 7587), case srm_DECOM (line 7691): applies the flag with func (set or reset) and then calls CursorSet(screen, 0, 0, xw->flags), so both directions home the cursor",
   "Reset: tmux input.c: input_csi_dispatch_sm_private (line 2222), case 6 DECOM (line 2241): screen_write_mode_set(MODE_ORIGIN) then screen_write_cursormove(sctx, 0, 0, 1); input_csi_dispatch_rm_private (line 2125), case 6 (line 2143): screen_write_mode_clear(MODE_ORIGIN) then the same cursormove",
   "Reset: Ghostty src/terminal/stream_terminal.zig, Handler.setMode (line 2062): '.origin => self.terminal.setCursorPos(1, 1)' for both enable and disable",
-  "With rio-vt 0.5.32 plus #2153 (the fork build Jetty uses, ADR-0018 decision 5) rio-vt homes on set and on reset; alacritty_terminal 0.26 homes on set only, so only the reset step differs and alacritty_terminal is the one that is wrong (this harness, dump of this case)",
+  "With rio-vt 0.5.32 plus #2153 rio-vt homes on set and on reset; alacritty_terminal 0.26 homes on set only, so only the reset step differs and alacritty_terminal is the one that is wrong (this harness, dump of this case)",
 ]
 upstream = ""
 
@@ -29,7 +29,7 @@ evidence = [
   "docs/adr/0018-rio-vt-for-emulation.md, Consequences, known limits of rio-vt 0.5.32 that Jetty accepts: 'Styles are interned per grid with a u16 id. Past 65,536 live styles, new cells fall back to the default style, so long truecolor gradients can lose their colors.'",
   "rio-vt 0.5.32 src/crosswords/style.rs: 'pub type StyleId = u16' (line 19), DEFAULT_STYLE_ID = 0 (line 22); StyleSet::intern (line 286) -> intern_slow returns DEFAULT_STYLE_ID once styles.len() >= u16::MAX (lines 312-317), after reclaim_styles has swept unreferenced ids",
   "alacritty_terminal keeps every color: the case's color differences are each an Rgb foreground in alacritty_terminal against the default foreground in rio-vt 0.5.32",
-  "Jetty keeps the text: crates/jetty-term/src/tests.rs styles_past_the_cap_keep_text feeds 70,000 cells with distinct truecolor foregrounds and asserts every character survives the snapshot",
+  "Jetty keeps the text: crates/jetty-term/src/tests/rows.rs styles_past_65536_keep_text_and_color feeds 70,000 cells with distinct truecolor foregrounds and asserts every character and the last cell's color survive the snapshot",
 ]
 upstream = ""
 
