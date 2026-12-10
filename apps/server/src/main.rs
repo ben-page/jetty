@@ -391,7 +391,9 @@ fn rotate_log(path: &Path) -> std::io::Result<()> {
 /// Opens `path` for appending, creating it private to the user. A log over [`LOG_MAX`] bytes
 /// becomes `<path>.1` first; if that fails the log is appended to as it is.
 fn open_log(path: &Path) -> anyhow::Result<File> {
-    let _ = rotate_log(path);
+    if let Err(e) = rotate_log(path) {
+        eprintln!("jetty-server: {} not rotated: {e}", path.display());
+    }
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -400,19 +402,35 @@ fn open_log(path: &Path) -> anyhow::Result<File> {
         .with_context(|| format!("open log {}", path.display()))
 }
 
+/// The server's stdout and stderr: the log at `path`, or `/dev/null` (with a warning on this
+/// process's stderr, still the caller's) when the log cannot be opened, so a bad log never
+/// stops the start.
+fn server_stdio(path: &Path) -> anyhow::Result<(Stdio, Stdio)> {
+    match open_log(path) {
+        Ok(log) => Ok((
+            log.try_clone().context("duplicate log handle")?.into(),
+            log.into(),
+        )),
+        Err(e) => {
+            eprintln!("jetty-server: no log, output discarded: {e:#}");
+            Ok((Stdio::null(), Stdio::null()))
+        }
+    }
+}
+
 /// Starts `jetty-server --foreground` detached from this process and the
 /// caller's terminal job control, with its output going to the log file.
 fn daemonize() -> anyhow::Result<()> {
     let dir = state_dir();
     create_private_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let log = open_log(&dir.join("server.log"))?;
+    let (out, err) = server_stdio(&dir.join("server.log"))?;
     let exe = std::env::current_exe().context("locate own executable")?;
     Command::new(exe)
         .arg("--foreground")
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(log.try_clone().context("duplicate log handle")?)
-        .stderr(log)
+        .stdout(out)
+        .stderr(err)
         .spawn()
         .context("start background server")?;
     Ok(())
@@ -1157,16 +1175,10 @@ mod tests {
     }
 
     #[test]
-    fn a_log_that_cannot_rotate_does_not_stop_the_start() {
+    fn a_failed_rotation_is_an_error_and_the_log_is_still_appended_to() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("server.log");
-        // A directory is not rotated; opening it fails as it always did, without a panic.
-        std::fs::create_dir(&log).unwrap();
-        assert!(rotate_log(&log).is_ok());
-        assert!(open_log(&log).is_err());
-        assert!(log.is_dir());
-        // A rename that fails (the next generation is a non-empty directory) is ignored.
-        std::fs::remove_dir(&log).unwrap();
+        // The next generation is a non-empty directory, so the rename fails.
         let old = dir.path().join("server.log.1");
         std::fs::create_dir(&old).unwrap();
         std::fs::write(old.join("f"), b"x").unwrap();
@@ -1174,6 +1186,28 @@ mod tests {
         assert!(rotate_log(&log).is_err());
         drop(open_log(&log).unwrap());
         assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_MAX + 1);
+    }
+
+    #[test]
+    fn a_log_that_is_a_directory_is_not_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        std::fs::create_dir(&log).unwrap();
+        assert!(rotate_log(&log).is_ok());
+        assert!(log.is_dir());
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_opened_does_not_stop_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        std::fs::create_dir(&log).unwrap();
+        assert!(open_log(&log).is_err());
+        // The server's output goes to /dev/null instead, and the start goes on.
+        assert!(server_stdio(&log).is_ok());
+        let ok = dir.path().join("ok.log");
+        assert!(server_stdio(&ok).is_ok());
+        assert!(ok.is_file());
     }
 
     fn taken() -> PlatformError {
