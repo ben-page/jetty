@@ -363,3 +363,92 @@ fn cwd_follows_the_shell_without_osc7() {
         .expect("exited");
     assert_eq!(h.io.cwd(), None, "no folder once the shell is gone");
 }
+
+fn spec_in(shell: &[&str], cwd: Option<String>) -> SpawnSpec {
+    SpawnSpec {
+        shell: shell.iter().map(|s| (*s).to_string()).collect(),
+        cwd,
+        cols: 80,
+        rows: 24,
+        scrollback: 100,
+        ..SpawnSpec::default()
+    }
+}
+
+fn spawn_result(spec: SpawnSpec) -> Result<Box<dyn jetty_pty::TerminalIo>, jetty_pty::PtyError> {
+    let (sink, _, _) = TestSink::new();
+    PtySpawner.spawn(TerminalId::from(ID), spec, sink)
+}
+
+#[test]
+fn the_child_sees_term_program_jetty() {
+    let mut spec = spec_in(
+        &["sh", "-c", "printf 'tp=%s;%s' \"$TERM_PROGRAM\" \"$TERM\""],
+        None,
+    );
+    spec.env = vec![("TERM_PROGRAM".into(), "other".into())];
+    let h = common::start_spec(spec);
+    wait_until("the variables", Duration::from_secs(2), || {
+        screen(&*h.io).contains("tp=jetty;xterm-256color")
+    });
+}
+
+#[test]
+fn a_missing_folder_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gone = dir.path().join("gone");
+    let spec = spec_in(
+        &["sh", "-c", "true"],
+        Some(gone.to_str().expect("utf-8").into()),
+    );
+    match spawn_result(spec) {
+        Err(jetty_pty::PtyError::NotAFolder { path, .. }) => assert_eq!(path, gone),
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("a missing folder spawned"),
+    }
+}
+
+#[test]
+fn a_path_that_names_a_file_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("f");
+    std::fs::write(&file, b"x").expect("write");
+    let spec = spec_in(
+        &["sh", "-c", "true"],
+        Some(file.to_str().expect("utf-8").into()),
+    );
+    assert!(matches!(
+        spawn_result(spec),
+        Err(jetty_pty::PtyError::NotAFolder { .. })
+    ));
+}
+
+#[test]
+fn a_folder_is_where_the_shell_starts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    let spec = spec_in(
+        &["sh", "-c", "printf 'at=%s;' \"$(pwd -P)\""],
+        Some(real.to_str().expect("utf-8").into()),
+    );
+    let h = common::start_spec(spec);
+    let want = format!("at={};", real.display());
+    wait_until("the folder", Duration::from_secs(2), || {
+        screen(&*h.io).replace('\n', "").contains(&want)
+    });
+}
+
+#[test]
+fn no_folder_starts_in_the_home_folder() {
+    let Some(home) = jetty_platform::home_dir().and_then(|h| std::fs::canonicalize(h).ok()) else {
+        return; // no usable home in this environment
+    };
+    let h = common::start_spec(spec_in(
+        &["sh", "-c", "printf 'at=%s;' \"$(pwd -P)\""],
+        None,
+    ));
+    let want = format!("at={};", home.display());
+    wait_until("the home folder", Duration::from_secs(2), || {
+        screen(&*h.io).replace('\n', "").contains(&want)
+    });
+}

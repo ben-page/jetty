@@ -8,13 +8,17 @@ use parking_lot::Mutex;
 
 /// What to start in a new terminal.
 ///
-/// `TERM=xterm-256color` and `COLORTERM=truecolor` are always set in the child
-/// environment (after `env`, so they cannot be overridden by it).
+/// The child's environment is the server's, less the variables that name an
+/// outer terminal and the one-shot ones, plus `env`, plus `TERM`, `COLORTERM`,
+/// `TERM_PROGRAM=jetty` and `TERM_PROGRAM_VERSION`, which `env` cannot override
+/// (ADR-NNNN).
 #[derive(Clone, Debug)]
 pub struct SpawnSpec {
     /// Program and arguments. Must not be empty.
     pub shell: Vec<String>,
-    /// Working directory; the server's own if `None`.
+    /// Working directory: the user's home folder if `None`. A folder that is
+    /// missing or not a directory is a [`PtyError::NotAFolder`], before the PTY
+    /// is opened.
     pub cwd: Option<String>,
     /// Initial width in cells.
     pub cols: u16,
@@ -26,7 +30,8 @@ pub struct SpawnSpec {
     /// setting). `Default` is on, like the setting; the server's specs set it
     /// from its config.
     pub kitty_keyboard: bool,
-    /// Extra environment variables for the child.
+    /// Environment variables for the child, applied over the server's (a name
+    /// listed here survives the removals).
     pub env: Vec<(String, String)>,
 }
 
@@ -53,6 +58,14 @@ pub enum PtyError {
     EmptyShell {
         /// The terminal being spawned.
         id: u64,
+    },
+    /// `SpawnSpec::cwd` names a folder that is missing or is not a directory.
+    #[error("terminal {id}: {} is not a folder", path.display())]
+    NotAFolder {
+        /// The terminal being spawned.
+        id: u64,
+        /// The path asked for.
+        path: std::path::PathBuf,
     },
     /// A `portable-pty` operation failed.
     #[error("terminal {id}: {op} failed: {message}")]

@@ -17,6 +17,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
@@ -29,6 +30,7 @@ use jetty_term::TermState;
 use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::env::child_env;
 use crate::feed::{End, Feeder, Source, Wait, WriterMsg};
 use crate::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 
@@ -68,6 +70,19 @@ pub struct TerminalHandle {
     child_pid: u32,
 }
 
+/// The folder a shell starts in: `cwd` if it is a folder, else the home folder
+/// (`None` if there is none, and portable-pty then picks its own).
+fn start_folder(id: TerminalId, cwd: Option<&str>) -> Result<Option<PathBuf>, PtyError> {
+    match cwd {
+        Some(dir) if Path::new(dir).is_dir() => Ok(Some(PathBuf::from(dir))),
+        Some(dir) => Err(PtyError::NotAFolder {
+            id: id.get(),
+            path: PathBuf::from(dir),
+        }),
+        None => Ok(jetty_platform::home_dir()),
+    }
+}
+
 fn pty_err(id: TerminalId, op: &'static str, e: &impl std::fmt::Display) -> PtyError {
     PtyError::Pty {
         id: id.get(),
@@ -88,7 +103,7 @@ impl TerminalHandle {
     /// Starts `spec.shell` on a new PTY with its reader and writer threads.
     ///
     /// # Errors
-    /// The shell command is empty, the PTY could not be opened, the program
+    /// The shell command is empty, `cwd` is not a folder, the PTY could not be opened, the program
     /// could not be started, or a thread could not be spawned.
     #[allow(clippy::needless_pass_by_value)] // the spec is part of the by-value spawn contract
     pub fn spawn(
@@ -100,6 +115,7 @@ impl TerminalHandle {
             .shell
             .split_first()
             .ok_or(PtyError::EmptyShell { id: id.get() })?;
+        let cwd = start_folder(id, spec.cwd.as_deref())?;
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: spec.rows,
@@ -110,12 +126,13 @@ impl TerminalHandle {
             .map_err(|e| pty_err(id, "open pty", &e))?;
         let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
-        for (k, v) in &spec.env {
+        // `CommandBuilder::new` copies the server's environment; the child gets
+        // exactly `child_env`'s, except that portable-pty always sets `SHELL`.
+        cmd.env_clear();
+        for (k, v) in child_env(std::env::vars_os(), &spec.env) {
             cmd.env(k, v);
         }
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        if let Some(cwd) = &spec.cwd {
+        if let Some(cwd) = cwd {
             cmd.cwd(cwd);
         }
         let child = ReapOnDrop {

@@ -9,6 +9,7 @@
 //! [`prepare_shell`]).
 #![forbid(unsafe_code)]
 
+mod env;
 mod feed;
 mod integration;
 mod io;
