@@ -429,7 +429,7 @@ size = [5, 3]
 steps = [ { bytes = 'abcd中\e[H\e[P' } ]
 principle = 1
 sources = [
-  "Jetty issue #280 (github.com/ben-page/jetty/issues/280), ruling: \"DCH blanks a leading spacer in the last column before shifting, as xterm shifts a plain blank.\"",
+  "Jetty issue #280 (github.com/ben-page/jetty/issues/280), ruling: \"DCH blanks a leading spacer in the last column before it shifts, so a plain blank shifts, as in xterm.\"",
   "xterm charproc.c, dotext() (line 7089): 'if (width_here > width_available) { ... need_wrap = True; }' - a wide character that does not fit is held back and, with WRAPAROUND, written on the next row; the cell it would have used stays blank",
 ]
 [case.expect]
