@@ -93,14 +93,16 @@ fn new_tab(c: &mut TestClient) -> u64 {
 fn run_and_sync(c: &mut TestClient, t: u64, line: &str) {
     c.type_str(t, &format!("{line}; echo SYNC-$((20+3))\n"));
     c.wait_screen(t, "SYNC-23");
+    wait_marks_routed(c, t);
 }
 
 /// Waits until every mark the running command's shell printed has reached the
 /// router. The server shows a terminal's screen as soon as it is parsed, but
 /// routes a read batch's marks only when the batch ends, so the screen can lead
-/// the marks. The tty echoes what is typed to a command that reads no input
-/// (the tests' `sleep`) as new output, which is read in a later batch: seeing
-/// it proves the earlier batches' marks were routed before this returns.
+/// the marks. What is typed (no newline) is echoed, by the tty to a command
+/// that reads no input (the tests' `sleep`) or by the line editor at a prompt,
+/// as new output read in a later batch: seeing it proves the earlier batches'
+/// marks were routed before this returns.
 fn wait_marks_routed(c: &mut TestClient, t: u64) {
     c.type_str(t, "ECHO-SYNC");
     c.wait_screen(t, "ECHO-SYNC");
