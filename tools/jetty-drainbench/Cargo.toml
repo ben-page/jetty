@@ -15,7 +15,6 @@ jetty-persist.workspace = true
 jetty-platform.workspace = true
 jetty-protocol.workspace = true
 jetty-server-app.workspace = true
-jetty-agents.workspace = true
 anyhow.workspace = true
 crossbeam-channel.workspace = true
 tempfile.workspace = true

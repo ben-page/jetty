@@ -53,7 +53,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use jetty_agents::ClaudeConfig;
 use jetty_persist::JsonSessionStore;
 use jetty_platform::{Stream, connect_at, listen_at, runtime_dir_in, socket_path_in};
 use jetty_protocol::{
@@ -62,7 +61,7 @@ use jetty_protocol::{
 };
 use jetty_pty::PtySpawner;
 use jetty_server::{QueueBudget, ServerConfig, run};
-use jetty_server_app::{Composition, OnFailure, Services, compose};
+use jetty_server_app::{Composition, Services, compose};
 
 const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] [--services] (FILE | --cmd CMD)\n       jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]";
 /// What `--services` measures and what it cannot; printed by `--help`.
@@ -370,18 +369,19 @@ const IDLE_SETTLE: Duration = Duration::from_secs(5);
 /// its adapters, consent store and hook socket, the shell integration folder),
 /// and turns shell integration on, `jetty-server`'s default.
 ///
-/// The differences are [`Composition`] fields. The agent host fails the run
-/// instead of being left out ([`OnFailure::Fail`]): a bench that quietly
-/// measured a different server would report numbers for something else.
+/// The differences are [`Composition::bench`]'s fields. A service that
+/// cannot start fails the run instead of being left out
+/// (`OnFailure::Fail`): a bench that quietly measured a different server
+/// would report numbers for something else.
 ///
 /// Safety: this bench must never write the owner's Claude Code configuration.
 /// The Claude Code adapter reads the owner's real config folder (the same
-/// `ClaudeConfig::from_env` lookup as the server) so its monitor polls as in daily
-/// use, but the hook command is empty, which leaves the adapter without a
-/// global integration: no `settings.json` change can be offered or made
-/// (`bench_services_offer_no_settings_edit` in `apps/server`). The consent
-/// store and the hook socket live in this run's temporary state and runtime
-/// folders.
+/// `ClaudeConfig::from_env` lookup as the server) so its monitor polls as in
+/// daily use, but `Composition::bench` gives it no hook command, which leaves
+/// it without a global integration: no `settings.json` change can be offered
+/// or made. `bench_services_offer_no_settings_edit` in `apps/server` tests
+/// that same constructor. The consent store and the hook socket live in this
+/// run's temporary state and runtime folders.
 fn services(cfg: &mut ServerConfig, runtime: &Path, state: &Path) -> anyhow::Result<()> {
     let Services {
         context,
@@ -389,13 +389,7 @@ fn services(cfg: &mut ServerConfig, runtime: &Path, state: &Path) -> anyhow::Res
         agent_events,
         hook_socket,
         integration_dir,
-    } = compose(&Composition {
-        runtime: runtime.to_path_buf(),
-        state: state.to_path_buf(),
-        claude: ClaudeConfig::from_env(Vec::new()),
-        on_failure: OnFailure::Fail,
-    })
-    .context("compose the server's services")?;
+    } = compose(&Composition::bench(runtime, state)).context("compose the server's services")?;
     cfg.context = context;
     cfg.agents = agents;
     cfg.agent_events = agent_events;

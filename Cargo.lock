@@ -1746,7 +1746,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
- "jetty-agents",
  "jetty-core",
  "jetty-persist",
  "jetty-platform",

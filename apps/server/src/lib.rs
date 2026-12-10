@@ -56,6 +56,32 @@ pub struct Composition {
     pub on_failure: OnFailure,
 }
 
+impl Composition {
+    /// `jetty-drainbench --services`'s composition: the runtime and state
+    /// folders given (the run's temporary ones), Claude Code's real config
+    /// folder from the environment (`ClaudeConfig::from_env`), no hook
+    /// command (so the agent host never offers or writes a `settings.json`
+    /// change) and [`OnFailure::Fail`].
+    #[must_use]
+    pub fn bench(runtime: &Path, state: &Path) -> Self {
+        Self::bench_with(runtime, state, ClaudeConfig::from_env(Vec::new()))
+    }
+
+    /// [`bench`](Self::bench) with Claude Code's config `claude`, whose hook
+    /// command it drops, whatever it is.
+    fn bench_with(runtime: &Path, state: &Path, claude: Option<ClaudeConfig>) -> Self {
+        Self {
+            runtime: runtime.to_path_buf(),
+            state: state.to_path_buf(),
+            claude: claude.map(|c| ClaudeConfig {
+                hook_command: Vec::new(),
+                ..c
+            }),
+            on_failure: OnFailure::Fail,
+        }
+    }
+}
+
 /// The composed services, for the matching `jetty_server::ServerConfig` fields.
 pub struct Services {
     /// Resolves terminals' contexts: the git provider.
@@ -211,17 +237,20 @@ mod tests {
     use jetty_core::AgentIntegration;
     use jetty_platform::listen_at;
 
-    fn bench(runtime: &Path, state: &Path, claude: Option<PathBuf>, on: OnFailure) -> Composition {
-        fs::create_dir_all(runtime).unwrap();
-        fs::create_dir_all(state).unwrap();
-        Composition {
-            runtime: runtime.to_path_buf(),
-            state: state.to_path_buf(),
-            claude: claude.map(|config_dir| ClaudeConfig {
-                config_dir,
-                hook_command: Vec::new(),
-            }),
-            on_failure: on,
+    /// Creates `base`/`run` and `base`/`state`; returns them.
+    fn folders(base: &Path, run: &str) -> (PathBuf, PathBuf) {
+        let (runtime, state) = (base.join(run), base.join("state"));
+        fs::create_dir_all(&runtime).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        (runtime, state)
+    }
+
+    /// Claude Code's config in `dir` as the server builds it: with a hook
+    /// command, which offers a `settings.json` change.
+    fn claude_at(dir: &Path) -> ClaudeConfig {
+        ClaudeConfig {
+            config_dir: dir.to_path_buf(),
+            hook_command: vec!["/opt/jetty/jetty-server".into(), "hook".into()],
         }
     }
 
@@ -237,9 +266,13 @@ mod tests {
         // Without Jetty's hooks: a file the server would offer to change.
         let original: &[u8] = br#"{"model":"opus","hooks":{}}"#;
         fs::write(&settings, original).unwrap();
-        let runtime = tmp.path().join("run");
-        let state = tmp.path().join("state");
-        let spec = bench(&runtime, &state, Some(claude.clone()), OnFailure::Fail);
+        let (runtime, state) = folders(tmp.path(), "run");
+        // The exact composition jetty-drainbench runs, given a Claude config
+        // that has a hook command: the bench drops it.
+        let spec = Composition::bench_with(&runtime, &state, Some(claude_at(&claude)));
+        let config = spec.claude.as_ref().expect("a Claude Code config");
+        assert_eq!(config.config_dir, claude);
+        assert_eq!(config.hook_command, Vec::<String>::new());
 
         // The agent host offers a change only for an adapter's global
         // integration (`Consent::offer`), and writes only that.
@@ -261,15 +294,15 @@ mod tests {
             );
         }
         // The check can see an offer: the server's hook command offers one, for this very file.
-        let server = spec.claude.clone().map(|c| ClaudeConfig {
-            hook_command: vec!["/opt/jetty/jetty-server".into(), "hook".into()],
-            ..c
-        });
-        assert!(registered_adapters(server).iter().any(|a| {
-            a.integration()
-                .and_then(AgentIntegration::global_integration)
-                .is_some_and(|g| Path::new(&g.path) == settings)
-        }));
+        assert!(
+            registered_adapters(Some(claude_at(&claude)))
+                .iter()
+                .any(|a| {
+                    a.integration()
+                        .and_then(AgentIntegration::global_integration)
+                        .is_some_and(|g| Path::new(&g.path) == settings)
+                })
+        );
 
         let services = compose(&spec).expect("the bench's services");
         assert_eq!(
@@ -293,31 +326,30 @@ mod tests {
         assert_eq!(names, ["settings.json"], "the config folder gained files");
 
         // No Claude Code config folder at all: the generic adapter alone.
-        let none = bench(&tmp.path().join("run-none"), &state, None, OnFailure::Fail);
+        let (run_none, _) = folders(tmp.path(), "run-none");
+        let none = Composition::bench_with(&run_none, &state, None);
+        assert_eq!(none.claude, None);
         assert_eq!(registered_adapters(none.claude.clone()).len(), 1);
         drop(compose(&none).expect("services without Claude Code"));
         // A config folder that does not exist is not created.
         let missing = tmp.path().join("no-claude");
-        let gone = bench(
-            &tmp.path().join("run-gone"),
-            &state,
-            Some(missing.clone()),
-            OnFailure::Fail,
-        );
+        let (missing_run, _) = folders(tmp.path(), "run-gone");
+        let gone = Composition::bench_with(&missing_run, &state, Some(claude_at(&missing)));
         drop(compose(&gone).expect("services with a missing config folder"));
         assert!(!missing.exists(), "the config folder was created");
 
         // A hook socket another server holds, under each policy.
-        let held = tmp.path().join("run-held");
-        fs::create_dir_all(&held).unwrap();
+        let (held, _) = folders(tmp.path(), "run-held");
         let _other = listen_at(&held.join(HOOK_SOCKET)).unwrap();
-        let claude_dir = Some(claude.clone());
-        let fail = bench(&held, &state, claude_dir.clone(), OnFailure::Fail);
+        let fail = Composition::bench_with(&held, &state, Some(claude_at(&claude)));
         assert!(
             compose(&fail).is_err(),
             "the bench runs without its hook socket"
         );
-        let lenient = bench(&held, &state, claude_dir, OnFailure::RunWithout);
+        let lenient = Composition {
+            on_failure: OnFailure::RunWithout,
+            ..fail
+        };
         let services = compose(&lenient).expect("the server runs without the hook socket");
         assert_eq!(services.hook_socket, None);
         drop(services);
@@ -333,15 +365,18 @@ mod tests {
     #[test]
     fn integration_folder_follows_the_failure_policy() {
         let tmp = tempfile::tempdir().unwrap();
-        let runtime = tmp.path().join("run");
-        let state = tmp.path().join("state");
-        let spec = bench(&runtime, &state, None, OnFailure::RunWithout);
+        let (runtime, state) = folders(tmp.path(), "run");
+        let spec = Composition {
+            on_failure: OnFailure::RunWithout,
+            ..Composition::bench_with(&runtime, &state, None)
+        };
         fs::write(runtime.join(SHELL_INTEGRATION), b"not a folder").unwrap();
         let services = compose(&spec).expect("the server runs without shell integration");
         assert!(services.integration_dir.is_none());
         assert!(services.hook_socket.is_some());
         drop(services);
-        let spec = bench(&tmp.path().join("run2"), &state, None, OnFailure::Fail);
+        let (run2, _) = folders(tmp.path(), "run2");
+        let spec = Composition::bench_with(&run2, &state, None);
         fs::write(spec.runtime.join(SHELL_INTEGRATION), b"not a folder").unwrap();
         assert!(compose(&spec).is_err());
     }
