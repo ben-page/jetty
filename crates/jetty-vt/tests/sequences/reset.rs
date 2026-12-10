@@ -215,3 +215,22 @@ fn decstr_keeps_text_position_and_other_modes() {
     assert!(t.modes().dec(DecMode::BracketedPaste));
     assert_eq!(t.kitty_flags().bits(), 1);
 }
+
+#[test]
+fn ris_keeps_the_synchronized_update_cap() {
+    use std::time::{Duration, Instant};
+
+    use crate::support::feed_at;
+
+    let mut t = terminal(10, 3);
+    let t0 = Instant::now();
+    feed_at(&mut t, b"\x1b[?2026h", t0);
+    feed_at(&mut t, b"\x1b[?2026h", t0 + Duration::from_millis(900));
+    // RIS ends the hold as `?2026l` does, so a begin in the same output cannot start a fresh cap (t0 + 2 s).
+    feed_at(
+        &mut t,
+        b"\x1bc\x1b[?2026h",
+        t0 + Duration::from_millis(1800),
+    );
+    assert_eq!(t.sync_deadline(), Some(t0 + Duration::from_secs(2)));
+}

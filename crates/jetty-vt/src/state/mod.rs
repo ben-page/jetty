@@ -64,7 +64,8 @@ impl State {
     /// their stack; the resource-backed modes ([`KEPT_BY_RIS`]); line numbering, which keeps rising. Everything else
     /// is as [`State::new`] makes it: both screens blank with the primary active and no scrollback, the other modes,
     /// the styles, the cursor style, `REP`'s character and the viewport at their defaults, and a synchronized update
-    /// ended. The destructuring names every field, so a field added to `State` must be placed here.
+    /// ended as `?2026l` ends it (the cap, an owed frame and the release count stay, so RIS cannot extend a hold).
+    /// The destructuring names every field, so a field added to `State` must be placed here.
     pub(crate) fn reset(&mut self) {
         let Self {
             config: _,
