@@ -2296,3 +2296,9 @@ fn the_new_backup_survives_pruning_behind_far_future_backups() {
         "the original's backup is kept: {saved:?}"
     );
 }
+
+#[test]
+fn the_memory_consent_store_meets_the_store_contract() {
+    use jetty_core::ports::store_conformance::{Retention, consent_store_conformance};
+    consent_store_conformance(MemStore::default, Retention::Keeps);
+}

@@ -73,3 +73,15 @@ pub(super) fn router() -> Router {
     )
     .expect("router")
 }
+
+#[cfg(test)]
+mod tests {
+    use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+
+    use super::NullStore;
+
+    #[test]
+    fn the_null_store_meets_the_store_contract() {
+        session_store_conformance(|| NullStore, Retention::Discards);
+    }
+}

@@ -328,6 +328,21 @@ mod tests {
     }
 
     #[test]
+    fn the_json_session_store_meets_the_store_contract() {
+        use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+        let mut dirs = Vec::new();
+        session_store_conformance(
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                let store = JsonSessionStore::new(dir.path());
+                dirs.push(dir);
+                store
+            },
+            Retention::Keeps,
+        );
+    }
+
+    #[test]
     fn store_missing_file_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(JsonSessionStore::new(dir.path()).load().unwrap(), vec![]);

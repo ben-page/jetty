@@ -13,5 +13,5 @@ thiserror.workspace = true
 workspace = true
 
 [features]
-# Exposes `agent::conformance`, the adapter contract suite, to adapter crates' tests.
+# Exposes `agent::conformance` and `ports::store_conformance`, the contract suites, to adapter crates' tests.
 conformance = []

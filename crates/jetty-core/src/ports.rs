@@ -8,6 +8,9 @@ use crate::context::{ContextFact, ContextKey, TerminalContext};
 use crate::ids::TerminalId;
 use crate::session::SessionRecord;
 
+#[cfg(any(test, feature = "conformance"))]
+pub mod store_conformance;
+
 /// The cause of a failed store operation, kept apart from the rest of the error so
 /// [`std::error::Error::source`] reaches it. Core stays pure, so it names no `std::io`
 /// or `PathBuf` type: the adapter boxes its own cause, and passes the path as text.

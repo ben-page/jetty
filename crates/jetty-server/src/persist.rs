@@ -142,6 +142,20 @@ mod tests {
     }
 
     #[test]
+    fn the_recording_store_meets_the_store_contract() {
+        use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+        session_store_conformance(
+            || {
+                let (store, _seen, _started, gate) = store();
+                // The first save blocks until the gate sends; open it before the suite runs.
+                gate.send(()).expect("pre-release");
+                store
+            },
+            Retention::Discards,
+        );
+    }
+
+    #[test]
     fn saves_coalesce_to_the_latest() {
         let (store, seen, started, gate) = store();
         let mut w = PersistWriter::spawn(Box::new(store)).expect("spawn");

@@ -62,6 +62,21 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn the_json_client_state_store_meets_the_store_contract() {
+        use jetty_core::ports::store_conformance::{Retention, client_state_store_conformance};
+        let mut dirs = Vec::new();
+        client_state_store_conformance(
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                let store = JsonClientStateStore::new(dir.path());
+                dirs.push(dir);
+                store
+            },
+            Retention::Keeps,
+        );
+    }
+
+    #[test]
     fn client_state_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = JsonClientStateStore::new(dir.path());

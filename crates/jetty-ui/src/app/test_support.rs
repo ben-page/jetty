@@ -608,6 +608,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_test_store_meets_the_store_contract() {
+        use jetty_core::ports::store_conformance::{Retention, client_state_store_conformance};
+        client_state_store_conformance(|| NoStore, Retention::Discards);
+    }
+
+    #[test]
     fn a_test_app_is_settled_over_the_panes_layer() {
         let mut app = ClientApp::for_test();
         let mid = AREA.center();

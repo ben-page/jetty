@@ -239,6 +239,12 @@ fn rerun_preloaded_in(
     (scripts, home, server, c, t)
 }
 
+#[test]
+fn the_preloaded_store_meets_the_store_contract() {
+    use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+    session_store_conformance(|| Preloaded("make".into()), Retention::Discards);
+}
+
 /// [`rerun_preloaded_in`] for bash, with `bashrc` as its `.bashrc`.
 fn rerun_preloaded(command: &str, bashrc: &str) -> (TempDir, TempDir, TestServer, TestClient, u64) {
     rerun_preloaded_in("bash", command, &[(".bashrc", bashrc)])
