@@ -225,8 +225,8 @@ impl Waker {
     }
 
     /// True once [`wake`](Self::wake) has been called.
-    #[must_use]
-    pub fn is_woken(&self) -> bool {
+    #[cfg(test)]
+    fn is_woken(&self) -> bool {
         matches!(poll_readable(&self.0, Some(Duration::ZERO)), Ok(true))
     }
 }
