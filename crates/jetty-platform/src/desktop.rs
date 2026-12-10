@@ -54,10 +54,14 @@ impl MonospaceQuery {
                 let families = connect().map_or_else(
                     |_| Vec::new(),
                     |c| {
-                        let families = monospace_families(
-                            &c,
-                            deadline.saturating_duration_since(Instant::now()),
-                        );
+                        // A connect that took the whole limit reads nothing: the answer would be late,
+                        // and the call could start the portal for nobody.
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        let families = if left.is_zero() {
+                            Vec::new()
+                        } else {
+                            monospace_families(&c, left)
+                        };
                         c.close();
                         families
                     },
@@ -74,8 +78,11 @@ impl MonospaceQuery {
     /// The family names the desktop's monospace font gives, in the order to try them (see `pango::families`):
     /// blocks until the thread answers or the deadline passes. Empty, "no answer", when there is no session bus,
     /// no portal or no such setting, when the setting is not a string or names no family, or when the answer is
-    /// late. A late thread is left to finish alone: each of its steps is bounded (`jetty-dbus`'s handshake limit,
-    /// then the read's own limit), and it closes its connection when it does.
+    /// late. A late thread is left to finish alone and closes its connection when it does. Its connect has no limit
+    /// (a Unix socket connect blocks while a frozen bus's backlog is full), each read of the handshake waits up to
+    /// `jetty-dbus`'s 10 s, and the setting's read waits only for what remains of the limit. So a thread may stay
+    /// parked, at most one per window process (the query runs once, at window start); it holds no lock and
+    /// nobody waits for it.
     pub(crate) fn answer(self) -> Vec<String> {
         let Some(rx) = self.answer else {
             return Vec::new();
@@ -199,6 +206,35 @@ mod tests {
             "gave up after {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_connect_that_takes_the_whole_limit_reads_nothing() {
+        let bus = FakeBus::new();
+        let (_peer, c) = portal_with(&bus, Value::Str("Hack 10".into()));
+        let closed = c.closed();
+        let limit = Duration::from_millis(50);
+        let query = MonospaceQuery::start_with(
+            move || {
+                std::thread::sleep(limit * 2);
+                Ok(c)
+            },
+            limit,
+        );
+        assert_eq!(query.answer(), NONE);
+        // The thread closes its connection once it has decided.
+        let ended = closed.recv_timeout(WAIT);
+        assert!(matches!(&ended, Err(e) if e.is_disconnected()), "{ended:?}");
+        // A call written before the close reaches the bus's log within moments; give it 500 ms.
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until {
+            let asked = bus
+                .log()
+                .iter()
+                .any(|m| m.member.as_deref() == Some("ReadOne"));
+            assert!(!asked, "ReadOne was sent with no time left");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
