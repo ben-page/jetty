@@ -40,6 +40,7 @@ impl a::EventListener for Listener {
     }
 }
 
+/// `alacritty_terminal` driven like the other engines.
 pub struct Alacritty {
     term: a::Term<Listener>,
     parser: a::Processor,
@@ -47,6 +48,8 @@ pub struct Alacritty {
 }
 
 impl Alacritty {
+    /// An engine of this size and scrollback.
+    #[must_use]
     pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
         let config = a::Config {
             scrolling_history: scrollback,

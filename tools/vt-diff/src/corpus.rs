@@ -38,6 +38,7 @@ fn c(name: &str, cols: usize, rows: usize, s: &str) -> Case {
     Case::bytes(name, cols, rows, s.as_bytes().to_vec())
 }
 
+/// The built-in differential corpus, in a fixed order.
 #[allow(clippy::too_many_lines)] // a table of cases
 pub fn builtin() -> Vec<Case> {
     let mut v = vec![

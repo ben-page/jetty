@@ -1,7 +1,10 @@
-//! What each engine can express: a case using more than an engine offers is not supported on it,
-//! rather than silently passing or failing.
+//! The foreign engines: `alacritty_terminal` and `rio-vt` as engines under test, and what they cannot
+//! express. This is the one place the conformance runner, the measurements and the ratchet learn of
+//! them; everything else reaches an engine through [`EngineUnderTest`].
 
-use super::EngineKind;
+use crate::SCROLLBACK;
+use crate::conformance::EngineUnderTest;
+use crate::engine::{Alacritty, Engine, JettyVt, Rio};
 use crate::spec::{ATTR_NAMES, OutputExpect, SpecCase, SpecStep};
 
 /// Attribute names rio-vt and alacritty can report: the first nine of [`ATTR_NAMES`].
@@ -10,16 +13,61 @@ const BASIC_ATTRS: usize = 9;
 /// The events rio-vt and alacritty report: the first word of an event's text.
 const BASIC_EVENTS: [&str; 3] = ["bell", "title", "title-reset"];
 
+/// An engine a case runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineKind {
+    /// `alacritty_terminal`.
+    Alacritty,
+    /// `rio-vt`.
+    Rio,
+    /// `jetty-vt`, the engine under development.
+    JettyVt,
+}
+
 impl EngineKind {
-    /// Whether the engine can run `case`.
-    ///
-    /// # Errors
-    ///
+    /// Every engine.
+    pub const ALL: [EngineKind; 3] = [EngineKind::Alacritty, EngineKind::Rio, EngineKind::JettyVt];
+
+    /// The engine's name as printed in reports and written in `known-failures.toml`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            EngineKind::Alacritty => "alacritty",
+            EngineKind::Rio => "rio",
+            EngineKind::JettyVt => "jetty-vt",
+        }
+    }
+}
+
+/// Every engine, boxed for the runner.
+#[must_use]
+pub fn all() -> Vec<Box<dyn EngineUnderTest>> {
+    EngineKind::ALL
+        .into_iter()
+        .map(|kind| Box::new(kind) as Box<dyn EngineUnderTest>)
+        .collect()
+}
+
+impl EngineUnderTest for EngineKind {
+    fn name(&self) -> &str {
+        EngineKind::name(*self)
+    }
+
     /// Names the first step, setting or expectation the engine cannot express.
-    pub fn supports(self, case: &SpecCase) -> Result<(), String> {
+    fn supports(&self, case: &SpecCase) -> Result<(), String> {
         match self {
             EngineKind::JettyVt => Ok(()),
             EngineKind::Alacritty | EngineKind::Rio => basic_engine_supports(case),
+        }
+    }
+
+    fn build(&self, case: &SpecCase) -> Box<dyn Engine> {
+        let (cols, rows) = (case.cols, case.rows);
+        let scrollback = case.config.scrollback.unwrap_or(SCROLLBACK);
+        match self {
+            EngineKind::Alacritty => Box::new(Alacritty::new(cols, rows, scrollback)),
+            EngineKind::Rio => Box::new(Rio::new(cols, rows, scrollback)),
+            EngineKind::JettyVt => Box::new(JettyVt::for_case(case)),
         }
     }
 }

@@ -7,20 +7,21 @@
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
 pub mod conformance;
-mod corpus;
-mod engine;
+pub mod corpus;
+pub mod engine;
 pub mod gate;
 pub mod inventory;
 pub mod measure;
+pub mod reference;
 pub mod spec;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use conformance::EngineKind;
 pub use corpus::{Case, Step};
 use engine::{Engine, Snap};
+use reference::EngineKind;
 
 /// Scrollback lines both engines keep.
 pub const SCROLLBACK: usize = 10_000;
@@ -237,7 +238,7 @@ fn run_both(case: &Case) -> (engine::Alacritty, engine::Rio) {
 #[must_use]
 pub fn compare(case: &Case) -> Vec<String> {
     let (a, r) = run_both(case);
-    Snap::diff(&a.snap(), &r.snap())
+    Snap::diff(&a.snap(), &r.snap(), "alacritty", "rio")
 }
 
 /// Runs the built-in corpus; each case name with its difference lines (empty: the engines agree).

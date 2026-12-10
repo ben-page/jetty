@@ -17,9 +17,9 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use vt_diff::Command;
-use vt_diff::conformance::EngineKind;
 use vt_diff::gate::{self, Build, GateInput, Machine};
 use vt_diff::measure;
+use vt_diff::reference::{self, EngineKind};
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,7 +29,7 @@ fn main() -> Result<ExitCode> {
         Command::Dump(case) => print!("{}", vt_diff::dump(&case)?),
         Command::Mem(kind) => mem(kind)?,
         Command::Fingerprint(kind) => {
-            for (name, hash) in measure::fingerprints(kind) {
+            for (name, hash) in measure::fingerprints(&kind) {
                 println!("{name} {hash:016x}");
             }
         }
@@ -87,21 +87,24 @@ fn fuzz(seed: u64, n: usize) {
 
 fn bench() {
     println!("case                  alacritty MiB/s   rio MiB/s   jetty-vt MiB/s   jetty-vt/rio");
-    for row in vt_diff::measure::bench() {
+    for row in vt_diff::measure::bench(&reference::all()) {
         println!(
             "{:<22}{:>15.1}{:>12.1}{:>17.1}{:>15.2}",
             row.name,
-            row.alacritty,
-            row.rio,
-            row.jetty_vt,
-            row.jetty_vt / row.rio
+            row.rate("alacritty"),
+            row.rate("rio"),
+            row.rate("jetty-vt"),
+            row.rate("jetty-vt") / row.rate("rio")
         );
     }
 }
 
 fn mem(kind: EngineKind) -> Result<()> {
-    let report = vt_diff::measure::mem(kind)?;
-    println!("{}", vt_diff::measure::format_mem_line(kind, &report));
+    let report = vt_diff::measure::mem(&kind)?;
+    println!(
+        "{}",
+        vt_diff::measure::format_mem_line(kind.name(), &report)
+    );
     Ok(())
 }
 
@@ -111,8 +114,8 @@ fn gate(rounds: NonZeroUsize) -> Result<ExitCode> {
     let (mut aa, mut ab, mut rio_kib, mut jetty_kib) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     if build == Build::Release {
-        aa = measure::bench_ab(EngineKind::Rio, EngineKind::Rio, rounds);
-        ab = measure::bench_ab(EngineKind::Rio, EngineKind::JettyVt, rounds);
+        aa = measure::bench_ab(&EngineKind::Rio, &EngineKind::Rio, rounds);
+        ab = measure::bench_ab(&EngineKind::Rio, &EngineKind::JettyVt, rounds);
         for run in 0..gate::MEM_RUNS {
             let order = if run % 2 == 0 {
                 [EngineKind::Rio, EngineKind::JettyVt]
@@ -152,9 +155,9 @@ fn mem_in_child(kind: EngineKind) -> Result<u64> {
     if !output.status.success() {
         bail!("`mem {}` failed ({}): {stdout}", kind.name(), output.status);
     }
-    match measure::parse_mem_line(stdout.trim_end()) {
-        Some((reported, kib)) if reported == kind => Ok(kib),
-        _ => bail!(
+    match measure::parse_mem_line(stdout.trim_end(), kind.name()) {
+        Some(kib) => Ok(kib),
+        None => bail!(
             "`mem {}` printed an unexpected line: {stdout:?}",
             kind.name()
         ),
@@ -163,25 +166,25 @@ fn mem_in_child(kind: EngineKind) -> Result<u64> {
 
 fn conformance() -> Result<()> {
     let cases = vt_diff::spec::load_dir(Path::new(vt_diff::CORPUS_DIR))?;
-    let results = vt_diff::conformance::run(&cases);
+    let results = vt_diff::conformance::run(&cases, &reference::all());
     for r in &results {
         if r.failures.is_empty() {
             println!("PASS  {}", r.name);
         } else {
-            let engines: Vec<&str> = r.failures.iter().map(|(e, _)| e.name()).collect();
+            let engines: Vec<&str> = r.failures.iter().map(|(e, _)| e.as_str()).collect();
             println!("FAIL  {}  ({})", r.name, engines.join(", "));
             for (engine, mismatches) in &r.failures {
                 for m in mismatches {
-                    println!("        {}: {m}", engine.name());
+                    println!("        {engine}: {m}");
                 }
             }
         }
     }
-    let passing = |engine: EngineKind| results.iter().filter(|r| r.passes(engine)).count();
+    let passing = |engine: EngineKind| results.iter().filter(|r| r.passes(engine.name())).count();
     let unsupported = |engine: EngineKind| {
         results
             .iter()
-            .filter(|r| r.unsupported.iter().any(|(e, _)| *e == engine))
+            .filter(|r| r.unsupported.iter().any(|(e, _)| e == engine.name()))
             .count()
     };
     println!(

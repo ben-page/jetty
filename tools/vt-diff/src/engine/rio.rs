@@ -30,6 +30,7 @@ impl r::EventListener for Listener {
     }
 }
 
+/// `rio-vt` driven like the other engines.
 pub struct Rio {
     term: r::Crosswords<Listener>,
     parser: r::Processor,
@@ -37,6 +38,8 @@ pub struct Rio {
 }
 
 impl Rio {
+    /// An engine of this size and scrollback.
+    #[must_use]
     pub fn new(cols: usize, rows: usize, scrollback: usize) -> Self {
         let size = r::CrosswordsSize::new(cols, rows);
         let output = SharedOutput::default();

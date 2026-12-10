@@ -5,9 +5,10 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::conformance::EngineKind;
-use crate::engine::{self, Engine};
-use crate::{Error, SCROLLBACK, corpus};
+use crate::conformance::EngineUnderTest;
+use crate::engine::Engine;
+use crate::spec::{CaseConfig, Expect, SpecCase};
+use crate::{Error, corpus};
 
 /// The grid every measurement runs on, columns by rows.
 pub const GRID: (usize, usize) = (103, 28);
@@ -23,29 +24,38 @@ pub fn payloads() -> Vec<(&'static str, Vec<u8>)> {
 
 /// One engine, built at the measurement grid and scrollback, fed bytes.
 pub struct Feeder {
-    kind: EngineKind,
+    name: String,
     engine: Box<dyn Engine>,
 }
 
 impl fmt::Debug for Feeder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Feeder")
-            .field("kind", &self.kind)
+            .field("engine", &self.name)
             .finish_non_exhaustive()
     }
 }
 
 impl Feeder {
-    /// A fresh engine of `kind`.
+    /// A fresh engine of `engine`'s kind, with the default scrollback.
     #[must_use]
-    pub fn new(kind: EngineKind) -> Self {
+    pub fn new(engine: &dyn EngineUnderTest) -> Self {
         let (cols, rows) = GRID;
-        let engine: Box<dyn Engine> = match kind {
-            EngineKind::Alacritty => Box::new(engine::Alacritty::new(cols, rows, SCROLLBACK)),
-            EngineKind::Rio => Box::new(engine::Rio::new(cols, rows, SCROLLBACK)),
-            EngineKind::JettyVt => Box::new(engine::JettyVt::new(cols, rows, SCROLLBACK)),
+        let case = SpecCase {
+            name: "measure".to_owned(),
+            covers: Vec::new(),
+            cols,
+            rows,
+            steps: Vec::new(),
+            expect: Expect::default(),
+            config: CaseConfig::default(),
+            sources: Vec::new(),
+            principle: 0,
         };
-        Self { kind, engine }
+        Self {
+            name: engine.name().to_owned(),
+            engine: engine.build(&case),
+        }
     }
 
     /// Feeds `bytes` to the engine.
@@ -63,13 +73,13 @@ impl Feeder {
     }
 }
 
-/// The fingerprint of every payload on a fresh engine of `kind`, fed the payload once.
+/// The fingerprint of every payload on a fresh `engine`, fed the payload once.
 #[must_use]
-pub fn fingerprints(kind: EngineKind) -> Vec<(&'static str, u64)> {
+pub fn fingerprints(engine: &dyn EngineUnderTest) -> Vec<(&'static str, u64)> {
     payloads()
         .into_iter()
         .map(|(name, payload)| {
-            let mut feeder = Feeder::new(kind);
+            let mut feeder = Feeder::new(engine);
             feeder.feed(&payload);
             (name, feeder.fingerprint())
         })
@@ -102,25 +112,32 @@ impl fmt::Write for Fnv1a {
 pub struct BenchRow {
     /// Payload name.
     pub name: &'static str,
-    /// `alacritty_terminal`, MiB/s.
-    pub alacritty: f64,
-    /// `rio-vt`, MiB/s.
-    pub rio: f64,
-    /// `jetty-vt`, MiB/s.
-    pub jetty_vt: f64,
+    /// Each engine's name and parse throughput, MiB/s, in the order the engines were given.
+    pub rates: Vec<(String, f64)>,
 }
 
-/// Parse throughput on the Plan B payloads, every engine (best of seven rounds).
+impl BenchRow {
+    /// `engine`'s throughput, MiB/s; NaN when the engine was not measured.
+    #[must_use]
+    pub fn rate(&self, engine: &str) -> f64 {
+        self.rates
+            .iter()
+            .find(|(name, _)| name == engine)
+            .map_or(f64::NAN, |(_, rate)| *rate)
+    }
+}
+
+/// Parse throughput on the Plan B payloads, every engine given (best of seven rounds).
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // payload sizes are far below 2^52
-pub fn bench() -> Vec<BenchRow> {
+pub fn bench(engines: &[Box<dyn EngineUnderTest>]) -> Vec<BenchRow> {
     const ROUNDS: usize = 7;
     let mut rows = Vec::new();
     for (name, payload) in payloads() {
         let mib = payload.len() as f64 / (1024.0 * 1024.0);
         // Warm first: fills scrollback so every round measures the steady state.
-        let best = |kind: EngineKind| {
-            let mut feeder = Feeder::new(kind);
+        let best = |engine: &dyn EngineUnderTest| {
+            let mut feeder = Feeder::new(engine);
             feeder.feed(&payload);
             let mut best = f64::MAX;
             for _ in 0..ROUNDS {
@@ -132,9 +149,10 @@ pub fn bench() -> Vec<BenchRow> {
         };
         rows.push(BenchRow {
             name,
-            alacritty: best(EngineKind::Alacritty),
-            rio: best(EngineKind::Rio),
-            jetty_vt: best(EngineKind::JettyVt),
+            rates: engines
+                .iter()
+                .map(|e| (e.name().to_owned(), best(e.as_ref())))
+                .collect(),
         });
     }
     rows
@@ -257,7 +275,11 @@ impl AbRow {
 
 /// Times `b` against the baseline `a` on every Plan B payload, `rounds` interleaved rounds each.
 #[must_use]
-pub fn bench_ab(a: EngineKind, b: EngineKind, rounds: NonZeroUsize) -> Vec<AbRow> {
+pub fn bench_ab(
+    a: &dyn EngineUnderTest,
+    b: &dyn EngineUnderTest,
+    rounds: NonZeroUsize,
+) -> Vec<AbRow> {
     bench_ab_on(&payloads(), a, b, rounds, FEEDS_PER_SAMPLE)
 }
 
@@ -265,8 +287,8 @@ pub fn bench_ab(a: EngineKind, b: EngineKind, rounds: NonZeroUsize) -> Vec<AbRow
 /// `a` goes first on odd rounds (counting from 1) and `b` on even ones, so drift and cache warmth hit both.
 fn bench_ab_on(
     payloads: &[(&'static str, Vec<u8>)],
-    a: EngineKind,
-    b: EngineKind,
+    a: &dyn EngineUnderTest,
+    b: &dyn EngineUnderTest,
     rounds: NonZeroUsize,
     feeds_per_sample: usize,
 ) -> Vec<AbRow> {
@@ -327,13 +349,13 @@ impl MemReport {
 ///
 /// # Errors
 /// [`Error::ReadRss`] or [`Error::NoRss`] when the resident set size cannot be read.
-pub fn mem(kind: EngineKind) -> Result<MemReport, Error> {
+pub fn mem(engine: &dyn EngineUnderTest) -> Result<MemReport, Error> {
     let mut payload = Vec::new();
     for i in 1..=MEM_LINES {
         payload.extend_from_slice(format!("{i}\r\n").as_bytes());
     }
     let before = rss_kib()?;
-    let mut feeder = Feeder::new(kind);
+    let mut feeder = Feeder::new(engine);
     feeder.feed(&payload);
     let after = rss_kib()?;
     std::hint::black_box(feeder);
@@ -342,24 +364,26 @@ pub fn mem(kind: EngineKind) -> Result<MemReport, Error> {
 
 /// The line `vt-diff mem <engine>` prints, which `parse_mem_line` reads back.
 #[must_use]
-pub fn format_mem_line(kind: EngineKind, report: &MemReport) -> String {
+pub fn format_mem_line(engine: &str, report: &MemReport) -> String {
     format!(
         "{}: rss before {} KiB, after {} KiB, engine ~{} KiB",
-        kind.name(),
+        engine,
         report.before,
         report.after,
         report.engine_kib()
     )
 }
 
-/// The engine and its memory (KiB) from a line `format_mem_line` wrote; `None` for any other text.
+/// The memory (KiB) of `engine` from a line `format_mem_line` wrote; `None` for any other text,
+/// including a line for another engine.
 #[must_use]
-pub fn parse_mem_line(line: &str) -> Option<(EngineKind, u64)> {
+pub fn parse_mem_line(line: &str, engine: &str) -> Option<u64> {
     let (name, rest) = line.split_once(": rss before ")?;
-    let kind = EngineKind::ALL.into_iter().find(|k| k.name() == name)?;
-    let (_, engine) = rest.split_once(", engine ~")?;
-    let kib = engine.strip_suffix(" KiB")?.parse().ok()?;
-    Some((kind, kib))
+    if name != engine {
+        return None;
+    }
+    let (_, kib) = rest.split_once(", engine ~")?;
+    kib.strip_suffix(" KiB")?.parse().ok()
 }
 
 fn rss_kib() -> Result<u64, Error> {
@@ -375,11 +399,12 @@ fn rss_kib() -> Result<u64, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reference::EngineKind;
 
     #[test]
     fn feeder_builds_every_engine() {
         for kind in EngineKind::ALL {
-            Feeder::new(kind).feed(b"ab\r\n");
+            Feeder::new(&kind).feed(b"ab\r\n");
         }
     }
 
@@ -410,13 +435,20 @@ mod tests {
         };
         for kind in EngineKind::ALL {
             assert_eq!(
-                parse_mem_line(&format_mem_line(kind, &report)),
-                Some((kind, 8_700))
+                parse_mem_line(&format_mem_line(kind.name(), &report), kind.name()),
+                Some(8_700)
             );
         }
         assert_eq!(
-            format_mem_line(EngineKind::Rio, &report),
+            format_mem_line("rio", &report),
             "rio: rss before 100 KiB, after 8800 KiB, engine ~8700 KiB"
+        );
+        assert_eq!(
+            parse_mem_line(
+                "rio: rss before 1 KiB, after 2 KiB, engine ~1 KiB",
+                "jetty-vt"
+            ),
+            None
         );
     }
 
@@ -428,7 +460,7 @@ mod tests {
             "vim: rss before 1 KiB, after 2 KiB, engine ~1 KiB",
             "rio: rss before 1 KiB, after 2 KiB, engine ~x KiB",
         ] {
-            assert_eq!(parse_mem_line(line), None, "{line:?}");
+            assert_eq!(parse_mem_line(line, "rio"), None, "{line:?}");
         }
     }
 
@@ -451,7 +483,7 @@ mod tests {
     #[test]
     fn fingerprint_changes_with_the_screen_and_repeats_without() {
         let fed = |bytes: &[u8]| {
-            let mut feeder = Feeder::new(EngineKind::JettyVt);
+            let mut feeder = Feeder::new(&EngineKind::JettyVt);
             feeder.feed(bytes);
             feeder.fingerprint()
         };
@@ -543,7 +575,7 @@ mod tests {
             (EngineKind::Rio, EngineKind::JettyVt),
             (EngineKind::Rio, EngineKind::Rio),
         ] {
-            let rows = bench_ab_on(&payloads, a, b, n(3), 1);
+            let rows = bench_ab_on(&payloads, &a, &b, n(3), 1);
             let names: Vec<_> = rows.iter().map(|r| r.payload).collect();
             assert_eq!(names, ["x", "y"]);
             for row in &rows {

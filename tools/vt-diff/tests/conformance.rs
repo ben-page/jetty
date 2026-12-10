@@ -1,14 +1,15 @@
 //! The conformance corpus: its cases name inventory rows, and the engines fail exactly the cases
 //! `known-failures.toml` lists.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use vt_diff::conformance::{
-    EngineKind, KNOWN_FAILURES_FILE, NOT_ENGINE_FILE, load_known_failures, load_not_engine, run,
-    uncovered_v1,
+    EngineUnderTest, KNOWN_FAILURES_FILE, NOT_ENGINE_FILE, audit, load_known_failures,
+    load_not_engine, run, uncovered_v1,
 };
 use vt_diff::inventory::{INVENTORY, Tier, parse};
+use vt_diff::reference::{self, EngineKind};
 use vt_diff::spec::{SpecCase, load_dir};
 
 fn corpus_dir() -> PathBuf {
@@ -70,45 +71,11 @@ fn covers_name_inventory_keys() -> anyhow::Result<()> {
 #[test]
 fn failures_match_known_failures() -> anyhow::Result<()> {
     let cases = corpus()?;
-    let names: BTreeSet<&str> = cases.iter().map(|c| c.name.as_str()).collect();
     let text = std::fs::read_to_string(corpus_dir().join(KNOWN_FAILURES_FILE))?;
     let known = load_known_failures(&text)?;
-
-    let mut problems = Vec::new();
-    let mut listed = BTreeSet::new();
-    for f in &known {
-        if f.reason.trim().is_empty() {
-            problems.push(format!("{} {}: empty reason", f.engine, f.case));
-        }
-        if !names.contains(f.case.as_str()) {
-            problems.push(format!("{} {}: no such case", f.engine, f.case));
-        }
-        if !listed.insert((f.engine.clone(), f.case.clone())) {
-            problems.push(format!("{} {}: listed twice", f.engine, f.case));
-        }
-    }
-
-    let failing: BTreeMap<(String, String), Vec<String>> = run(&cases)
-        .into_iter()
-        .flat_map(|r| {
-            r.failures
-                .into_iter()
-                .map(move |(e, m)| ((e.name().to_owned(), r.name.clone()), m))
-        })
-        .collect();
-    for ((engine, case), mismatches) in &failing {
-        if !listed.contains(&(engine.clone(), case.clone())) {
-            problems.push(format!(
-                "unexpected failure: {engine} {case}: {}",
-                mismatches.join("; ")
-            ));
-        }
-    }
-    for (engine, case) in &listed {
-        if !failing.contains_key(&(engine.clone(), case.clone())) {
-            problems.push(format!("stale entry: {engine} {case} now passes"));
-        }
-    }
+    let engines = reference::all();
+    let names: Vec<&str> = engines.iter().map(|e| e.name()).collect();
+    let problems = audit(&known, &run(&cases, &engines), &names);
     assert!(
         problems.is_empty(),
         "{} problem(s):\n  {}",

@@ -1,12 +1,12 @@
 //! The ratchets over the corpus: known failures per engine, rows that are not the engine's, and
 //! the v1 inventory rows no case covers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
 
-use super::EngineKind;
+use super::CaseResult;
 use crate::Error;
 use crate::inventory::{self, INVENTORY, Row, Tier};
 use crate::spec::{self, SpecCase};
@@ -21,7 +21,7 @@ pub const NOT_ENGINE_FILE: &str = "not-engine.toml";
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KnownFailure {
-    /// The engine's [`EngineKind::name`].
+    /// The engine's [`EngineUnderTest::name`](super::EngineUnderTest::name).
     pub engine: String,
     /// The case name.
     pub case: String,
@@ -41,7 +41,7 @@ struct RawKnownFailures {
 /// # Errors
 ///
 /// Returns [`Error::Spec`] (file `known-failures.toml`) for malformed TOML, a missing or
-/// unknown field, an empty reason, or an engine that is not one of [`EngineKind::ALL`].
+/// unknown field or an empty reason. Whether the engine exists is [`audit`]'s question.
 pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
     let err = |message: String| Error::Spec {
         file: KNOWN_FAILURES_FILE.to_owned(),
@@ -55,14 +55,56 @@ pub fn load_known_failures(toml: &str) -> Result<Vec<KnownFailure>, Error> {
                 f.case, f.engine
             )));
         }
-        if !EngineKind::ALL.iter().any(|e| e.name() == f.engine) {
-            return Err(err(format!(
-                "case {:?}: unknown engine {:?}",
-                f.case, f.engine
-            )));
-        }
     }
     Ok(raw.failure)
+}
+
+/// What is wrong between the known-failures list and a run of the corpus, one line per problem: an entry
+/// with an empty reason, for no case, for an engine not in `engines`, or listed twice; a failure
+/// the list does not name; an entry whose case now passes. Empty when the list is exactly right.
+///
+/// `results` is a run of the whole corpus, so its case names are the corpus's.
+#[must_use]
+pub fn audit(known: &[KnownFailure], results: &[CaseResult], engines: &[&str]) -> Vec<String> {
+    let cases: BTreeSet<&str> = results.iter().map(|r| r.name.as_str()).collect();
+    let mut problems = Vec::new();
+    let mut listed = BTreeSet::new();
+    for f in known {
+        if f.reason.trim().is_empty() {
+            problems.push(format!("{} {}: empty reason", f.engine, f.case));
+        }
+        if !cases.contains(f.case.as_str()) {
+            problems.push(format!("{} {}: no such case", f.engine, f.case));
+        }
+        if !engines.contains(&f.engine.as_str()) {
+            problems.push(format!("{} {}: unknown engine", f.engine, f.case));
+        }
+        if !listed.insert((f.engine.as_str(), f.case.as_str())) {
+            problems.push(format!("{} {}: listed twice", f.engine, f.case));
+        }
+    }
+    let failing: BTreeMap<(&str, &str), &[String]> = results
+        .iter()
+        .flat_map(|r| {
+            r.failures
+                .iter()
+                .map(move |(engine, m)| ((engine.as_str(), r.name.as_str()), m.as_slice()))
+        })
+        .collect();
+    for ((engine, case), mismatches) in &failing {
+        if !listed.contains(&(*engine, *case)) {
+            problems.push(format!(
+                "unexpected failure: {engine} {case}: {}",
+                mismatches.join("; ")
+            ));
+        }
+    }
+    for (engine, case) in &listed {
+        if engines.contains(engine) && !failing.contains_key(&(*engine, *case)) {
+            problems.push(format!("stale entry: {engine} {case} now passes"));
+        }
+    }
+    problems
 }
 
 #[derive(Deserialize)]
@@ -162,7 +204,6 @@ reason = "does something else"
         );
         assert_eq!(load_known_failures("# only a comment\n").unwrap(), vec![]);
         for bad in [
-            doc.replace("\"rio\"", "\"xterm\""),
             doc.replace("reason =", "why ="),
             doc.replace("case = \"c\"\n", ""),
             doc.replace("does something else", " "),
@@ -197,6 +238,62 @@ reason = "does something else"
         assert_eq!(
             load_not_engine("[[row]]\nkey = \"A\"\nreason = \"r\"\n").unwrap(),
             ["A"]
+        );
+    }
+
+    fn known(engine: &str, case: &str, reason: &str) -> KnownFailure {
+        KnownFailure {
+            engine: engine.into(),
+            case: case.into(),
+            reason: reason.into(),
+        }
+    }
+
+    fn failing_on(name: &str, engines: &[&str]) -> CaseResult {
+        CaseResult {
+            name: name.into(),
+            failures: engines
+                .iter()
+                .map(|e| ((*e).to_owned(), vec!["m1".to_owned(), "m2".to_owned()]))
+                .collect(),
+            unsupported: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn audit_names_every_kind_of_problem() {
+        let list = [
+            known("rio", "both", "r"),
+            known("rio", "twice", "r"),
+            known("rio", "twice", "r"),
+            known("rio", "ghost", "r"),
+            known("rio", "blank", " "),
+            known("rio", "fine", "r"),
+            known("xterm", "both", "r"),
+        ];
+        let results = [
+            failing_on("both", &["rio", "alacritty"]),
+            failing_on("twice", &["rio"]),
+            failing_on("blank", &["rio"]),
+            failing_on("fine", &[]),
+        ];
+        assert_eq!(
+            audit(&list, &results, &["alacritty", "rio"]),
+            [
+                "rio twice: listed twice",
+                "rio ghost: no such case",
+                "rio blank: empty reason",
+                "xterm both: unknown engine",
+                "unexpected failure: alacritty both: m1; m2",
+                "stale entry: rio fine now passes",
+                "stale entry: rio ghost now passes",
+            ]
+        );
+        let clean = [known("rio", "twice", "r")];
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            audit(&clean, &[failing_on("twice", &["rio"])], &["rio"]),
+            none
         );
     }
 }

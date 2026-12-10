@@ -3,52 +3,29 @@
 mod compare;
 mod observe;
 mod ratchet;
-mod support;
 
-use crate::SCROLLBACK;
-use crate::engine::{Alacritty, Engine, JettyVt, Rio};
+use crate::engine::Engine;
 use crate::spec::SpecCase;
 
 pub use ratchet::{
-    KNOWN_FAILURES_FILE, KnownFailure, NOT_ENGINE_FILE, load_known_failures, load_not_engine,
-    uncovered_in, uncovered_v1,
+    KNOWN_FAILURES_FILE, KnownFailure, NOT_ENGINE_FILE, audit, load_known_failures,
+    load_not_engine, uncovered_in, uncovered_v1,
 };
 
-/// An engine a case runs on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EngineKind {
-    /// `alacritty_terminal`.
-    Alacritty,
-    /// `rio-vt`.
-    Rio,
-    /// `jetty-vt`, the engine under development.
-    JettyVt,
-}
-
-impl EngineKind {
-    /// Every engine.
-    pub const ALL: [EngineKind; 3] = [EngineKind::Alacritty, EngineKind::Rio, EngineKind::JettyVt];
-
+/// An engine a case runs on. The runner, the measurements and the ratchet know engines only by this.
+pub trait EngineUnderTest {
     /// The engine's name as printed in reports and written in `known-failures.toml`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            EngineKind::Alacritty => "alacritty",
-            EngineKind::Rio => "rio",
-            EngineKind::JettyVt => "jetty-vt",
-        }
-    }
+    fn name(&self) -> &str;
+
+    /// Whether the engine can run `case`.
+    ///
+    /// # Errors
+    ///
+    /// Names the first step, setting or expectation the engine cannot express.
+    fn supports(&self, case: &SpecCase) -> Result<(), String>;
 
     /// An engine of the case's size, with the settings the case asks for.
-    fn build(self, case: &SpecCase) -> Box<dyn Engine> {
-        let (cols, rows) = (case.cols, case.rows);
-        let scrollback = case.config.scrollback.unwrap_or(SCROLLBACK);
-        match self {
-            EngineKind::Alacritty => Box::new(Alacritty::new(cols, rows, scrollback)),
-            EngineKind::Rio => Box::new(Rio::new(cols, rows, scrollback)),
-            EngineKind::JettyVt => Box::new(JettyVt::for_case(case)),
-        }
-    }
+    fn build(&self, case: &SpecCase) -> Box<dyn Engine>;
 }
 
 /// What running one case on one engine came to.
@@ -67,25 +44,25 @@ pub enum Outcome {
 pub struct CaseResult {
     /// The case name.
     pub name: String,
-    /// The engines that failed the case, each with its mismatches.
-    pub failures: Vec<(EngineKind, Vec<String>)>,
-    /// The engines that cannot run the case, each with the reason.
-    pub unsupported: Vec<(EngineKind, String)>,
+    /// The engines (by name) that failed the case, each with its mismatches.
+    pub failures: Vec<(String, Vec<String>)>,
+    /// The engines (by name) that cannot run the case, each with the reason.
+    pub unsupported: Vec<(String, String)>,
 }
 
 impl CaseResult {
     /// Whether the case ran on `engine` and every expectation held.
     #[must_use]
-    pub fn passes(&self, engine: EngineKind) -> bool {
-        let failed = self.failures.iter().any(|(kind, _)| *kind == engine);
-        let unsupported = self.unsupported.iter().any(|(kind, _)| *kind == engine);
+    pub fn passes(&self, engine: &str) -> bool {
+        let failed = self.failures.iter().any(|(name, _)| name == engine);
+        let unsupported = self.unsupported.iter().any(|(name, _)| name == engine);
         !failed && !unsupported
     }
 }
 
 /// Runs `case` on `engine`.
 #[must_use]
-pub fn check(case: &SpecCase, engine: EngineKind) -> Outcome {
+pub fn check(case: &SpecCase, engine: &dyn EngineUnderTest) -> Outcome {
     if let Err(why) = engine.supports(case) {
         return Outcome::NotSupported(why);
     }
@@ -101,7 +78,7 @@ pub fn check(case: &SpecCase, engine: EngineKind) -> Outcome {
 
 /// Runs every case on every engine; only engines that failed or cannot run a case appear in its result.
 #[must_use]
-pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
+pub fn run(cases: &[SpecCase], engines: &[Box<dyn EngineUnderTest>]) -> Vec<CaseResult> {
     cases
         .iter()
         .map(|case| {
@@ -110,11 +87,12 @@ pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
                 failures: Vec::new(),
                 unsupported: Vec::new(),
             };
-            for engine in EngineKind::ALL {
-                match check(case, engine) {
+            for engine in engines {
+                let name = engine.name().to_owned();
+                match check(case, engine.as_ref()) {
                     Outcome::Pass => {}
-                    Outcome::Fail(mismatches) => result.failures.push((engine, mismatches)),
-                    Outcome::NotSupported(why) => result.unsupported.push((engine, why)),
+                    Outcome::Fail(mismatches) => result.failures.push((name, mismatches)),
+                    Outcome::NotSupported(why) => result.unsupported.push((name, why)),
                 }
             }
             result
@@ -125,6 +103,8 @@ pub fn run(cases: &[SpecCase]) -> Vec<CaseResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::JettyVt;
+    use crate::reference::EngineKind;
     use crate::spec::{
         CaseConfig, CellExpect, DamageExpect, Expect, KindExpect, ModesExpect, OutputExpect,
         SpecStep, ViewportExpect, ViewportScroll,
@@ -154,18 +134,62 @@ mod tests {
 
     /// The mismatches of a run that is expected to have run; a pass is none.
     fn mismatches(case: &SpecCase, engine: EngineKind) -> Vec<String> {
-        match check(case, engine) {
+        match check(case, &engine) {
             Outcome::Pass => Vec::new(),
             Outcome::Fail(mismatches) => mismatches,
             Outcome::NotSupported(why) => panic!("{}: not supported: {why}", engine.name()),
         }
     }
 
+    /// An engine the runner has never heard of: `jetty-vt` under another name that rejects one case.
+    struct Fake;
+
+    impl EngineUnderTest for Fake {
+        #[allow(clippy::unnecessary_literal_bound)] // the trait returns &str
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn supports(&self, case: &SpecCase) -> Result<(), String> {
+            if case.name == "refused" {
+                Err("fake says no".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn build(&self, case: &SpecCase) -> Box<dyn Engine> {
+            Box::new(JettyVt::for_case(case))
+        }
+    }
+
+    #[test]
+    fn runner_accepts_an_engine_it_does_not_know() {
+        let ok = case(b"ab\r\ncd", plain(&["ab", "cd", ""]));
+        let wrong = case(b"ab\r\ncd", plain(&["ab", "XX", ""]));
+        let mut refused = case(b"x", plain(&["x", "", ""]));
+        refused.name = "refused".into();
+        assert_eq!(check(&ok, &Fake), Outcome::Pass);
+        assert!(matches!(check(&wrong, &Fake), Outcome::Fail(m) if m.len() == 1));
+        assert_eq!(
+            check(&refused, &Fake),
+            Outcome::NotSupported("fake says no".to_owned())
+        );
+        let results = run(&[ok, wrong, refused], &[Box::new(Fake)]);
+        assert!(results[0].passes("fake"));
+        assert!(!results[1].passes("fake"));
+        assert_eq!(results[1].failures[0].0, "fake");
+        assert_eq!(
+            results[2].unsupported,
+            [("fake".to_owned(), "fake says no".to_owned())]
+        );
+    }
+
     #[test]
     fn a_plain_case_passes_on_every_engine() {
         let c = case(b"ab\r\ncd", plain(&["ab", "cd", ""]));
         for e in EngineKind::ALL {
-            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
         }
     }
 
@@ -220,7 +244,7 @@ mod tests {
         );
         c.steps.push(SpecStep::Resize(5, 2));
         for e in EngineKind::ALL {
-            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
         }
     }
 
@@ -260,7 +284,7 @@ mod tests {
                 e.name()
             );
             assert_eq!(
-                check(&case(bytes, cell(&["bold", "underline", "bold"])), e),
+                check(&case(bytes, cell(&["bold", "underline", "bold"])), &e),
                 Outcome::Pass,
                 "{}",
                 e.name()
@@ -282,7 +306,7 @@ mod tests {
         let bytes = b"\x1b[5n\x07";
         for e in [EngineKind::Rio, EngineKind::Alacritty] {
             let in_order = case(bytes, output(vec![reply.clone(), bell.clone()]));
-            assert_eq!(check(&in_order, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&in_order, &e), Outcome::Pass, "{}", e.name());
             let reversed = case(bytes, output(vec![bell.clone(), reply.clone()]));
             let m = mismatches(&reversed, e);
             assert_eq!(m.len(), 1, "{}: {m:?}", e.name());
@@ -303,7 +327,7 @@ mod tests {
         c.cols = 5;
         c.rows = 2;
         for e in EngineKind::ALL {
-            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
         }
         let mut c = case(
             b"abcde",
@@ -315,7 +339,7 @@ mod tests {
         c.cols = 5;
         c.rows = 2;
         for e in EngineKind::ALL {
-            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
         }
     }
 
@@ -384,7 +408,7 @@ mod tests {
         for (why, c) in cases {
             for e in [EngineKind::Rio, EngineKind::Alacritty] {
                 assert_eq!(
-                    check(&c, e),
+                    check(&c, &e),
                     Outcome::NotSupported(why.to_owned()),
                     "{}",
                     e.name()
@@ -425,7 +449,7 @@ mod tests {
                 ..Expect::default()
             },
         );
-        assert_eq!(check(&modes, EngineKind::JettyVt), Outcome::Pass);
+        assert_eq!(check(&modes, &EngineKind::JettyVt), Outcome::Pass);
         let mut damage = case(
             b"x",
             Expect {
@@ -438,7 +462,7 @@ mod tests {
             },
         );
         damage.steps.insert(0, SpecStep::TakeDamage);
-        assert_eq!(check(&damage, EngineKind::JettyVt), Outcome::Pass);
+        assert_eq!(check(&damage, &EngineKind::JettyVt), Outcome::Pass);
     }
 
     #[test]
@@ -465,7 +489,7 @@ mod tests {
             },
         );
         for e in EngineKind::ALL {
-            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
         }
     }
 
@@ -473,7 +497,7 @@ mod tests {
     fn jetty_vt_reports_the_bell_as_output() {
         let c = case(b"\x07", output(vec![OutputExpect::Event("bell".into())]));
         for e in EngineKind::ALL {
-            assert_eq!(check(&c, e), Outcome::Pass, "{}", e.name());
+            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
         }
     }
 }

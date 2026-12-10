@@ -7,15 +7,15 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use vt_diff::conformance::EngineKind;
 use vt_diff::measure::{Feeder, payloads};
+use vt_diff::reference::EngineKind;
 
 fn feed(c: &mut Criterion) {
     for (name, payload) in payloads() {
         let mut group = c.benchmark_group(format!("feed/{name}"));
         group.throughput(Throughput::Bytes(payload.len() as u64));
         for kind in [EngineKind::Rio, EngineKind::JettyVt] {
-            let mut feeder = Feeder::new(kind);
+            let mut feeder = Feeder::new(&kind);
             feeder.feed(&payload);
             group.bench_function(kind.name(), |b| b.iter(|| feeder.feed(black_box(&payload))));
         }
