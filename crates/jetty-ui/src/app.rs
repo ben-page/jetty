@@ -701,6 +701,8 @@ impl ClientApp {
         let chrome = chrome::chrome_colors(&opts.settings.colors);
         chrome::apply_style(&ctx, &chrome);
         let rs = cc.wgpu_render_state.as_ref().ok_or(AppError::NoWgpu)?;
+        let gpu = rs.adapter.get_info();
+        tracing::info!(adapter = %gpu.name, device_type = ?gpu.device_type, "gpu adapter");
         let ppp = ctx.pixels_per_point();
         let s = &opts.settings;
         let mut shared = RenderShared::new(

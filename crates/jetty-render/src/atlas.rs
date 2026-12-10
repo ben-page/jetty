@@ -582,6 +582,17 @@ mod tests {
     }
 
     #[test]
+    fn an_unset_family_asks_for_the_documented_font() {
+        // The name the settings texts give (docs/user/settings.md, the `family` rustdoc and hint).
+        let atlas = test_atlas(TEST_FAMILY);
+        assert_eq!(
+            atlas.fonts.db().family_name(&Family::Monospace),
+            "Noto Sans Mono"
+        );
+        assert_eq!(DEFAULT_MONOSPACE_FAMILY, "Noto Sans Mono");
+    }
+
+    #[test]
     #[should_panic(expected = "\"No Such Family 7f3a\" is not in the test font database")]
     fn a_missing_family_fails_the_test() {
         let _ = test_atlas("No Such Family 7f3a");

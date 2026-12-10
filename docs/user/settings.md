@@ -53,7 +53,7 @@ Scrollback keeps what scrolls off the top of the screen. Text scrolled inside a 
 
 | Setting | Default | Range |
 |---|---|---|
-| `family` | none (the system monospace font) | a font family name |
+| `family` | none (asks for "Noto Sans Mono"; if it is not installed, the first regular-weight installed font is used) | a font family name |
 | `size_px` | `14.0` | 4.0 to 200.0 |
 | `fallbacks` | `[]` | up to 16 family names, each 1 to 128 bytes with no NUL |
 | `ligatures` | `false` | `true` or `false` |
