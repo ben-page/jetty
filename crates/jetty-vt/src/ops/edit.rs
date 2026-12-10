@@ -38,18 +38,10 @@ pub(crate) fn delete_chars(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     screen.grid.clear_wide_pair(row, col);
     screen.grid.clear_wide_pair(row, col + n - 1);
     let blank = screen.blank();
-    let line = screen.grid.row_mut(row);
-    // A leading spacer belongs only in the last column, so before the shift moves it, it becomes the blank it shows.
-    if let Some(spacer) = line
-        .cells()
-        .last()
-        .copied()
-        .filter(|cell| cell.kind() == CellKind::LeadingSpacer)
-    {
-        let last = line.len() - 1;
-        line.fill(last..last + 1, Cell::new(' ', spacer.style()));
-    }
-    line.delete_cells(usize::from(col), usize::from(n), blank);
+    screen
+        .grid
+        .row_mut(row)
+        .delete_cells(usize::from(col), usize::from(n), blank);
     screen.cursor.pending_wrap = false;
 }
 

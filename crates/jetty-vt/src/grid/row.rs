@@ -147,6 +147,12 @@ impl Row {
     /// wrapping row holds, becomes a blank in its style.
     pub(crate) fn end_line(&mut self) {
         self.wraps = false;
+        self.blank_leading_spacer();
+    }
+
+    /// Turns a leading spacer in the last column into a blank in its style: a spacer belongs only there, on a row
+    /// whose line goes on, so it must not be moved or kept on a row that ends its line.
+    fn blank_leading_spacer(&mut self) {
         if let Some(last) = self
             .cells
             .last_mut()
@@ -248,12 +254,13 @@ impl Row {
     }
 
     /// Removes `n` cells at `col`; the cells to its right move left with their zero-width characters and
-    /// `blank` fills the end.
+    /// `blank` fills the end. A leading spacer in the last column becomes a blank before it moves.
     pub(crate) fn delete_cells(&mut self, col: usize, n: usize, blank: Cell) {
         let len = self.cells.len();
         if col >= len {
             return;
         }
+        self.blank_leading_spacer();
         let shift = n.min(len - col);
         self.cells[col..].rotate_left(shift);
         self.cells[len - shift..].fill(plain(blank));
@@ -418,6 +425,18 @@ mod tests {
         assert_eq!(text(&row), "bc   ");
         assert_eq!(row.zero_width(1), "\u{301}");
         assert!(row.cells()[1].has_extras());
+    }
+
+    #[test]
+    fn delete_cells_blanks_a_leading_spacer_instead_of_moving_it() {
+        let mut row = row_of("abcd ");
+        row.put(4, Cell::BLANK.with_kind(CellKind::LeadingSpacer));
+        row.set_wraps(true);
+        row.delete_cells(0, 1, Cell::BLANK);
+        let kinds: Vec<_> = row.cells().iter().map(|cell| cell.kind()).collect();
+        assert_eq!(kinds, [CellKind::Narrow; 5]);
+        assert_eq!(text(&row), "bcd  ");
+        assert!(row.wraps(), "the row still continues on the next");
     }
 
     #[test]
