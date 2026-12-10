@@ -25,7 +25,7 @@ use jetty_protocol::{
 
 /// The reserved menu ids.
 pub mod ids {
-    /// The disabled "N need you" header: not an action.
+    /// The disabled "N need you" header ("1 needs you"): not an action.
     pub const HEADER: u32 = 1;
     /// Open Overview.
     pub const OPEN_OVERVIEW: u32 = 2;
@@ -304,10 +304,15 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, MenuAct
     let count = needs_you_count(view);
     let mut a = MenuActions::default();
     let mut menu = Vec::new();
-    let header = if count == 0 {
-        "Nothing needs you".to_owned()
+    let header = match count {
+        0 => "Nothing needs you".to_owned(),
+        1 => "1 needs you".to_owned(),
+        n => format!("{n} need you"),
+    };
+    let tooltip = if count == 0 {
+        "Jetty".to_owned()
     } else {
-        format!("{count} need you")
+        format!("Jetty — {header}")
     };
     menu.push(MenuEntry::Action {
         id: ids::HEADER,
@@ -323,11 +328,7 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, MenuAct
 
     let badge = badge_rgba(count, BADGE_SIZE);
     let model = TrayModel {
-        tooltip: if count == 0 {
-            "Jetty".into()
-        } else {
-            format!("Jetty — {count} need you")
-        },
+        tooltip,
         attention: count > 0,
         badge_size: if badge.is_empty() { 0 } else { BADGE_SIZE },
         badge,
@@ -413,6 +414,13 @@ mod tests {
         ]);
         assert_eq!(needs_you_count(&v), 2);
         assert_eq!(needs_you_count(&OverviewView::default()), 0);
+    }
+
+    #[test]
+    fn one_terminal_is_counted_in_the_singular() {
+        let (m, _) = tray_model(&one(vec![term(1, StatusView::NeedsYou)]), &MenuState::default());
+        assert_eq!(m.tooltip, "Jetty — 1 needs you");
+        assert_eq!(labels(&m.menu)[0], "1 needs you");
     }
 
     #[test]
