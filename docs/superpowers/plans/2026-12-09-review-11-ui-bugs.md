@@ -374,3 +374,41 @@ Roadmap: `docs/superpowers/plans/2026-12-09-review-00-roadmap.md`.
   typing while the consent dialog appears.
 - [ ] Report the ledger. Do not land. After the owner lands, close each closed issue by hand:
   `gh issue close <n> --comment "landed in <sha>"`.
+
+## Execution record (2026-12-10)
+
+Executed in `plan/fix-ui-bugs` (subagent-driven, a task review per task, one whole-branch review and one fix wave).
+Task 0 filed #278 and #279 from #213. Every "Suspected" bullet failed its test before the fix: #229's focus-out report,
+#231's shared scroll id, #218's lost tab release. Gate on the rebased branch: `scripts/check.sh` green.
+
+Rulings taken during execution (each: what, why, cost if wrong):
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R1, R27 | Task 4's drop tests pin which tab moves; they drop on a target's left half so Task 13's rule keeps their `to` | Task 13 changes the `to` rule | none |
+| R2 | The Save reply applies through the one reload path in `logic` | no double apply | a reload applied twice |
+| R3 | A `#[cfg(test)]` connection-state override in the test recorder, read by `conn_state()` and `is_live()` | sends that need a live link become observable | removed with the recorder in plan 17 |
+| R4 | A key or button held when a server-opened dialog is first drawn stops blocking its arming at release, focus loss, or 2 s | egui's `keys_down` tracks the logical key and can stay stuck | a key held over 2 s from before the dialog can answer it by repeat |
+| R5, R9, R14 | Brief corrections: Task 1's file list grows to the dialog readers; Task 15's pin fixture is in `overview/overlay_tests.rs`; the select-mode chord test binds `select_mode = "alt+m"` | the briefs named the wrong place | none |
+| R6, R8 | Test helpers: a timed `feed_after`; a `chrome_frame` that draws the tab bar before measuring the panes | `feed` steps 1 s; `window_frame_in` draws no tab bar | none |
+| R7 | The focus test asserts `FocusReport` sent; the server filters by mode | not a client-side condition | none |
+| R10, R15 | A key's `Text` in the frame after its consumed chord is typed; suppression ends with the frame | egui-winit 0.38 pushes `Key` and `Text` in one call | a typed letter after a split chord on a future backend |
+| R11 | The last reported cell is kept per held press | each release goes at its own last cell | none |
+| R12 | `insert_index`'s gap `g` becomes `to = g - 1` when `g > from`, else `g`; no move at `from` or `from + 1`; empty bar space moves to the end | the server removes at `from`, then inserts at `to` | an off-by-one drop |
+| R13, R25, R28, R30 | Reviewer Minors promoted into fix rounds: openers' positive control; the repaint after a Save reply and a busy-file test race; drops on tabs hidden behind "+ New"; the final review's Minors 3-5 | a project rule, this task's own fix, or a regression | small commits |
+| R16 | On macOS an unbound Cmd+letter press is dropped, not typed as the bare letter | it was wrong; macOS is not a target yet | a revisit in the macOS port |
+| R17 | A button pressed again after a lost release reports Press, Release, Press, Release | no program sees two presses without a release | one extra release |
+| R18 | Window focus loss releases held reported presses, like drags | egui keeps buttons down across focus loss | a drag in a mouse-reporting program ends when another window takes focus |
+| R19 | Motion with presses in two terminals goes to the lowest held button's terminal | deterministic, rare | none known |
+| R20 | A press held while the window is hidden is released on the first shown frame | pointer handling runs in `ui` | a program believes a button held while hidden |
+| R21 | `ui` keeps its end-of-frame terminal focus report beside `logic`'s | a frame's own focus change reports at once | a duplicate report (pinned by a test) |
+| R22 | The window focus report and the seen marks read `raw.focused` too | a logic-only pass updates `raw.focused`, not `focused` | a change outside the brief's file list |
+| R23 | Select mode queues at most 8 moves; a press past it is dropped until the queue empties | applied order stays a prefix of the pressed order | a 9th fast key press during a scroll is lost |
+| R24 | The Open config.toml script sets `trap : INT QUIT` | without `exec`, Ctrl-C must reach only the editor | a wrapper that ignores Ctrl-C while the editor runs |
+| R26 | A lost tab-drag release is detected by the next press, not by focus loss or `PointerGone` | `PointerGone` is how a tab is dragged out to another window | a stale payload until the next press |
+| R29 | A press on an Overview row holds the list's order until the multi-click window passes; a key, a fold, a press off the rows or a hidden window ends it | #218: do not restructure the list inside a click sequence | a rebuild shows up to 0.4 s late |
+| R31 | The rebase follows main's newer rule: a test lacking `/bin/sh` fails, naming it | the rule postdates the branch | none |
+| R32 | `logic` runs its frame-free part (seen marks, window focus, settings, terminal focus) before tokens, launches and the title | one method the tests call | a same-frame launch notice now wins over a settings notice |
+
+Owner checks left: a dead key then a vowel into `cat -v` on a dead-key layout; typing (Tab, Space, Escape) while
+the consent dialog appears, also with a repo toast showing.
