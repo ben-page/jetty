@@ -5,11 +5,15 @@
 //! engines (rio-vt, alacritty) and the differential commands live in `tools/vt-reference`, outside the workspace
 //! (ADR-0030).
 //!
+//! `fuzz` feeds jetty-vt random and malformed streams and checks the properties that need no second engine; the
+//! differential against the reference engines is `tools/vt-reference`'s.
+//!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.
 
 pub mod conformance;
 pub mod corpus;
 pub mod engine;
+pub mod fuzz;
 pub mod inventory;
 pub mod measure;
 pub mod spec;
@@ -58,7 +62,8 @@ pub enum Error {
 }
 
 /// The command line synopsis.
-pub const USAGE: &str = "usage: vt-diff conformance | uncovered | bench | mem | fingerprint";
+pub const USAGE: &str =
+    "usage: vt-diff conformance | uncovered | bench | mem | fingerprint | fuzz [SEED [N]]";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -73,7 +78,17 @@ pub enum Command {
     Mem,
     /// A hash of jetty-vt's snapshot after each Plan B payload.
     Fingerprint,
+    /// Feeds jetty-vt `n` random and `n` malformed streams from `seed` and checks the properties of [`fuzz`].
+    Fuzz {
+        /// The first seed.
+        seed: u64,
+        /// How many seeds.
+        n: usize,
+    },
 }
+
+/// Seed and count `fuzz` uses when the command line gives none.
+const FUZZ_DEFAULTS: (u64, usize) = (1, 1000);
 
 /// Parses the arguments after the program name.
 ///
@@ -90,6 +105,22 @@ pub fn parse_command(args: &[String]) -> Result<Command, Error> {
         "bench" => Command::Bench,
         "mem" => Command::Mem,
         "fingerprint" => Command::Fingerprint,
+        "fuzz" if rest.len() <= 2 => {
+            let number = |text: &str, what: &str| {
+                text.parse::<u64>()
+                    .map_err(|_| usage(&format!("{what} must be a non-negative number: {text:?}")))
+            };
+            let seed = rest
+                .first()
+                .map_or(Ok(FUZZ_DEFAULTS.0), |t| number(t, "seed"))?;
+            let n = match rest.get(1) {
+                Some(t) => {
+                    usize::try_from(number(t, "count")?).map_err(|_| usage("count is too large"))?
+                }
+                None => FUZZ_DEFAULTS.1,
+            };
+            return Ok(Command::Fuzz { seed, n });
+        }
         other => return Err(Error::Usage(format!("unknown subcommand {other:?}"))),
     };
     if rest.is_empty() {
@@ -115,6 +146,12 @@ mod tests {
         assert_eq!(parse("bench").unwrap(), Command::Bench);
         assert_eq!(parse("mem").unwrap(), Command::Mem);
         assert_eq!(parse("fingerprint").unwrap(), Command::Fingerprint);
+        assert_eq!(parse("fuzz").unwrap(), Command::Fuzz { seed: 1, n: 1000 });
+        assert_eq!(parse("fuzz 7").unwrap(), Command::Fuzz { seed: 7, n: 1000 });
+        assert_eq!(
+            parse("fuzz 7 50").unwrap(),
+            Command::Fuzz { seed: 7, n: 50 }
+        );
     }
 
     #[test]
@@ -131,7 +168,9 @@ mod tests {
             "uncovered x",
             "uncovered x y",
             "diff",
-            "fuzz",
+            "fuzz abc",
+            "fuzz 1 -5",
+            "fuzz 1 2 3",
             "gate",
             "dump a",
         ] {

@@ -2,7 +2,7 @@
 //! escape-sequence streams.
 
 /// One input to a terminal.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Step {
     /// Bytes from the program.
     Bytes(Vec<u8>),
@@ -11,6 +11,7 @@ pub enum Step {
 }
 
 /// A named sequence of steps on a grid of a given size.
+#[derive(Clone, Debug)]
 pub struct Case {
     /// The case's name, the key in `tools/vt-reference/verdicts.toml`.
     pub name: String,
@@ -376,15 +377,19 @@ pub fn bench_payloads(cols: usize, rows: usize) -> Vec<(&'static str, Vec<u8>)> 
 }
 
 /// xorshift64*: deterministic, no dependency.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 impl Rng {
+    /// A generator for `seed`; the seed is mixed so neighbouring seeds give unrelated streams.
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 }
@@ -392,7 +397,7 @@ impl Rng {
 #[allow(clippy::cast_possible_truncation)] // values are below small bounds (rows, cols, table lengths)
 /// A random stream of well-formed sequences on a small grid, with occasional resizes.
 pub fn random(seed: u64) -> Case {
-    let mut g = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut g = Rng::new(seed);
     let (cols, rows) = (8 + g.below(16) as usize, 3 + g.below(8) as usize);
     let mut steps = Vec::new();
     let texts = [
@@ -473,6 +478,126 @@ pub fn random(seed: u64) -> Case {
     }
     Case {
         name: format!("random_{seed}"),
+        cols,
+        rows,
+        steps,
+    }
+}
+
+/// Streams that are not well-formed: raw bytes; sequences cut off where the stream ends; invalid and overlong UTF-8;
+/// C1 bytes; NUL runs; parameters past `u16` and `u32`; a long unterminated OSC; and a resize to 1x1 or another tiny
+/// grid, often while a sequence is still open.
+#[allow(clippy::cast_possible_truncation, clippy::too_many_lines)] // small bounds; a table of generators
+pub fn random_bytes(seed: u64) -> Case {
+    const INVALID_UTF8: [&[u8]; 12] = [
+        b"\x80",
+        b"\xc0\x80",
+        b"\xc1\xbf",
+        b"\xe0\x80\x80",
+        b"\xed\xa0\x80",
+        b"\xf4\x90\x80\x80",
+        b"\xf8\x88\x80\x80\x80",
+        b"\xe4\xb8",
+        b"\xf0\x9f\x98",
+        b"\xff",
+        b"\xfe",
+        b"\xef\xbf\xbe",
+    ];
+    const FINALS: &[u8] = b"HABCDGJKLMPXSTrmdfhl@cnqstuIZ";
+    const HUGE: [&str; 6] = [
+        "99999999999999999999",
+        "4294967296",
+        "4294967295",
+        "65536",
+        "65535",
+        "-1",
+    ];
+    const OPENERS: [&[u8]; 7] = [
+        b"\x1b",
+        b"\x1b[",
+        b"\x1b[1;",
+        b"\x1b]0;ti",
+        b"\x1bP1$",
+        b"\xe4\xb8",
+        b"\x1b[?",
+    ];
+    let mut g = Rng::new(seed ^ 0x6d61_6c66_6f72_6d65);
+    let (cols, rows) = (1 + g.below(30) as usize, 1 + g.below(10) as usize);
+    let mut steps = Vec::new();
+    let mut bytes: Vec<u8> = Vec::new();
+    for _ in 0..(10 + g.below(50)) {
+        match g.below(14) {
+            0..=2 => {
+                for _ in 0..=g.below(16) {
+                    bytes.push(g.below(256) as u8);
+                }
+            }
+            3 => {
+                bytes.extend_from_slice(b"\x1b[");
+                for _ in 0..g.below(40) {
+                    bytes.push(b"0123456789;:?<=>!\" $"[g.below(20) as usize]);
+                }
+                if g.below(2) == 0 {
+                    bytes.push(FINALS[g.below(FINALS.len() as u64) as usize]);
+                }
+            }
+            4 | 5 => bytes.extend_from_slice(INVALID_UTF8[g.below(12) as usize]),
+            6 => {
+                bytes.push(0x80 + g.below(32) as u8);
+                if g.below(2) == 0 {
+                    bytes.extend_from_slice(b"1;2Hx");
+                }
+            }
+            7 => bytes.extend(std::iter::repeat_n(0u8, 1 + g.below(300) as usize)),
+            8 => {
+                bytes.extend_from_slice(b"\x1b[");
+                for k in 0..=g.below(5) {
+                    if k > 0 {
+                        bytes.push(b';');
+                    }
+                    bytes.extend_from_slice(HUGE[g.below(6) as usize].as_bytes());
+                }
+                bytes.push(FINALS[g.below(FINALS.len() as u64) as usize]);
+            }
+            9 => {
+                // Unterminated strings: OSC, DCS, APC, PM, SOS.
+                let opener: &[u8] = [
+                    &b"\x1b]0;"[..],
+                    b"\x1b]52;c;",
+                    b"\x1bP",
+                    b"\x1b_",
+                    b"\x1b^",
+                    b"\x1bX",
+                ][g.below(6) as usize];
+                bytes.extend_from_slice(opener);
+                let len = 100 + g.below(4000) as usize;
+                bytes.extend((0..len).map(|i| b'a' + (i % 26) as u8));
+            }
+            10 => {
+                if !bytes.is_empty() {
+                    steps.push(Step::Bytes(std::mem::take(&mut bytes)));
+                }
+                steps.push(if g.below(2) == 0 {
+                    Step::Resize(1, 1)
+                } else {
+                    Step::Resize(1 + g.below(6) as usize, 1 + g.below(4) as usize)
+                });
+            }
+            11 => bytes.extend_from_slice(
+                ["héllo", "中文", "😀", "e\u{301}", "abc\r\n"][g.below(5) as usize].as_bytes(),
+            ),
+            12 => bytes.push(g.below(32) as u8),
+            _ => bytes.extend_from_slice(b"\x1b[H\x1b[2J\x1b[?7h\x1b[?1049h"),
+        }
+    }
+    if g.below(2) == 0 {
+        bytes.extend_from_slice(OPENERS[g.below(7) as usize]);
+    }
+    if !bytes.is_empty() {
+        steps.push(Step::Bytes(bytes));
+    }
+    Case {
+        name: format!("random_bytes_{seed}"),
         cols,
         rows,
         steps,
