@@ -270,20 +270,25 @@ pub(crate) fn problems(profiles: &[Profile]) -> Vec<Problem> {
     out
 }
 
-/// The first profile whose shortcut is the chord of an action in
-/// `action_bindings` (a whole-file rule: `[keys]` and `[[profiles]]`).
-pub(crate) fn clash(profiles: &[Profile], action_bindings: &[(Chord, Action)]) -> Option<Problem> {
-    profiles.iter().enumerate().find_map(|(i, p)| {
-        let chord = shortcut_chord(p, p.shortcut.as_deref()?).ok()?;
-        let (_, action) = action_bindings.iter().find(|(c, _)| *c == chord)?;
-        Some(
-            Problem::new(format!(
-                "profile {:?}: shortcut clashes with the {} action",
-                p.name,
-                action.name()
-            ))
-            .under(i)
-            .at("shortcut"),
-        )
-    })
+/// Every profile whose shortcut is the chord of an action in
+/// `action_bindings` (a whole-file rule: `[keys]` and `[[profiles]]`), each
+/// placed at its own profile's `shortcut`.
+pub(crate) fn clash(profiles: &[Profile], action_bindings: &[(Chord, Action)]) -> Vec<Problem> {
+    profiles
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let chord = shortcut_chord(p, p.shortcut.as_deref()?).ok()?;
+            let (_, action) = action_bindings.iter().find(|(c, _)| *c == chord)?;
+            Some(
+                Problem::new(format!(
+                    "profile {:?}: shortcut clashes with the {} action",
+                    p.name,
+                    action.name()
+                ))
+                .under(i)
+                .at("shortcut"),
+            )
+        })
+        .collect()
 }

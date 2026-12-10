@@ -685,8 +685,11 @@ impl Settings {
         add("overview", overview.problems());
         add("notifications", notifications.problems());
         add("tray", tray.problems());
-        if let Some((pair, p)) = Pair::ALL.iter().find_map(|r| r.check(self).map(|p| (r, p))) {
-            out.push((pair.keys().1.name(), p));
+        if let Some((pair, ps)) = Pair::ALL.iter().find_map(|r| {
+            let ps = r.check(self);
+            (!ps.is_empty()).then_some((r, ps))
+        }) {
+            out.extend(ps.into_iter().map(|p| (pair.keys().1.name(), p)));
         }
         out
     }
@@ -780,9 +783,9 @@ impl Pair {
         }
     }
 
-    /// The problem with the second key when it does not fit the first. The
-    /// second key's default always fits.
-    pub(super) fn check(self, s: &Settings) -> Option<Problem> {
+    /// Every problem with the second key when it does not fit the first; empty
+    /// when it fits. The second key's default always fits.
+    pub(super) fn check(self, s: &Settings) -> Vec<Problem> {
         match self {
             Self::Shortcuts => {
                 let bindings = keys::bindings(&s.keys).unwrap_or_else(|_| keys::default_bindings());
@@ -792,7 +795,9 @@ impl Pair {
                 .default_profile
                 .as_deref()
                 .filter(|name| !s.profiles.iter().any(|p| p.name == *name))
-                .map(|name| Problem::new(format!("default_profile {name:?} names no profile"))),
+                .map(|name| Problem::new(format!("default_profile {name:?} names no profile")))
+                .into_iter()
+                .collect(),
         }
     }
 }

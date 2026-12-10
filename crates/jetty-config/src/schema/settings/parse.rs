@@ -317,10 +317,10 @@ impl<'a> Loader<'a> {
     /// value or from that to its default, so it ends.
     fn settle(&mut self) {
         for _ in 0..=2 * Tied::ALL.len() {
-            let Some((pair, problem)) = Pair::ALL
-                .iter()
-                .find_map(|r| r.check(&self.out).map(|p| (*r, p)))
-            else {
+            let Some((pair, problems)) = Pair::ALL.iter().find_map(|r| {
+                let ps = r.check(&self.out);
+                (!ps.is_empty()).then_some((*r, ps))
+            }) else {
                 return;
             };
             let (first, second) = pair.keys();
@@ -330,19 +330,21 @@ impl<'a> Loader<'a> {
                     // load): its kept value is what this one clashes with.
                     let partner_failed = self.tied[first as usize].is_some()
                         && self.sources[first as usize] != Source::File;
-                    let problem = if partner_failed {
-                        Problem {
-                            message: format!(
-                                "{} (while {} has an error)",
-                                problem.message,
-                                first.name()
-                            ),
-                            ..problem
-                        }
-                    } else {
-                        problem
-                    };
-                    self.invalid(&e, problem);
+                    for problem in problems {
+                        let problem = if partner_failed {
+                            Problem {
+                                message: format!(
+                                    "{} (while {} has an error)",
+                                    problem.message,
+                                    first.name()
+                                ),
+                                ..problem
+                            }
+                        } else {
+                            problem
+                        };
+                        self.invalid(&e, problem);
+                    }
                     self.tied[second as usize] = Some(e);
                 }
                 self.fall_back(second);
@@ -352,7 +354,7 @@ impl<'a> Loader<'a> {
                         "{} is not applied while {} has an error: {}",
                         first.name(),
                         second.name(),
-                        problem.message
+                        problems.first().map_or("", |p| p.message.as_str())
                     ));
                     self.invalid(&e, p);
                     self.tied[first as usize] = Some(e);

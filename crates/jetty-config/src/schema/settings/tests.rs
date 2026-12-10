@@ -1282,3 +1282,32 @@ fn a_pairs_second_key_names_a_failed_partner() {
     let l = parse_over(text, &d);
     assert!(!l.errors[0].to_string().contains("while"), "{:?}", l.errors);
 }
+
+#[test]
+fn every_shortcut_clash_is_reported_at_its_own_profile() {
+    let d = Settings::default();
+    // Two profiles clash with two different actions.
+    let text = "[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+t\"\n\
+                [[profiles]]\nname = \"B\"\nshortcut = \"ctrl+shift+w\"\n";
+    let l = parse_over(text, &d);
+    let found: Vec<(String, (usize, usize))> =
+        l.errors.iter().map(|e| (e.to_string(), place(e))).collect();
+    let clashes: Vec<_> = found
+        .iter()
+        .filter(|(m, _)| m.contains("clashes with the"))
+        .collect();
+    assert_eq!(clashes.len(), 2, "{found:?}");
+    assert!(clashes[0].0.contains("\"A\"") && clashes[0].0.contains("new_tab"));
+    assert!(clashes[1].0.contains("\"B\"") && clashes[1].0.contains("close_pane"));
+    assert_eq!(clashes[0].1, (3, 12), "{found:?}");
+    assert_eq!(clashes[1].1, (6, 12), "{found:?}");
+
+    // Two profiles on one chord are the profiles table's own error, reported
+    // at the second one, so no action clash is added to it.
+    let text = "[[profiles]]\nname = \"A\"\nshortcut = \"ctrl+shift+w\"\n\
+                [[profiles]]\nname = \"B\"\nshortcut = \"ctrl+shift+w\"\n";
+    let l = parse_over(text, &d);
+    let found: Vec<String> = l.errors.iter().map(ToString::to_string).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("same shortcut"), "{found:?}");
+}
