@@ -132,7 +132,8 @@ pub trait ContextProvider: Send {
 
 /// Receives resolved contexts.
 ///
-/// Called on the context host's thread; it must not block.
+/// Called on the context host's thread; it must not block. An answer can arrive for a terminal already
+/// passed to [`ContextService::forget`]; the implementation must drop it.
 pub trait ContextSink: Send + Sync {
     /// The context now known for `key`.
     fn context(&self, key: ContextKey, ctx: TerminalContext);
@@ -147,7 +148,11 @@ pub trait ContextService: Send {
     /// Looks the terminal's folder up again, as its context may have changed.
     fn refresh(&self, terminal: TerminalId);
 
-    /// Drops everything held for a closed terminal.
+    /// Drops everything held for a closed terminal: no later answer is computed for it.
+    ///
+    /// This is not a barrier. A resolve already running, or an answer already handed to the
+    /// [`ContextSink`], may still be delivered after `forget` returns, so the sink's owner must drop an
+    /// answer for a terminal it no longer knows.
     fn forget(&self, terminal: TerminalId);
 }
 
