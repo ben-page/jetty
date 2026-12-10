@@ -95,3 +95,23 @@ fn huge_counts_scroll_the_region_once() {
     feed(&mut terminal, b"y\x1b[65535T");
     assert_eq!(rows(&terminal), [""]);
 }
+
+#[test]
+fn a_region_scroll_by_its_height_or_more_blanks_the_region_and_nothing_else() {
+    // Rows 2 to 4 of 5 are the region, three rows high.
+    for count in [3, 4, 99] {
+        for direction in ['S', 'T'] {
+            let input = format!("a\r\nb\r\nc\r\nd\r\ne\x1b[2;4r\x1b[{count}{direction}");
+            let terminal = run(5, 5, input.as_bytes());
+            assert_eq!(
+                rows(&terminal),
+                ["a", "", "", "", "e"],
+                "CSI {count} {direction}"
+            );
+            assert!(
+                history_text(&terminal).is_empty(),
+                "CSI {count} {direction}"
+            );
+        }
+    }
+}

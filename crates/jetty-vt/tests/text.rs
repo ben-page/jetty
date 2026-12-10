@@ -102,23 +102,45 @@ fn stream_drops_trailing_blanks_but_keeps_inner_ones() {
 fn a_stream_selection_keeps_its_last_space() {
     let t = fed(30, 2, 0, "git commit -m \"x\"");
     assert_eq!(extract(&t, (0, 0), (0, 13), S).unwrap(), "git commit -m ");
-    // Into the row's blank tail: the tail is still dropped.
+}
+
+#[test]
+fn a_stream_selection_into_the_blank_tail_drops_the_tail() {
+    let t = fed(30, 2, 0, "git commit -m \"x\"");
     assert_eq!(
         extract(&t, (0, 0), (0, 29), S).unwrap(),
         "git commit -m \"x\""
     );
-    // Blanks only, between two words.
+}
+
+#[test]
+fn a_stream_selection_of_one_blank_between_words_keeps_it() {
+    let t = fed(30, 2, 0, "git commit -m \"x\"");
     assert_eq!(extract(&t, (0, 3), (0, 3), S).unwrap(), " ");
-    let t2 = fed(30, 1, 0, "a    b");
-    assert_eq!(extract(&t2, (0, 1), (0, 3), S).unwrap(), "   ");
-    // Ending at a soft wrap.
+}
+
+#[test]
+fn a_stream_selection_of_blanks_only_keeps_them() {
+    let t = fed(30, 1, 0, "a    b");
+    assert_eq!(extract(&t, (0, 1), (0, 3), S).unwrap(), "   ");
+}
+
+#[test]
+fn a_stream_selection_ending_at_a_soft_wrap_keeps_the_blank() {
     let wrapped = fed(5, 2, 0, "abcd efgh");
     assert_eq!(extract(&wrapped, (0, 0), (0, 4), S).unwrap(), "abcd ");
-    // Ending inside a tab: the cut tab goes, the blank before it stays.
+}
+
+#[test]
+fn a_stream_selection_ending_inside_a_tab_drops_the_tab_and_keeps_the_blank_before_it() {
     let tab = fed(20, 1, 0, "a \tb");
     assert_eq!(extract(&tab, (0, 0), (0, 3), S).unwrap(), "a ");
+}
+
+#[test]
+fn a_block_selection_still_drops_trailing_blanks() {
     // A resumed extraction whose chunk ends on a row's kept blank is covered by its own test below.
-    // The block shape still drops trailing blanks.
+    let t = fed(30, 2, 0, "git commit -m \"x\"");
     assert_eq!(extract(&t, (0, 0), (0, 13), B).unwrap(), "git commit -m");
 }
 

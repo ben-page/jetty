@@ -2,12 +2,12 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Color, Config, DamageReport, DecMode, Point, Position, ScreenKind, Size, Terminal};
+use jetty_vt::{Color, DamageReport, DecMode, Point, Position, ScreenKind, Size, Terminal};
 
 #[path = "support/common.rs"]
 mod common;
 
-use common::{feed, row_text, terminal};
+use common::{feed, row_text, terminal, terminal_with_scrollback};
 
 fn point(row: i64, col: u16) -> Point {
     Point { row, col }
@@ -85,12 +85,6 @@ fn history_positions_at_the_cap_survive_a_forward_and_a_reverse_scroll_in_one_fe
     assert_eq!(history_text(&t), ["2", "3"]);
     assert_eq!(t.locate(one), None);
     assert_eq!(t.locate(two), Some(point(-2, 0)));
-}
-
-fn terminal_with_scrollback(cols: u16, rows: u16, scrollback: usize) -> Terminal {
-    let mut config = Config::new(Size::new(cols, rows));
-    config.scrollback = scrollback;
-    Terminal::new(config)
 }
 
 fn viewport_text(terminal: &Terminal, row: u16) -> Option<String> {
@@ -298,6 +292,33 @@ fn mode_1049_clears_on_every_entry() {
     let mut t = terminal(10, 2);
     feed(&mut t, b"\x1b[?1049hold\x1b[?1049l\x1b[?1049h");
     assert_eq!(shown(&t), text(&["", ""]));
+}
+
+#[test]
+fn mode_1049_entered_twice_saves_in_the_alternate_screen_and_leaves_to_the_first_save() {
+    let mut t = terminal(10, 3);
+    feed(&mut t, b"\x1b[2;3H\x1b[?1049h\x1b[3;5Hxy\x1b[?1049h");
+    assert_eq!(t.screen_kind(), ScreenKind::Alternate);
+    assert_eq!(shown(&t), text(&["", "", ""]));
+    assert_eq!(alt_flags(&t), [true; 3]);
+    feed(&mut t, b"\x1b[?1049l");
+    assert_eq!(t.screen_kind(), ScreenKind::Primary);
+    assert_eq!(alt_flags(&t), [false; 3]);
+    let cursor = t.cursor();
+    assert_eq!((cursor.row, cursor.col), (1, 2));
+}
+
+#[test]
+fn mode_1048_keeps_the_alternate_flags_of_the_screen_in_use() {
+    let mut t = terminal(10, 3);
+    feed(&mut t, b"\x1b[?1048h");
+    assert_eq!(alt_flags(&t), [false; 3]);
+    assert!(t.modes().dec(DecMode::SaveCursor1048));
+    feed(&mut t, b"\x1b[?47h\x1b[?1048h");
+    assert_eq!(alt_flags(&t), [true; 3]);
+    feed(&mut t, b"\x1b[?1048l");
+    assert_eq!(alt_flags(&t), [true; 3]);
+    assert!(!t.modes().dec(DecMode::SaveCursor1048));
 }
 
 #[test]
