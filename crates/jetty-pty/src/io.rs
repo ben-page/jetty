@@ -71,7 +71,8 @@ pub struct TerminalHandle {
 }
 
 /// The folder a shell starts in: `cwd` if it is a folder, else the home folder
-/// (`None` if there is none, and portable-pty then picks its own).
+/// if it is one (`None` if there is none or it is not a folder, and
+/// portable-pty then picks its own).
 fn start_folder(id: TerminalId, cwd: Option<&str>) -> Result<Option<PathBuf>, PtyError> {
     match cwd {
         Some(dir) if Path::new(dir).is_dir() => Ok(Some(PathBuf::from(dir))),
@@ -79,7 +80,7 @@ fn start_folder(id: TerminalId, cwd: Option<&str>) -> Result<Option<PathBuf>, Pt
             id,
             path: PathBuf::from(dir),
         }),
-        None => Ok(jetty_platform::home_dir()),
+        None => Ok(jetty_platform::home_dir().filter(|home| home.is_dir())),
     }
 }
 
