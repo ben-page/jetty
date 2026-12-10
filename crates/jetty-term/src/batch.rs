@@ -188,6 +188,8 @@ impl EventBatch {
         self.events
             .retain(|e| !matches!(e, TermEvent::ProgramStatus(old) if newer.supersedes(old)));
         let removed = before - self.events.len();
+        // Saturates: the count is never below the reports kept, but an underflow here would panic
+        // the PTY reader, so a count that drifted costs only its own accuracy.
         self.counts[Kind::StatusReport as usize] -=
             removed.min(self.counts[Kind::StatusReport as usize]);
         self.dropped += removed;
@@ -348,6 +350,31 @@ mod tests {
             reports(&b),
             [(Some("a"), Working, "0"), (Some("b"), Working, "99")]
         );
+        // The 99 superseded reports of "b" count as dropped.
+        assert_eq!(b.dropped(), 99);
+    }
+
+    #[test]
+    fn a_superseded_report_leaves_the_other_kinds_in_order() {
+        use jetty_core::ReportState::Working;
+        let mut b = EventBatch::new();
+        b.push(mark());
+        b.push(report(Some("a"), Working, 0));
+        b.push(TermEvent::Bell);
+        b.push(report(Some("a"), Working, 1));
+        let kinds: Vec<&str> = b
+            .events()
+            .iter()
+            .map(|e| match e {
+                TermEvent::Shell(_) => "shell",
+                TermEvent::Bell => "bell",
+                TermEvent::ProgramStatus(_) => "report",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["shell", "bell", "report"]);
+        assert_eq!(reports(&b), [(Some("a"), Working, "1")]);
+        assert_eq!(b.dropped(), 1);
     }
 
     #[test]
