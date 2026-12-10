@@ -2141,3 +2141,33 @@ fn only_the_newest_backups_are_kept() {
     );
     assert!(lookalike.is_file() && other.is_file() && folder.is_dir());
 }
+
+/// The backup this write made holds the original bytes; it is never pruned, even when other
+/// backups carry larger numbers (a clock stepped back).
+#[test]
+fn the_new_backup_survives_pruning_behind_far_future_backups() {
+    let fx = fixture();
+    let original = b"{\"theme\":\"dark\"}";
+    fs::write(fx.settings(), original).unwrap();
+    for n in [90_000_000_001_u64, 90_000_000_002, 90_000_000_003] {
+        fs::write(
+            fx.config.join(format!("settings.json.jetty-backup-{n}")),
+            b"future",
+        )
+        .unwrap();
+    }
+    let mut h = fx.start(&MemStore::default(), None, procs("claude"));
+    h.ask_consent(1);
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::new(CLAUDE_CODE_ID).unwrap(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+    let saved = backups(&fx.config, "settings.json");
+    assert_eq!(saved.len(), 3, "{saved:?}");
+    assert!(
+        saved.iter().any(|p| fs::read(p).unwrap() == original),
+        "the original's backup is kept: {saved:?}"
+    );
+}

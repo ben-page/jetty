@@ -5,6 +5,7 @@
 
 use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -92,6 +93,8 @@ struct Stamp {
     id: (u64, u64),
     len: u64,
     modified: Option<SystemTime>,
+    /// Status change time: moves on an in-place rewrite that restored the modification time.
+    changed: (i64, i64),
 }
 
 impl Stamp {
@@ -100,6 +103,7 @@ impl Stamp {
             id: file_identity(meta),
             len: meta.len(),
             modified: meta.modified().ok(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
         }
     }
 }
@@ -155,12 +159,15 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
     }
     // Checked before the backup (a refused write leaves none) and again before the rename.
     still_the_one_read(&target, original.as_ref())?;
-    if let Some(o) = &original {
-        write_backup(&target, &o.bytes).map_err(|source| WriteError::Backup {
-            path: target.clone(),
-            source,
-        })?;
-    }
+    let backup = match &original {
+        Some(o) => Some(
+            write_backup(&target, &o.bytes).map_err(|source| WriteError::Backup {
+                path: target.clone(),
+                source,
+            })?,
+        ),
+        None => None,
+    };
     still_the_one_read(&target, original.as_ref())?;
     let perms = original.as_ref().map(|o| o.perms.clone());
     replace(&target, &new, perms.clone()).map_err(|source| WriteError::Write {
@@ -173,7 +180,7 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
         integration.integration_present(reread.as_deref())
     }) == Some(true)
     {
-        prune_backups(&target);
+        prune_backups(&target, backup.as_deref());
         return Ok(());
     }
     let after = match (
@@ -222,7 +229,7 @@ fn still_the_one_read(target: &Path, original: Option<&Original>) -> Result<(), 
 /// Deletes all but the newest [`BACKUPS_KEPT`] of `target`'s backups. Only regular files named
 /// exactly `<file name>.jetty-backup-<ASCII digits>` in its folder count or are touched; the
 /// newest has the largest number. A failure is logged: the write itself was good.
-fn prune_backups(target: &Path) {
+fn prune_backups(target: &Path, own: Option<&Path>) {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
     else {
         return;
@@ -247,8 +254,12 @@ fn prune_backups(target: &Path) {
             Some((digits.parse().ok()?, e.path()))
         })
         .collect();
+    // This write's own backup holds the original bytes: it stays whatever its number, and the
+    // newest others fill the remaining places.
+    found.retain(|(_, p)| Some(p.as_path()) != own);
     found.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, old) in found.into_iter().skip(BACKUPS_KEPT) {
+    let room = BACKUPS_KEPT - usize::from(own.is_some());
+    for (_, old) in found.into_iter().skip(room) {
         if let Err(e) = fs::remove_file(&old) {
             tracing::warn!(path = %old.display(), error = %e, "could not delete an old settings backup");
         }
@@ -304,7 +315,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Writes `bytes` to a new private `<target>.jetty-backup-<unix seconds>`; a name already taken
 /// moves to the next second.
-fn write_backup(target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_backup(target: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -319,7 +330,7 @@ fn write_backup(target: &Path, bytes: &[u8]) -> io::Result<()> {
         if written.is_err() {
             let _ = fs::remove_file(&path);
         }
-        return written;
+        return written.map(|()| path);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
