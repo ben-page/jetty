@@ -537,7 +537,6 @@ fn modified(file: &str) -> Option<SystemTime> {
 mod tests {
     use std::collections::HashMap;
     use std::fs::File;
-    use std::panic;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -555,27 +554,6 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
     /// How long to watch for a message that must not come.
     const QUIET: Duration = Duration::from_millis(300);
-
-    /// Silences the expected panics' output; puts the previous hook back when dropped, even on a failed assert.
-    type Hook = Box<dyn Fn(&panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
-
-    struct QuietPanics(Option<Hook>);
-
-    impl QuietPanics {
-        fn new() -> Self {
-            let hook = panic::take_hook();
-            panic::set_hook(Box::new(|_| {}));
-            Self(Some(hook))
-        }
-    }
-
-    impl Drop for QuietPanics {
-        fn drop(&mut self) {
-            if let Some(hook) = self.0.take() {
-                panic::set_hook(hook);
-            }
-        }
-    }
 
     fn fact(name: &str) -> ContextFact {
         ContextFact::Git(GitContext {
@@ -656,18 +634,17 @@ mod tests {
         }
     }
 
-    /// A sink whose first answer panics; the later ones reach the channel.
-    struct PanicOnceSink {
+    /// A sink whose `panic_on`th answer (counting from 1) panics; the others reach the channel.
+    struct PanicOnNthSink {
         inner: ChannelSink,
-        panicked: AtomicUsize,
+        panic_on: usize,
+        calls: AtomicUsize,
     }
 
-    impl ContextSink for PanicOnceSink {
+    impl ContextSink for PanicOnNthSink {
         fn context(&self, key: ContextKey, ctx: TerminalContext) {
-            assert!(
-                self.panicked.fetch_add(1, Ordering::SeqCst) > 0,
-                "the sink panics once"
-            );
+            let nth = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(nth != self.panic_on, "the sink panics on answer {nth}");
             self.inner.context(key, ctx);
         }
     }
@@ -707,7 +684,8 @@ mod tests {
         watches: Vec<(&'static str, String)>,
         gated: bool,
         panic_on: Option<&'static str>,
-        panicking_sink: bool,
+        /// The answer (counting from 1) at which the sink panics.
+        sink_panics_on: Option<usize>,
         cfg: Option<HostConfig>,
     }
 
@@ -745,13 +723,13 @@ mod tests {
             };
             let (sent_tx, sent) = unbounded();
             let spawner = HostSpawner::new(vec![Box::new(fake)], self.cfg.unwrap_or_default());
-            let sink: Arc<dyn ContextSink> = if self.panicking_sink {
-                Arc::new(PanicOnceSink {
+            let sink: Arc<dyn ContextSink> = match self.sink_panics_on {
+                Some(panic_on) => Arc::new(PanicOnNthSink {
                     inner: ChannelSink(sent_tx),
-                    panicked: AtomicUsize::new(0),
-                })
-            } else {
-                Arc::new(ChannelSink(sent_tx))
+                    panic_on,
+                    calls: AtomicUsize::new(0),
+                }),
+                None => Arc::new(ChannelSink(sent_tx)),
             };
             let host = Box::new(spawner).start(sink);
             Rig {
@@ -1277,14 +1255,11 @@ mod tests {
             ..Setup::default()
         }
         .start();
-        let quiet = QuietPanics::new();
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/boom".to_owned());
         assert_eq!(rig.call(), "/f/boom");
-        let first = rig.answer();
-        drop(quiet);
         assert_eq!(
-            first,
+            rig.answer(),
             (ContextKey::Terminal(term(1)), TerminalContext::default())
         );
 
@@ -1394,12 +1369,11 @@ mod tests {
     fn a_panicking_sink_loses_one_send_not_the_host() {
         let rig = Setup {
             folders: vec!["a"],
-            panicking_sink: true,
+            sink_panics_on: Some(1),
             cfg: Some(fast_poll()),
             ..Setup::default()
         }
         .start();
-        let quiet = QuietPanics::new();
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
         assert_eq!(rig.call(), "/f/a"); // resolved; its send panics and is lost
@@ -1410,9 +1384,30 @@ mod tests {
         // The host still serves: a probe in the same drain order answers through the sink.
         rig.host.locate(ContextKey::Probe(7), "/f/a".to_owned());
         assert_eq!(rig.call(), "/f/a");
-        let second = rig.answer();
-        drop(quiet);
-        assert_eq!(second, (ContextKey::Probe(7), ctx("a")));
+        assert_eq!(rig.answer(), (ContextKey::Probe(7), ctx("a")));
+    }
+
+    #[test]
+    fn a_lost_empty_context_after_a_cd_is_sent_again_on_the_retry() {
+        let rig = Setup {
+            folders: vec!["a", "b"],
+            sink_panics_on: Some(2),
+            cfg: Some(fast_poll()),
+            ..Setup::default()
+        }
+        .start();
+        let t = ContextKey::Terminal(term(1));
+        rig.host.locate(t, "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (t, ctx("a")));
+
+        // The shell moves to `b`, whose lookup is unknown; the empty context's send panics and is lost.
+        rig.set_unknown("b", Some(SOON));
+        rig.host.locate(t, "/f/b".to_owned());
+        assert_eq!(rig.call(), "/f/b");
+        // The loss is not recorded as delivered: the retry sends the empty context again.
+        assert_eq!(rig.call(), "/f/b");
+        assert_eq!(rig.answer(), (t, TerminalContext::default()));
     }
 
     #[test]
@@ -1421,7 +1416,6 @@ mod tests {
         // (`run_guarded`) and returns normally, so this does not exercise the spawner's unwind path.
         let (tx, _rx) = unbounded();
         let (finished_tx, finished) = crossbeam_channel::bounded::<()>(0);
-        let quiet = QuietPanics::new();
         let handle = thread::spawn(move || {
             let _finished = Finished(finished_tx);
             panic!("the thread dies");
@@ -1430,7 +1424,6 @@ mod tests {
             finished.recv_timeout(WAIT),
             Err(RecvTimeoutError::Disconnected)
         );
-        drop(quiet);
         let host = ContextHost {
             tx,
             thread: Some((handle, finished)),
