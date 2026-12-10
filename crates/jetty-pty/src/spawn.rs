@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 /// The child's environment is the server's, less the variables that name an
 /// outer terminal and the one-shot ones, plus `env`, plus `TERM`, `COLORTERM`,
 /// `TERM_PROGRAM=jetty` and `TERM_PROGRAM_VERSION`, which `env` cannot override
-/// (ADR-NNNN).
+/// (ADR-0030).
 #[derive(Clone, Debug)]
 pub struct SpawnSpec {
     /// Program and arguments. Must not be empty.

@@ -1,4 +1,4 @@
-//! The child's environment, defined in one place (ADR-NNNN).
+//! The child's environment, defined in one place (ADR-0030).
 //!
 //! [`child_env`] is pure: it takes the server's environment as a value, so no
 //! test sets a process variable.

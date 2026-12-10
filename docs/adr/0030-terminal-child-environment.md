@@ -1,4 +1,4 @@
-# NNNN. The terminal child's environment is defined in one function
+# 0030. The terminal child's environment is defined in one function
 
 - Status: Accepted
 - Date: 2026-12-10
@@ -25,10 +25,10 @@ non-UTF-8 data passes untouched.
   terminal's colours, wrong for Jetty's).
 - **Terminal identity, by prefix:** `KITTY_`, `ALACRITTY_`, `WEZTERM_`, `GHOSTTY_`, `ITERM_`, `KONSOLE_DBUS_`,
   `GNOME_TERMINAL_`, `ZELLIJ` (so `ZELLIJ` itself and `ZELLIJ_*`) and `VSCODE_`. `KITTYX` does not match `KITTY_`.
+  `GIT_ASKPASS` is removed only when `VSCODE_GIT_ASKPASS_MAIN` was set (VS Code's helper), not when the user set it.
 - **Kept despite a prefix (the user's own configuration, documented by the program that reads it):**
   `KITTY_CONFIG_DIRECTORY`, `WEZTERM_CONFIG_FILE`, `WEZTERM_CONFIG_DIR`, `ZELLIJ_CONFIG_DIR`, `ZELLIJ_CONFIG_FILE`.
   The exemption is by exact name (`PREFIX_EXEMPT`), not a `*_CONFIG_*` pattern.
-  `GIT_ASKPASS` is removed only when `VSCODE_GIT_ASKPASS_MAIN` was set (VS Code's helper), not when the user set it.
 - **One-shot:** `XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`, `NOTIFY_SOCKET`, `LISTEN_PID`, `LISTEN_FDS`,
   `LISTEN_FDNAMES`, `INVOCATION_ID`, `JOURNAL_STREAM`, `GIO_LAUNCHED_DESKTOP_FILE`, `GIO_LAUNCHED_DESKTOP_FILE_PID`.
 - **Jetty's own, removed (set per terminal by the server or the shell integration):** `JETTY_TERMINAL_ID`,
