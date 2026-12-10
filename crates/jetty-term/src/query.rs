@@ -120,8 +120,9 @@ impl TermState {
         };
         let range = PosRange::new(*first, Pos::new(last.screen, last.line, u32::MAX));
         let mut out = String::new();
-        // An unbounded budget finishes in one call; a row that vanished leaves the text read so far.
-        let _ = self.text_chunk(range, false, usize::MAX, &mut out);
+        // The rows were just read from this state and the budget is unbounded, so one call finishes.
+        let result = self.text_chunk(range, false, usize::MAX, &mut out);
+        debug_assert!(matches!(result, Ok(Chunk::Done(()))), "{result:?}");
         out
     }
 

@@ -195,8 +195,9 @@ pub(crate) struct Osc99 {
 
 impl Osc99 {
     /// Takes one chunk's `key=value` metadata and its payload; returns the notification once an
-    /// id's last chunk (`d=1`, the default) arrives. Queries, icons, buttons and other payload
-    /// types are ignored and never answered.
+    /// id's last chunk (`d=1`, the default) arrives. An `icon` or `buttons` chunk adds no text, but
+    /// its `d`, `u` and `o` apply, so a final one delivers the notification. Controls (`close`,
+    /// `alive`, `?` queries) and unknown payload types are ignored and never answered.
     pub(crate) fn feed(&mut self, metadata: &[u8], data: &[u8]) -> Option<TerminalNotification> {
         let chunk = Osc99Chunk::parse(metadata)?;
         let at = self.pending.iter().position(|p| p.id == chunk.id);

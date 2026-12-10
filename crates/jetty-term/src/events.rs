@@ -124,9 +124,9 @@ impl EventBatch {
     }
 
     /// Moves the events kept out of the batch, in order; the batch keeps its buffer. The
-    /// replies and the drop count stay until [`clear`](Self::clear).
+    /// replies, the drop count and the per-kind counts stay until [`clear`](Self::clear): only
+    /// `clear` restarts the bounds, so draining mid-batch does not widen them.
     pub fn drain_events(&mut self) -> std::vec::Drain<'_, TermEvent> {
-        self.counts = [0; Kind::COUNT];
         self.events.drain(..)
     }
 
@@ -169,7 +169,8 @@ impl EventBatch {
                 self.events.remove(i);
                 self.events.push(event);
             }
-            // Unreachable while the counts match the events; if they did not, recount.
+            // No event of the kind is kept although its count is at the bound (they were drained
+            // before a `clear`): keep this one and set the kind's count to it.
             None => {
                 self.counts[kind as usize] = 1;
                 self.events.push(event);
