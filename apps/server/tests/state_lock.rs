@@ -137,7 +137,15 @@ fn a_second_server_started_in_the_background_says_why_it_did_not_start() {
     // The parent fails only once it has reaped a server that exited, so none
     // outlives the test.
     assert!(!status.success(), "exited with {status}; stderr:\n{err}");
-    assert!(err.contains("state folder"), "stderr:\n{err}");
+    let state = tmp.path().join("state").join("jetty");
+    assert_eq!(
+        err,
+        format!(
+            "another server uses the state folder ({})\n",
+            state.display()
+        ),
+        "stderr"
+    );
     assert!(took < Duration::from_secs(5), "took {took:?}");
     let log = std::fs::read_to_string(tmp.path().join("state/jetty/server.log"))
         .expect("read the background server's log");
