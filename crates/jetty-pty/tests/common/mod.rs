@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_core::TerminalId;
-use jetty_protocol::{Pos, PosRange};
 use jetty_pty::{PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermEvent;
 
@@ -86,21 +85,7 @@ pub fn start_spec(spec: SpawnSpec) -> Harness {
 }
 
 pub fn screen(io: &dyn TerminalIo) -> String {
-    viewport_text(&io.state().lock())
-}
-
-/// The text of the whole viewport, rows joined by newlines.
-fn viewport_text(state: &jetty_term::TermState) -> String {
-    let mut starts = Vec::new();
-    state.row_starts(&mut starts);
-    let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
-        return String::new();
-    };
-    let range = PosRange::new(*first, Pos::new(last.screen, last.line, u32::MAX));
-    let mut out = String::new();
-    let read = state.text_chunk(range, false, usize::MAX, &mut out);
-    assert_eq!(read, Ok(jetty_term::Chunk::Done(())));
-    out
+    io.state().lock().viewport_text()
 }
 
 pub fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {

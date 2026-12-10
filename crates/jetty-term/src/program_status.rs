@@ -18,13 +18,13 @@ const MAX_SEQUENCE: usize = 4096;
 /// it ended in `ESC \`, one byte stricter than the protocol.
 const FRAMING: usize = b"\x1b]7501;".len() + b"\x1b\\".len();
 /// The longest decoded title, in bytes.
-const MAX_TITLE: usize = 192;
+const MAX_STATUS_TITLE_BYTES: usize = 192;
 /// The longest decoded message, in bytes.
 const MAX_MSG: usize = 2048;
 /// The longest app name.
 const MAX_APP: usize = 32;
 /// The longest id, levels, and id segment.
-const MAX_ID: usize = 128;
+const MAX_STATUS_ID_BYTES: usize = 128;
 const MAX_ID_LEVELS: usize = 8;
 const MAX_ID_SEGMENT: usize = 32;
 
@@ -58,7 +58,7 @@ pub(crate) fn parse_program_status(payload: &[u8]) -> Option<StatusReport> {
             b"progress" => progress = parse_progress(value),
             b"id" => id = Some(parse_id(value)?),
             b"app" => app = Some(parse_app(value)?),
-            b"title" => title = Some(decode_text(value, MAX_TITLE)?),
+            b"title" => title = Some(decode_text(value, MAX_STATUS_TITLE_BYTES)?),
             b"msg" => msg = Some(decode_text(value, MAX_MSG)?),
             _ => {}
         }
@@ -111,7 +111,7 @@ fn parse_progress(v: &[u8]) -> Option<u8> {
 
 /// `seg/seg`, segments `[A-Za-z0-9_.+-]{1,32}`, at most 8 levels and 128 bytes.
 fn parse_id(v: &[u8]) -> Option<String> {
-    if v.len() > MAX_ID {
+    if v.len() > MAX_STATUS_ID_BYTES {
         return None;
     }
     let mut levels = 0;

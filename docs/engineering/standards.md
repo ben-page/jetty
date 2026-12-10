@@ -69,6 +69,8 @@ tools/         # dev binaries (benchmarks, latency probe); composition roots lik
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
 
+`jetty-term`'s API is written in wire types (`Pos`, `PosRange`, rows) on purpose: its only consumer forwards to the wire (ADR-0020).
+
 `jetty-server` never depends on `jetty-dbus` or `jetty-tray` (check: `cargo tree -p jetty-server -e all | grep -c jetty-dbus` prints 0); only `apps/tray` does.
 
 **Tools** (`tools/*`) sit outside the layering in §1.1: no product crate depends on a tool, and a tool may use any crate. A tool's `src/main.rs` is a composition root with the `apps/*` allowances: `anyhow`, `println!`/`eprintln!` for output, and construction of the concrete adapters. A tool with a library (`src/lib.rs`, e.g. `jetty-latency-probe`) keeps its logic and tests there, and that library follows §2 in full (typed errors with `thiserror`, no `println!`, rustdoc, lints).

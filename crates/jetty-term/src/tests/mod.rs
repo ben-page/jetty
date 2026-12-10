@@ -83,6 +83,7 @@ pub(super) fn small_with_lines(n: usize) -> TermState {
 mod damage;
 mod events;
 mod input;
+mod query;
 mod replies;
 mod rows;
 mod status;

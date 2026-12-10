@@ -15,7 +15,7 @@ use crate::decode::base64_decode;
 /// The most OSC 99 ids with chunks pending per terminal; opening another drops the oldest.
 const MAX_PENDING: usize = 4;
 /// The longest OSC 99 id.
-const MAX_ID: usize = 64;
+const MAX_OSC99_ID_BYTES: usize = 64;
 
 /// An OSC 9 notification with `body`. The engine has already split off `ConEmu` commands.
 pub(crate) fn osc9(body: &[u8]) -> Option<TerminalNotification> {
@@ -45,7 +45,7 @@ enum Part {
 
 /// One OSC 99 chunk's metadata.
 #[derive(Debug)]
-struct Chunk<'a> {
+struct Osc99Chunk<'a> {
     id: &'a [u8],
     done: bool,
     part: Part,
@@ -56,11 +56,11 @@ struct Chunk<'a> {
     occasion: Option<&'a [u8]>,
 }
 
-impl<'a> Chunk<'a> {
+impl<'a> Osc99Chunk<'a> {
     /// Parses `k=v:k=v`; `None` when the chunk is a control (`close`, `alive`, `?`) or unknown
     /// payload type, or its id is too long.
     fn parse(meta: &'a [u8]) -> Option<Self> {
-        let mut chunk = Chunk {
+        let mut chunk = Osc99Chunk {
             id: b"",
             done: true,
             part: Part::Title,
@@ -90,7 +90,7 @@ impl<'a> Chunk<'a> {
                 _ => {}
             }
         }
-        (chunk.id.len() <= MAX_ID).then_some(chunk)
+        (chunk.id.len() <= MAX_OSC99_ID_BYTES).then_some(chunk)
     }
 }
 
@@ -115,7 +115,7 @@ impl Pending {
         }
     }
 
-    fn add(&mut self, chunk: &Chunk<'_>, text: &str) {
+    fn add(&mut self, chunk: &Osc99Chunk<'_>, text: &str) {
         match chunk.part {
             Part::Title => append(
                 &mut self.title,
@@ -198,7 +198,7 @@ impl Osc99 {
     /// id's last chunk (`d=1`, the default) arrives. Queries, icons, buttons and other payload
     /// types are ignored and never answered.
     pub(crate) fn feed(&mut self, metadata: &[u8], data: &[u8]) -> Option<TerminalNotification> {
-        let chunk = Chunk::parse(metadata)?;
+        let chunk = Osc99Chunk::parse(metadata)?;
         let at = self.pending.iter().position(|p| p.id == chunk.id);
         let room = at.and_then(|i| self.pending.get(i)).map_or_else(
             || Pending::default().room(chunk.part),

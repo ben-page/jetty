@@ -274,24 +274,9 @@ mod tests {
 
     use crossbeam_channel::{Receiver, unbounded};
 
-    use jetty_protocol::{Pos, PosRange};
     use jetty_term::DamageKind;
 
     use super::*;
-
-    /// The text of the whole viewport, rows joined by newlines.
-    fn viewport_text(state: &jetty_term::TermState) -> String {
-        let mut starts = Vec::new();
-        state.row_starts(&mut starts);
-        let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
-            return String::new();
-        };
-        let range = PosRange::new(*first, Pos::new(last.screen, last.line, u32::MAX));
-        let mut out = String::new();
-        let read = state.text_chunk(range, false, usize::MAX, &mut out);
-        assert_eq!(read, Ok(jetty_term::Chunk::Done(())));
-        out
-    }
 
     #[derive(Default)]
     struct CountingSink {
@@ -366,7 +351,7 @@ mod tests {
     impl Source for Script {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let s = self.state.try_lock().expect("state unlocked between reads");
-            let screen = viewport_text(&s);
+            let screen = s.viewport_text();
             assert!(
                 !self.check || screen.contains(self.fed.trim_end()),
                 "read {} before {:?} was parsed; screen {screen:?}",
@@ -525,7 +510,7 @@ mod tests {
         }
 
         fn screen(&self) -> String {
-            viewport_text(&self.feeder.state.lock())
+            self.feeder.state.lock().viewport_text()
         }
     }
 

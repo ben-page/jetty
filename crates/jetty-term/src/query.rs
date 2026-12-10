@@ -109,6 +109,22 @@ impl TermState {
         }
     }
 
+    /// The text of the viewport's rows, joined by `\n`, as `text_chunk` reads it. It is for tests and diagnostics:
+    /// it allocates and visits every row, so the render path must not call it.
+    #[must_use]
+    pub fn viewport_text(&self) -> String {
+        let mut starts = Vec::new();
+        self.row_starts(&mut starts);
+        let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
+            return String::new();
+        };
+        let range = PosRange::new(*first, Pos::new(last.screen, last.line, u32::MAX));
+        let mut out = String::new();
+        // An unbounded budget finishes in one call; a row that vanished leaves the text read so far.
+        let _ = self.text_chunk(range, false, usize::MAX, &mut out);
+        out
+    }
+
     /// The position of the oldest row held: history's first row, or the top row with no history.
     #[must_use]
     pub fn oldest(&self) -> Pos {
