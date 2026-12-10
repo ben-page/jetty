@@ -7,7 +7,8 @@ use super::{Grid, Point, Row, ScreenKind};
 ///
 /// A position is a logical line number plus a cell offset in that line. Line numbers rise as text is written and
 /// are never reused on a screen. A history row's position never changes. Live rows carry no line id, so a soft-wrap
-/// flag changing on one live row renumbers every live row below it.
+/// flag changing on one live row renumbers every live row below it
+/// (#314 tracks a line id on live rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Position {
     screen: ScreenKind,

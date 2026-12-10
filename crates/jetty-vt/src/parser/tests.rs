@@ -348,7 +348,7 @@ fn esc_then_a_non_ascii_byte_prints_it() {
 
 #[test]
 fn esc_space_then_a_non_ascii_byte_ignores_the_byte() {
-    // Deliberately unchanged from the table (follow-up issue): the byte is ignored in EscapeIntermediate.
+    // Deliberately unchanged from the table (#313): the byte is ignored in EscapeIntermediate.
     assert_eq!(log(b"\x1b \xc3\xa9abc"), [esc(" ", 'a'), ascii("bc")]);
 }
 
