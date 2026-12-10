@@ -24,15 +24,18 @@ mod tests {
 
     #[test]
     fn monotonic_ns_counts_with_instant() {
-        let (start, stamp) = (Instant::now(), monotonic_ns());
+        // `Instant` readings around each stamp bound it, however long the thread is descheduled between any two reads.
+        let i0 = Instant::now();
+        let s0 = monotonic_ns();
+        let i1 = Instant::now();
+        // The gap is the interval measured, not synchronisation: it makes the bounds wide enough to catch a stamp
+        // that drops the nanoseconds.
         std::thread::sleep(Duration::from_millis(5));
-        let (elapsed, later) = (start.elapsed(), monotonic_ns());
-        let counted = Duration::from_nanos(later - stamp);
-        assert!(counted >= Duration::from_millis(5), "{counted:?}");
-        // Both read CLOCK_MONOTONIC: they agree to well under a millisecond.
-        assert!(
-            counted.abs_diff(elapsed) < Duration::from_millis(1),
-            "{counted:?} vs {elapsed:?}"
-        );
+        let i2 = Instant::now();
+        let s1 = monotonic_ns();
+        let i3 = Instant::now();
+        let counted = Duration::from_nanos(s1 - s0);
+        assert!(counted >= i2 - i1, "{counted:?} under {:?}", i2 - i1);
+        assert!(counted <= i3 - i0, "{counted:?} over {:?}", i3 - i0);
     }
 }
