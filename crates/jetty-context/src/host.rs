@@ -491,7 +491,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, unbounded};
     use jetty_core::{
@@ -585,6 +585,15 @@ mod tests {
         }
     }
 
+    /// A sink whose first answer panics, which kills the host thread (the sink is called outside `catch_unwind`).
+    struct PanickingSink;
+
+    impl ContextSink for PanickingSink {
+        fn context(&self, _key: ContextKey, _ctx: TerminalContext) {
+            panic!("the sink panics");
+        }
+    }
+
     /// A started host around one [`Fake`], with the channels to observe it.
     struct Rig {
         host: Box<dyn ContextService>,
@@ -603,6 +612,7 @@ mod tests {
         watches: Vec<(&'static str, String)>,
         gated: bool,
         panic_on: Option<&'static str>,
+        panicking_sink: bool,
         cfg: Option<HostConfig>,
     }
 
@@ -640,7 +650,12 @@ mod tests {
             };
             let (sent_tx, sent) = unbounded();
             let spawner = HostSpawner::new(vec![Box::new(fake)], self.cfg.unwrap_or_default());
-            let host = Box::new(spawner).start(Arc::new(ChannelSink(sent_tx)));
+            let sink: Arc<dyn ContextSink> = if self.panicking_sink {
+                Arc::new(PanickingSink)
+            } else {
+                Arc::new(ChannelSink(sent_tx))
+            };
+            let host = Box::new(spawner).start(sink);
             Rig {
                 host,
                 answers,
@@ -1243,18 +1258,29 @@ mod tests {
     }
 
     #[test]
-    fn drop_returns_after_a_provider_panicked() {
+    fn drop_returns_at_once_when_the_thread_died_of_a_panic() {
         let rig = Setup {
             folders: vec!["a"],
-            panic_on: Some("/f/a"),
-            cfg: Some(short_stop()),
+            panicking_sink: true,
+            cfg: Some(HostConfig::default().with_stop_wait(WAIT)),
             ..Setup::default()
         }
         .start();
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
+        // The sink's panic ends the thread, which drops the provider on unwind.
+        assert_eq!(
+            rig.alive.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
         let Rig { host, .. } = rig;
+        let started = Instant::now();
         drop(host);
+        assert!(
+            started.elapsed() < WAIT / 2,
+            "drop waited out the stop time: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
