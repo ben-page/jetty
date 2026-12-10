@@ -167,6 +167,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Quiet-machine gates:** the three windowed gates (throughput, idle and memory, latency) run through `scripts/release-gate.sh`: in a performance plan's closing session, before it merges (§6), and before every release ([releasing](../rules/process/releasing.md)). They need a graphical Wayland session, so they aren't in CI (ADR-0013).
   - The latency gate runs with `LATENCY_TARGET=jetty`; that preset runs the release server and client in a private XDG environment, so it never touches a running Jetty. The default of `perf-latency.sh` stays `spike` (ADR-0013 names it).
   - `REFRESH_HZ` is the monitor's refresh rate (one frame is the threshold); `release-gate.sh` requires it, and the probe warns if it differs from the capture's negotiated rate.
+- **Ignored tests:** the GPU (`jetty-render`) and real-daemon D-Bus (`jetty-dbus`) tests are `#[ignore]`d, so the gate skips them. The owner runs `scripts/check-ignored.sh` before a release and in any plan that touches the wgpu path or `jetty-dbus`; it fails when a set fails or runs no tests.
 - Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
 
 ## 4. Documentation

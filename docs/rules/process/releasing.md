@@ -17,16 +17,17 @@ Read when: preparing a release, or running the windowed gates.
    `version` in the root `Cargo.toml` (every member inherits it), run `cargo update --workspace` to refresh
    `Cargo.lock`, and land it. The locked gate fails a bump that forgot the lockfile.
 2. Choose the commit on `main` and the version to tag it with. The tree is clean.
-3. Stop other work, including other agent sessions' builds; set the governor to `performance`; unlock the screen. The
+3. Run `scripts/check-ignored.sh` (the GPU and D-Bus tests the gate skips); a red set blocks the release.
+4. Stop other work, including other agent sessions' builds; set the governor to `performance`; unlock the screen. The
    script holds a screen-lock inhibitor; if neither `kde-inhibit` nor `systemd-inhibit` exists, turn off automatic
    screen locking and blanking for the run. Approve the latency probe's screen-share dialog once beforehand with a
    separate `LATENCY_TARGET=jetty REFRESH_HZ=<Hz> scripts/perf-latency.sh` run, so it doesn't appear mid-run.
-4. Run `REFRESH_HZ=<monitor Hz> scripts/release-gate.sh` and keep hands off until it finishes.
-5. Pass (exit 0): record the summary in the release record, tag the commit and push the tag.
-6. A gate failed (exit 1): file an issue for each failed gate (the summary names the numbers); don't tag.
-7. Anything else (refused, preflight refused, build failed, a gate reported an unfit environment, cancelled): fix what
+5. Run `REFRESH_HZ=<monitor Hz> scripts/release-gate.sh` and keep hands off until it finishes.
+6. Pass (exit 0): record the summary in the release record, tag the commit and push the tag.
+7. A gate failed (exit 1): file an issue for each failed gate (the summary names the numbers); don't tag.
+8. Anything else (refused, preflight refused, build failed, a gate reported an unfit environment, cancelled): fix what
    stderr or the summary names and rerun; don't tag. The script header lists the exit codes.
-8. In every case, restore the governor.
+9. In every case, restore the governor.
 
 ## The release record
 
