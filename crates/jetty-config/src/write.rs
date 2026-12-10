@@ -115,11 +115,13 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
 /// the tray) holds the config file's lock from the read to the rename: a
 /// hidden `.<name>.jetty-lock` beside the file that is replaced (a symlink's
 /// target), created when missing and never deleted. The wait for it is
-/// bounded by 2 s. A program that does not take the lock (an editor) can still
-/// save between the read and the rename: the file is read again just before
-/// the rename, and if it changed the edits are applied to the new text (a
-/// deleted file is an empty document again), up to three times; then the
-/// write fails and nothing is written.
+/// bounded by 2 s. Where the lock cannot be taken for a reason other than
+/// another writer (a file system without locks), the write goes on unlocked,
+/// guarded by the re-read alone. A program that does not take the lock (an
+/// editor) can still save between the read and the rename: the file is read
+/// again just before the rename, and if it changed the edits are applied to
+/// the new text (a deleted file is an empty document again), up to three
+/// times; then the write fails and nothing is written.
 ///
 /// It blocks the calling thread for the lock wait and the file work.
 ///
@@ -196,29 +198,27 @@ fn read_text(path: &Path) -> io::Result<String> {
 
 /// Takes the lock of the config file at `path`, waiting up to `wait` for
 /// another writer to let go; the lock is held until the returned file is
-/// dropped. A locking error of kind `Unsupported` (`ENOSYS` or `EOPNOTSUPP`
-/// on Unix) gives the file unlocked, and only the re-read before the rename
-/// guards the write. Any other locking error fails the write with nothing
-/// written: `ENOLCK`, which Linux returns for a file system without lock
-/// support (some network mounts), is of kind `Uncategorized`, so there Save
-/// fails with [`ConfigError::Io`].
-fn lock(path: &Path, wait: Duration) -> io::Result<fs::File> {
-    let lock = lock_path(path)?;
-    fs::create_dir_all(dir_of(&lock))?;
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let file = opts.open(&lock)?;
+/// dropped.
+///
+/// Only contention waits. When the lock cannot be taken for any other reason
+/// (the lock file cannot be resolved, created or opened, or locking fails:
+/// `ENOLCK` on a mount without lock support, `Unsupported`, anything else),
+/// it gives `None` and the write goes on unlocked, guarded only by the re-read
+/// before the rename, as a file system without locks allows. A directory that
+/// cannot be written then fails in the replace, with its own error.
+///
+/// # Errors
+/// `TimedOut` if another writer still holds the lock after `wait`.
+fn lock(path: &Path, wait: Duration) -> io::Result<Option<fs::File>> {
+    let Some(file) = open_lock(path) else {
+        return Ok(None);
+    };
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
-                return Ok(file);
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(e),
+            Ok(()) => return Ok(Some(file)),
             Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(_)) => return Ok(None),
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -233,6 +233,18 @@ fn lock(path: &Path, wait: Duration) -> io::Result<fs::File> {
         }
         std::thread::sleep(LOCK_POLL.min(left));
     }
+}
+
+/// The lock file of the config file at `path`, created if missing; `None` if
+/// it cannot be resolved, created or opened.
+fn open_lock(path: &Path) -> Option<fs::File> {
+    let lock = lock_path(path).ok()?;
+    fs::create_dir_all(dir_of(&lock)).ok()?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(&lock).ok()
 }
 
 /// The lock file of the config file at `path`: `.<name>.jetty-lock` beside
@@ -883,6 +895,31 @@ mod tests {
                 .contains("style = \"scroll\"")
         );
         // The lock file is left in place.
+        assert_eq!(names(dir.path()), LEFT);
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_taken_still_saves() {
+        // A directory where the lock file goes: the lock cannot be opened, as
+        // on a file system without locks. The write goes on unlocked,
+        // guarded by the re-read.
+        let dir = tempfile::tempdir().unwrap();
+        let p = file(&dir, COMMENTED);
+        fs::create_dir(lock_path(&p).unwrap()).unwrap();
+        write_setting(&p, &scroll()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            format!("{COMMENTED}\n[tabs]\nstyle = \"scroll\"\n")
+        );
+        // The re-read still keeps another program's save.
+        let theirs = "scrollback_lines = 700\n";
+        let size = [edit("font.size_px", Some(SettingValue::Float(16.0)))];
+        write_between(&p, &size, once(|| fs::write(&p, theirs).unwrap())).unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            format!("{theirs}\n[font]\nsize_px = 16.0\n")
+        );
+        assert!(lock_path(&p).unwrap().is_dir());
         assert_eq!(names(dir.path()), LEFT);
     }
 
