@@ -233,7 +233,7 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
 
     // With a newer dialog open, the failure is the window's notice: the
     // newer dialog did not save, so it shows no error of its own, and it is
-    // rebased onto the settings from before the Save.
+    // rebased onto the file as read after the failure.
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
@@ -246,8 +246,7 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     let tx = pending_save(&mut app);
     cancel_saving(&mut app);
     open(&mut app);
-    tx.send(failed(write_error(), Settings::default()))
-        .expect("send");
+    tx.send(failed(write_error(), edited_file())).expect("send");
     settings_frame(&mut app);
     assert_eq!(
         notice_text(&app),
@@ -255,9 +254,41 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     );
     assert!(app.dialog.is_open(), "the newer dialog stays");
     assert_eq!(the_dialog(&mut app).error, None);
-    assert_eq!(the_dialog(&mut app).draft.base(), &Settings::default());
+    assert_eq!(the_dialog(&mut app).draft.base(), &edited_file());
     assert_eq!(app.settings.colors.name(), "crisp-dark");
+    assert_eq!(app.tab_style, TabStyle::Scroll, "the file read again");
     assert!(app.pending_save.is_none());
+}
+
+#[test]
+fn a_failed_save_with_its_dialog_open_applies_nothing() {
+    // The contrast to a dialog that has gone: the dialog that saved stays,
+    // with its draft and the error, and the file read after the failure,
+    // though it differs, is not applied (the watcher's next reload brings
+    // any outside change).
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str(SAVED_SCHEME.into()),
+    );
+    app.preview_settings();
+    let tx = pending_save(&mut app);
+    let before = app.settings.clone();
+    let base = the_dialog(&mut app).draft.base().clone();
+    assert_ne!(base, edited_file());
+    tx.send(failed(write_error(), edited_file())).expect("send");
+    settings_frame(&mut app);
+    assert!(app.pending_save.is_none());
+    assert!(app.dialog.is_open(), "the dialog stays");
+    let d = the_dialog(&mut app);
+    assert!(!d.saving, "Save is enabled again");
+    assert_eq!(d.error, Some(write_error().to_string()));
+    assert!(d.draft.is_dirty(), "keeps its draft");
+    assert_eq!(d.draft.base(), &base, "not rebased");
+    assert_eq!(app.settings, before, "nothing applied");
+    assert_eq!(app.tab_style, TabStyle::Wrap);
 }
 
 /// The file after an outside edit: the default settings with scrolling tabs.
