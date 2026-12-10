@@ -44,6 +44,9 @@ pub enum SearchError {
     Pattern(String),
 }
 
+/// The most memory either compiled NFA of a pattern may use, in bytes.
+const MAX_NFA_BYTES: usize = 10 * 1024 * 1024;
+
 /// A compiled search. Cheap to keep and reuse across calls to `Terminal::search`.
 #[derive(Debug)]
 pub struct Search {
@@ -73,16 +76,28 @@ impl Search {
                 .thompson(thompson)
                 .configure(config)
                 .build(&regex)
-                .map_err(|err| SearchError::Pattern(err.to_string()))
+                .map_err(|err| SearchError::Pattern(describe(&err)))
         };
+        let nfa = || thompson::Config::new().nfa_size_limit(Some(MAX_NFA_BYTES));
         let never_give_up = DFA::config().minimum_cache_clear_count(None);
         Ok(Search {
-            forward: build(never_give_up.clone(), thompson::Config::new())?,
+            forward: build(never_give_up.clone(), nfa())?,
             reverse: build(
                 never_give_up.match_kind(MatchKind::All),
-                thompson::Config::new().reverse(true),
+                nfa().reverse(true),
             )?,
         })
+    }
+}
+
+/// The text for a build error: the size limit is named, since the error alone only says the NFA failed.
+fn describe(err: &regex_automata::hybrid::BuildError) -> String {
+    let limit = std::error::Error::source(err)
+        .and_then(|source| source.downcast_ref::<thompson::BuildError>())
+        .and_then(thompson::BuildError::size_limit);
+    match limit {
+        Some(limit) => format!("pattern too large: it needs more than {limit} bytes to compile"),
+        None => err.to_string(),
     }
 }
 

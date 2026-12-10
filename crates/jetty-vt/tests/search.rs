@@ -256,3 +256,28 @@ fn a_megabyte_line_is_searched_in_one_call() {
     };
     assert_eq!(support::range(&t, r), expected);
 }
+
+/// The message of the error `Search::new` gives for a regex `pattern`.
+#[expect(clippy::unwrap_used, reason = "a pattern that compiles fails the test")]
+fn pattern_error(pattern: &str) -> String {
+    Search::new(pattern, Re, Sensitive).unwrap_err().to_string()
+}
+
+#[test]
+fn an_oversized_counted_repetition_is_too_large() {
+    // About a million NFA states: bounded even without a limit, so a missing limit fails here, not in a build
+    // that would exhaust memory.
+    let message = pattern_error("a{1000}{1000}");
+    assert!(message.contains("too large"), "{message}");
+    let message = pattern_error(r"\pL{9999}{9999}");
+    assert!(message.contains("too large"), "{message}");
+}
+
+#[test]
+fn the_largest_wire_literal_still_compiles() {
+    // 4,096 bytes is `MAX_SEARCH_PATTERN`, which this crate cannot name.
+    let literal = "ſKÅǅ".repeat(4096 / "ſKÅǅ".len());
+    assert!(literal.len() <= 4096 && literal.len() > 4090);
+    assert!(Search::new(&literal, Lit, Insensitive).is_ok());
+    assert!(Search::new(r"\w+\s+\pL+", Re, Sensitive).is_ok());
+}
