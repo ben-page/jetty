@@ -108,5 +108,5 @@ steps = [ { bytes = '\e]133;A;;;;;;;;;;;;;;;;;\x07a\r\n\e]133;A;;;;;;;;;;;;;;;;\
 principle = 4
 sources = [
   "Jetty issue #228 (github.com/ben-page/jetty/issues/228), Bugs: \"`frame_mark` (`dispatch/osc.rs:59`) splits the payload on `;` with no cap on the field count\"",
-  "jetty-vt review plan 06 (docs/superpowers/plans/2026-12-09-review-06-vt.md), decision 6: \"More than 16 fields is no mark: nothing is recorded and no event is sent, as for an OSC cut at the size cap.\"",
+  "docs/engineering/jetty-vt.md, Queries and shell marks: \"A mark with more than 16 `;`-separated fields is no mark: nothing is recorded and no event is sent, as for an OSC cut at the size cap.\"",
 ]
