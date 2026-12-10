@@ -2139,6 +2139,32 @@ fn a_file_changed_since_it_was_read_is_not_overwritten() {
     });
 }
 
+/// An in-place rewrite of the same length that sets the modification time back leaves the file's
+/// identity, size and modification time as they were; only the change time (which a user cannot
+/// set) tells it apart.
+#[test]
+fn a_rewrite_that_kept_the_inode_size_and_mtime_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, b"{\"theme\":\"dark\"}").unwrap();
+    let theirs: &[u8] = b"{\"theme\":\"mono\"}";
+    let p = path.clone();
+    let scripted = Scripted::new("s1").offering(&path).racing(move || {
+        let modified = fs::metadata(&p).unwrap().modified().unwrap();
+        let mut f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.write_all(theirs).unwrap();
+        f.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    });
+    assert_refused_then_asked_again(&dir, scripted, &path, || {
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            theirs,
+            "the other writer's bytes survive"
+        );
+    });
+}
+
 #[test]
 fn a_file_created_since_it_was_found_missing_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
