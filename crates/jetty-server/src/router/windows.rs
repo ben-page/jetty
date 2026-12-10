@@ -1,5 +1,6 @@
-//! Moving tabs between windows: "Move Tab to New Window", and a tab dragged
-//! out of one window and dropped on another.
+//! Moving tabs between windows: "Move Tab to New Window", "Move to New
+//! Window" for one terminal, and a tab dragged out of one window and dropped
+//! on another.
 //!
 //! Wayland gives no global pointer position, so the source window cannot
 //! tell where a tab was dropped. It reports the drop; the router offers the
@@ -9,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use jetty_core::{Effect, TabId, WindowId, WorkspaceDest, WorkspaceId};
+use jetty_core::{Effect, TabId, TerminalId, WindowId, WorkspaceDest, WorkspaceId};
 use jetty_protocol::ServerMsg;
 
 use super::commands::index_of;
@@ -64,6 +65,28 @@ impl Router {
         else {
             return;
         };
+        self.apply(fx);
+        self.open_window(w, new, None);
+    }
+
+    /// Moves live terminal `t`, in whichever workspace holds it, into a new
+    /// detached workspace (alone in its tab, the tab goes; from a split, it
+    /// becomes the new workspace's only tab) and tells requester `w` to open
+    /// a window for it ([`open_window`](Self::open_window)), in every window
+    /// mode but single, where it stays detached (ADR-0031). The scratch
+    /// terminal or its workspace's only terminal changes nothing.
+    pub(super) fn move_terminal_to_new_window(&mut self, w: WindowId, t: TerminalId) {
+        if !self.terms.contains_key(&t) {
+            return;
+        }
+        let Some((new, fx)) =
+            self.model
+                .move_terminal_to_workspace(t, WorkspaceDest::New, now_unix())
+        else {
+            return;
+        };
+        // It goes out of view: note its folder now.
+        self.observe_cwds(&[t]);
         self.apply(fx);
         self.open_window(w, new, None);
     }

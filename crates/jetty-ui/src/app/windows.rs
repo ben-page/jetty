@@ -158,7 +158,7 @@ fn launch(open: &OpenWindow, l: WindowLaunch) -> Option<String> {
 
 impl ClientApp {
     /// The one way this window asks for another: New Window, New Workspace
-    /// and opening a detached workspace in window mode, Open in New Window,
+    /// and opening a detached workspace in window mode, Move to New Window,
     /// the server's `OpenWindow` and `OpenOverview`. Queues the launch, which
     /// asks for an activation token once it is the oldest queued.
     ///

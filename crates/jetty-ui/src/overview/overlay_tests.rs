@@ -1472,19 +1472,19 @@ fn clear_all_sends_mark_all_seen_only_when_clearable() {
 }
 
 #[test]
-fn single_mode_offers_no_open_in_new_window() {
-    use super::RowAction::OpenInNewWindow;
-    // Terminal 1's workspace has two tabs: Window mode offers it, Shift+Enter moves the tab out.
+fn single_mode_offers_no_move_to_new_window() {
+    use super::RowAction::MoveToNewWindow;
+    // Terminal 1 shares its workspace: Window mode offers it, Shift+Enter moves the terminal out.
     let mut s = open();
     s.select(row_of(&s, 1));
     press(&mut s, &key(Key::Enter, Modifiers::CTRL));
-    assert!(s.menu_actions().expect("open").contains(&OpenInNewWindow));
+    assert!(s.menu_actions().expect("open").contains(&MoveToNewWindow));
     press(&mut s, &key(Key::Escape, Modifiers::NONE));
     press(&mut s, &key(Key::Enter, Modifiers::SHIFT));
     assert_eq!(
         sent(&mut s),
-        vec![ClientMsg::MoveTabToNewWindow {
-            tab: jetty_protocol::TabId::from(10)
+        vec![ClientMsg::MoveTerminalToNewWindow {
+            term: jetty_protocol::TerminalId::from(1)
         }]
     );
 
@@ -1493,7 +1493,7 @@ fn single_mode_offers_no_open_in_new_window() {
     s.select(row_of(&s, 1));
     press(&mut s, &key(Key::Enter, Modifiers::CTRL));
     let menu = s.menu_actions().expect("open").to_vec();
-    assert!(!menu.contains(&OpenInNewWindow), "{menu:?}");
+    assert!(!menu.contains(&MoveToNewWindow), "{menu:?}");
     press(&mut s, &key(Key::Escape, Modifiers::NONE));
     press(&mut s, &key(Key::Enter, Modifiers::SHIFT));
     assert_eq!(s.take_effects(), vec![], "Shift+Enter does nothing");

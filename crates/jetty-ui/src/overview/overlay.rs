@@ -316,7 +316,7 @@ pub(crate) struct OverviewState {
     pub(super) list_offset: f32,
     /// The window's workspace list (which repository each workspace is for).
     homes: Vec<WorkspaceSummary>,
-    /// The window mode: single window mode offers no Open in New Window.
+    /// The window mode: single window mode offers no Move to New Window.
     window_mode: WindowMode,
     /// Presses on rows, counted as a pane counts them: the second press on
     /// a row within `MULTI_CLICK_SECS` of the first is a double click.
@@ -458,13 +458,13 @@ impl OverviewState {
         self.homes = homes.to_vec();
     }
 
-    /// Takes the window mode (single window mode offers no Open in New
+    /// Takes the window mode (single window mode offers no Move to New
     /// Window, and Shift+Enter does nothing).
     pub(crate) fn set_window_mode(&mut self, mode: WindowMode) {
         self.window_mode = mode;
     }
 
-    /// Whether this window offers Open in New Window.
+    /// Whether this window offers Move to New Window.
     pub(super) fn opens_windows(&self) -> bool {
         crate::workspaces::opens_windows(self.window_mode)
     }

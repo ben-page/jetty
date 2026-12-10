@@ -15,8 +15,8 @@ use crate::app::WindowTarget;
 pub enum RowAction {
     /// Show the terminal.
     Open,
-    /// Show the terminal's tab in a window of its own.
-    OpenInNewWindow,
+    /// Move the terminal alone into a new workspace with a window of its own.
+    MoveToNewWindow,
     /// Move the terminal into this workspace.
     MoveToWorkspace(WorkspaceId),
     /// Move the terminal into a workspace of its own.
@@ -85,6 +85,12 @@ fn workspace(view: &OverviewView, id: WorkspaceId) -> Option<&OverviewWorkspace>
     view.workspaces.iter().find(|w| w.id == id)
 }
 
+/// Whether workspace `wk`'s tabs hold more than one terminal, so one of them
+/// can move out (the scratch terminal does not count).
+fn shares_workspace(wk: &OverviewWorkspace) -> bool {
+    wk.tabs.iter().map(|t| t.terminals.len()).sum::<usize>() > 1
+}
+
 /// The terminal has a repository and its workspace `ws` is not that
 /// repository's workspace (`homes` is the window's workspace list).
 fn in_other_repo_workspace(
@@ -116,8 +122,10 @@ pub(super) fn repo_of(view: &OverviewView, term: TerminalId) -> Option<&ContextV
 }
 
 /// The actions `row` offers, in menu order. Headers, groups and notices
-/// offer none, and a window in single window mode (`mode`) no Open in New
-/// Window.
+/// offer none. A terminal that shares its workspace may move: Move to New
+/// Window in every window mode (`mode`) but single, and Move to New
+/// Workspace except in window mode, where a new workspace opens a window
+/// anyway and the two would be the same.
 #[must_use]
 pub fn row_actions(
     row: &Row,
@@ -139,19 +147,20 @@ pub fn row_actions(
                 return out;
             };
             if tab.is_some() {
-                if wk.tabs.len() > 1 && crate::workspaces::opens_windows(mode) {
-                    out.push(RowAction::OpenInNewWindow);
-                }
                 // The server leaves a workspace's only terminal where it is.
-                let terminals: usize = wk.tabs.iter().map(|t| t.terminals.len()).sum();
-                if terminals > 1 {
+                if shares_workspace(wk) {
+                    if crate::workspaces::opens_windows(mode) {
+                        out.push(RowAction::MoveToNewWindow);
+                    }
                     out.extend(
                         view.workspaces
                             .iter()
                             .filter(|w| w.id != *ws)
                             .map(|w| RowAction::MoveToWorkspace(w.id)),
                     );
-                    out.push(RowAction::MoveToNewWorkspace);
+                    if mode != WindowMode::Window {
+                        out.push(RowAction::MoveToNewWorkspace);
+                    }
                     if in_other_repo_workspace(*id, *ws, view, homes) {
                         out.push(RowAction::MoveToRepoWorkspace(*id));
                     }
@@ -242,13 +251,15 @@ pub fn outcome(
             })
             .into_iter()
             .collect(),
-        (RowAction::OpenInNewWindow, Row::Terminal { ws, tab, .. }) => {
-            let only_tab = workspace(view, *ws).is_some_and(|w| w.tabs.len() <= 1);
-            match tab {
-                Some(tab) if !only_tab => {
-                    vec![Outcome::Send(ClientMsg::MoveTabToNewWindow { tab: *tab })]
-                }
-                _ => outcome(RowAction::Open, row, view, has_workspace),
+        // Alone in its workspace (or the scratch terminal) it has nowhere
+        // to go: it opens, so Shift+Enter always does something.
+        (RowAction::MoveToNewWindow, Row::Terminal { id, ws, tab, .. }) => {
+            if tab.is_some() && workspace(view, *ws).is_some_and(shares_workspace) {
+                vec![Outcome::Send(ClientMsg::MoveTerminalToNewWindow {
+                    term: *id,
+                })]
+            } else {
+                outcome(RowAction::Open, row, view, has_workspace)
             }
         }
         // The server moves the terminal's tab with it when it is alone there.

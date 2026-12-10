@@ -21,6 +21,7 @@ pub(super) fn is_row_action(msg: &ClientMsg) -> bool {
             | ClientMsg::MoveTabToNewWindow { .. }
             | ClientMsg::MoveTabToWorkspace { .. }
             | ClientMsg::MoveTerminalToWorkspace { .. }
+            | ClientMsg::MoveTerminalToNewWindow { .. }
     )
 }
 
@@ -148,6 +149,10 @@ impl Router {
             }
             ClientMsg::MoveTerminalToWorkspace { term, to } => {
                 self.move_terminal(w, term.into(), &to);
+                return;
+            }
+            ClientMsg::MoveTerminalToNewWindow { term } => {
+                self.move_terminal_to_new_window(w, term.into());
                 return;
             }
             _ => return,

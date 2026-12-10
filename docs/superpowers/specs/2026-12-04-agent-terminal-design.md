@@ -258,7 +258,9 @@ how to run it: `docs/rules/process/releasing.md`.
     shown) with its terminals sub-grouped by worktree, and Recently closed. **Show** filters the workspace view to one
     status; **Clear all** marks every Done, Failed and New output terminal seen (`MarkAllSeen`).
   - A single click selects a row and previews it, and never switches or raises anything; a double click or Enter
-    opens it. While the keyboard is in the preview, the terminal takes the preview's size, and gets its own window's
+    opens it. A terminal row's **Move to New Window** (Shift+Enter) moves only that terminal, not its tab, into a new
+    workspace with its own window (`MoveTerminalToNewWindow`, protocol 21), as Konsole, kitty, WezTerm and iTerm2 do;
+    the whole tab moves with Tab → Move Tab to New Window. While the keyboard is in the preview, the terminal takes the preview's size, and gets its own window's
     size back when the preview lets go (ADR-0021).
   - The menu bar has an **Overview** button with a Needs-you badge. User guide: `docs/user/notifications-and-tray.md`.
 

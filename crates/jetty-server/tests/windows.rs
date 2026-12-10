@@ -1,7 +1,8 @@
 //! Which workspace a window opens (the `Attach` target of the handshake),
 //! and moving tabs between windows: "Move Tab to New Window" and a tab
 //! dropped outside its window, claimed by another or opened in a new one (in
-//! single window mode, left in a new detached workspace instead); a launch's
+//! single window mode, left in a new detached workspace instead); "Move to New
+//! Window" for one terminal; a launch's
 //! handoff to the window used most recently (single window mode).
 
 mod common;
@@ -13,7 +14,7 @@ use common::{
     flush, leaves, round_trip, scratch_of, set_mode,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, HandoffRequest, TabId, TerminalId, WindowModeView, WorkspaceId,
+    AttachTo, ClientMsg, HandoffRequest, SplitDir, TabId, TerminalId, WindowModeView, WorkspaceId,
     WorkspaceView,
 };
 
@@ -160,6 +161,83 @@ fn move_tab_to_new_window_sends_open_window() {
     let term = active_terms(&b_view)[0];
     b.type_str(term, "echo moved$((40+2))\n");
     b.wait_screen(term, "moved42");
+}
+
+/// A client whose only tab is split in two, the view and the new pane.
+#[allow(clippy::expect_used)]
+fn attach_with_a_split(server: &TestServer) -> (TestClient, WorkspaceView, u64) {
+    let (mut c, first) = attach(server);
+    c.send(&ClientMsg::Split {
+        term: TerminalId::from(first),
+        dir: SplitDir::Right,
+    });
+    let view = c.wait_workspace(|w| leaves(&w.tabs[0]).len() == 2);
+    let pane = leaves(&view.tabs[0])
+        .into_iter()
+        .find(|t| *t != first)
+        .expect("the new pane");
+    (c, view, pane)
+}
+
+#[test]
+fn move_terminal_to_new_window_moves_only_that_pane() {
+    // In window and switcher mode alike: the pane leaves its split for a new
+    // workspace, its sibling stays, and the requester opens a window on it.
+    for mode in [WindowModeView::Window, WindowModeView::Switcher] {
+        let server = TestServer::start();
+        let (mut a, view, pane) = attach_with_a_split(&server);
+        set_mode(&a, mode);
+        a.send(&ClientMsg::MoveTerminalToNewWindow {
+            term: TerminalId::from(pane),
+        });
+        let after = a.wait_workspace(|w| leaves(&w.tabs[0]).len() == 1);
+        assert_eq!(
+            after.id, view.id,
+            "{mode:?}: the window keeps its workspace"
+        );
+        assert!(!leaves(&after.tabs[0]).contains(&pane), "{mode:?}");
+        a.wait_until("OpenWindow", |c| !c.opened.is_empty());
+        let new = a.opened[0];
+        assert_ne!(new, view.id.0);
+        let mut b = server.connect_with(ClientOptions {
+            attach: AttachTo::Workspace(WorkspaceId::from(new)),
+            ..ClientOptions::default()
+        });
+        let b_view = b.wait_workspace(|w| !w.tabs.is_empty());
+        assert_eq!(active_terms(&b_view), vec![pane], "{mode:?}");
+    }
+}
+
+#[test]
+fn move_terminal_to_new_window_leaves_a_workspaces_only_terminal() {
+    let server = TestServer::start();
+    let (mut a, first) = attach(&server);
+    let before = a.workspace.clone().expect("workspace");
+    a.send(&ClientMsg::MoveTerminalToNewWindow {
+        term: TerminalId::from(first),
+    });
+    a.drain_quiet(PAST_CLAIM_WINDOW);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
+    assert_eq!(a.workspace.as_ref(), Some(&before), "view unchanged");
+}
+
+#[test]
+fn single_mode_move_terminal_to_new_window_detaches_without_opening() {
+    let server = TestServer::start();
+    let (mut a, view, pane) = attach_with_a_split(&server);
+    set_mode(&a, WindowModeView::Single);
+    a.send(&ClientMsg::MoveTerminalToNewWindow {
+        term: TerminalId::from(pane),
+    });
+    let after = a.wait_workspace(|w| leaves(&w.tabs[0]).len() == 1);
+    assert_eq!(after.id, view.id);
+    a.wait_until("a new detached workspace", |c| {
+        c.workspaces
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| s.id != view.id && !s.shown))
+    });
+    flush(&mut a);
+    assert!(a.opened.is_empty(), "no OpenWindow: {:?}", a.opened);
 }
 
 #[test]

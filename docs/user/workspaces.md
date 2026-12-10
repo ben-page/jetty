@@ -144,10 +144,13 @@ A tab's context menu has **Move to Workspace**, and a pane's has **Move Pane to 
 "Switch to Workspace: *name*", "Move Tab to Workspace: *name*", New Workspace, Rename Workspace and End Workspace. The
 actions `new_workspace`, `rename_workspace` and `end_workspace` have no shortcut by default; bind them under `[keys]`.
 
-In the [Overview](notifications-and-tray.md#the-overview), a terminal's row menu has **Move to** each other
-workspace, **Move to New Workspace** and, when the terminal is in a repository whose workspace is not its own,
-**Move to *repo* workspace**. They follow the same rule as Move Pane to Workspace: not for a workspace's only
-terminal.
+In the [Overview](notifications-and-tray.md#the-overview), a terminal's row menu has **Move to New Window**, **Move
+to** each other workspace, **Move to New Workspace** and, when the terminal is in a repository whose workspace is not
+its own, **Move to *repo* workspace**. They follow the same rule as Move Pane to Workspace: not for a workspace's only
+terminal. Move to New Window moves only that terminal, never the panes beside it (a terminal alone in its tab takes
+the tab), into a new workspace and opens a window on it; Shift+Enter on the row does the same. In `"window"` mode a
+new workspace opens a window anyway, so the row menu leaves out Move to New Workspace there; in `"single"` mode it
+leaves out Move to New Window. To move a whole tab, use **Tab → Move Tab to New Window** or drag the tab out.
 
 A window's only tab can't be moved out; Jetty says "This window has only one tab." A moved pane becomes a new last tab
 of its destination. Nothing is closed or restarted by a move.
@@ -185,8 +188,8 @@ switcher, the menus and the Overview.
 - **`"switcher"`: a workspace dropdown left of the tabs.** Picking a workspace shows it in this window; the one it
   showed stays in the list. Picking one that another window shows swaps them: that window now shows the workspace this
   one was showing. New Workspace replaces this window's workspace with a new one, in the focused terminal's folder.
-- **`"single"`: as `"switcher"`, and nothing opens a second window.** New Window, Open in New Window and Move Tab to New
-  Window are not in the menus or the command palette. New Window's shortcut starts a new workspace in this window; Move
+- **`"single"`: as `"switcher"`, and nothing opens a second window.** New Window, the Overview's Move to New Window and Move Tab to
+  New Window are not in the menus or the command palette. New Window's shortcut starts a new workspace in this window; Move
   Tab to New Window's does nothing. Opening a detached workspace shows it here, and a tab dragged out of the window
   moves to a new workspace of its own. Where a moved tab or pane ends up follows the switcher column of the table above:
   moved from a menu (Move Tab to Workspace, Move Pane to Workspace), it leaves the window where it is.

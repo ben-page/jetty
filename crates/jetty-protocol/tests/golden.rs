@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_20() {
-    assert_eq!(PROTO_VERSION, 20);
+fn proto_version_is_21() {
+    assert_eq!(PROTO_VERSION, 21);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -86,7 +86,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 14 05 6a 65 74 74 79",
+        "08 00 00 00 00 15 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -767,6 +767,18 @@ fn launch_handoff_is_pinned() {
     );
     // After SizeReleased: HandedOff is ServerMsg variant 26 (0x1a), with no fields.
     assert_bytes(&ServerMsg::HandedOff, "01 00 00 00 1a");
+}
+
+#[test]
+fn move_terminal_to_new_window_is_pinned() {
+    // Appended in PROTO_VERSION 21, after AnswerHeld: MoveTerminalToNewWindow is ClientMsg variant 60
+    // (0x3c), with one TerminalId field (a varint).
+    assert_bytes(
+        &ClientMsg::MoveTerminalToNewWindow {
+            term: TerminalId::from(5),
+        },
+        "02 00 00 00 3c 05",
+    );
 }
 
 #[test]

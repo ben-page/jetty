@@ -77,4 +77,5 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 ///   helper with the latest window's `session_bus` (#304).
 /// - 19: `TerminalView.profile`.
 /// - 20: a restored terminal's held command (`TerminalView::held_command`) and `AnswerHeld` (ADR-0034).
-pub const PROTO_VERSION: u32 = 20;
+/// - 21: `MoveTerminalToNewWindow`.
+pub const PROTO_VERSION: u32 = 21;

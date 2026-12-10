@@ -355,7 +355,7 @@ pub(super) fn show_labels(view: Option<&OverviewView>) -> Vec<String> {
 pub(super) fn action_label(a: RowAction, view: &OverviewView) -> String {
     match a {
         RowAction::Open | RowAction::OpenWorkspace => "Open".to_owned(),
-        RowAction::OpenInNewWindow => "Open in New Window".to_owned(),
+        RowAction::MoveToNewWindow => "Move to New Window".to_owned(),
         RowAction::MoveToWorkspace(id) => {
             let name = view
                 .workspaces

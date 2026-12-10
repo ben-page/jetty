@@ -49,10 +49,10 @@ tray, so everything below is reachable without one.
   it, and the selected row stays where it is, even when its status changes, until you move off it.
 - **A single click** selects a row and shows it in the preview. It never switches your tab or raises another window.
   **A double click** opens the row, as Enter does.
-- Enter opens the row (Shift+Enter in a new window); a terminal shown in another window raises that window. Ctrl+Enter
-  or the Menu key opens the row menu: Open, Open in New Window, Move to a workspace, Move to New Workspace, Move to
-  *repo* workspace, Rename, Mark Seen, Mute, Watch, End (see [moving](workspaces.md#workspaces) and
-  [what counts as running](workspaces.md#known-limits)). A workspace row's menu has Open, unless it is this window's,
+- Enter opens the row; a terminal shown in another window raises that window. Shift+Enter moves the terminal alone to
+  a new window (a workspace's only terminal just opens). Ctrl+Enter or the Menu key opens the row menu: Open, Move to
+  New Window, Move to a workspace, Move to New Workspace, Move to *repo* workspace, Rename, Mark Seen, Mute, Watch,
+  End (see [moving](workspaces.md#workspaces) and [what counts as running](workspaces.md#known-limits)). A workspace row's menu has Open, unless it is this window's,
   and End Workspace ([ending a workspace](workspaces.md#ending-a-workspace)).
 
 A window opened from the tray while no Jetty window is open shows only the Overview, filling the window (its toolbar

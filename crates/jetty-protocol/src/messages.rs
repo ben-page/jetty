@@ -1375,6 +1375,14 @@ pub enum ClientMsg {
         /// Run the command (`false`: drop it).
         run: bool,
     },
+    /// Move terminal `term`, in whichever workspace holds it, into a new workspace and open a window on it (the
+    /// Overview's "Move to New Window"): alone in its tab the tab goes, from a split it becomes the new workspace's
+    /// only tab. A workspace's only terminal and the scratch terminal stay. In single window mode the new workspace
+    /// stays detached (ADR-0031). Appended in `PROTO_VERSION` 21.
+    MoveTerminalToNewWindow {
+        /// The terminal.
+        term: TerminalId,
+    },
 }
 
 /// Messages from server to client.
@@ -1659,12 +1667,18 @@ mod tests {
         msgs
     }
 
-    /// Client messages appended in `PROTO_VERSION` 20.
+    /// Client messages appended in `PROTO_VERSION` 20 and 21.
     fn client_msgs_since_20() -> Vec<ClientMsg> {
-        vec![ClientMsg::AnswerHeld {
-            term: TerminalId(3),
-            run: true,
-        }]
+        vec![
+            ClientMsg::AnswerHeld {
+                term: TerminalId(3),
+                run: true,
+            },
+            // Appended in `PROTO_VERSION` 21.
+            ClientMsg::MoveTerminalToNewWindow {
+                term: TerminalId(3),
+            },
+        ]
     }
 
     /// Client messages appended in `PROTO_VERSION` 15.
