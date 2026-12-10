@@ -1,9 +1,8 @@
-//! The tray helper: a headless process (`jetty-tray`) the server keeps
-//! running once a window has opened. A window with a workspace attaching
-//! starts it when none is running; a helper process that ends unsuccessfully
-//! (an error, a panic, a signal) is started again at once, and so is one whose connection the
-//! server dropped; one that said
-//! goodbye is started again only when the file turns the tray or notifications back on. Launches are bounded by [`RespawnBudget`].
+//! The tray helper: a headless process (`jetty-tray`) the server keeps running once a window has opened.
+//! A window with a workspace attaching starts it when none is running. A helper process that ends
+//! unsuccessfully (an error, a panic, a signal), or whose connection the server dropped, is started again at
+//! once. One that said goodbye is started again only when the file turns the tray or notifications back on.
+//! Launches are bounded by [`RespawnBudget`].
 
 use std::collections::VecDeque;
 use std::io;

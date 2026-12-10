@@ -1643,7 +1643,78 @@ fn an_overflowing_tray_reaches_the_helper() {
     let _again = launches
         .recv_timeout(LIVENESS)
         .expect("started again after the drop");
-    // Quit here: under this small budget the harness's own quit waits out LIVENESS.
+    // Quit here: the harness's `Drop` attaches an unread window, which this small budget (probably) overflows,
+    // so its quit is lost and the drop waits out LIVENESS. Not checked.
+    e.send(&ClientMsg::QuitAll);
+    server.wait_exit();
+}
+
+#[test]
+fn an_overflowing_window_starts_no_helper() {
+    const TABS: usize = 32;
+    const RENAMES: usize = 50;
+    let (tx, launches) = crossbeam_channel::unbounded();
+    let fake = common::FakeLauncher {
+        launches: tx,
+        fail: std::sync::Arc::default(),
+    };
+    let mut server = TestServer::start_with_config(|c| {
+        c.helper = Some(std::sync::Arc::new(fake));
+        c.queue_budget.msgs = 2;
+    });
+    // A window that reads up to a workspace of many tabs, then nothing:
+    // big workspace views leave its session stuck writing.
+    let stream = server.raw_stream();
+    common::send_hello(&stream);
+    let attach_msg = ClientMsg::Attach {
+        to: AttachTo::Default,
+        launch: None,
+    };
+    write_msg(&mut &stream, &attach_msg).expect("attach");
+    set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&stream);
+    let mut view = |want: usize| loop {
+        match reader.read_msg::<ServerMsg>().expect("read").expect("eof") {
+            ServerMsg::Workspace(ws) if ws.tabs.len() >= want => break ws,
+            _ => {}
+        }
+    };
+    let first = view(1);
+    let ta = leaves(&first.tabs[0])[0];
+    let exit = launches.recv_timeout(LIVENESS).expect("first launch");
+    for _ in 1..TABS {
+        write_msg(&mut &stream, &ClientMsg::NewTab { cwd_from: None }).expect("tab");
+    }
+    let ws = view(TABS);
+    let big = |i: usize| format!("{i:03}{}", "\u{1f600}".repeat(253));
+    for tab in &ws.tabs {
+        for i in 0..RENAMES {
+            let rename = ClientMsg::RenameTab {
+                tab: tab.id,
+                title: Some(big(i)),
+            };
+            write_msg(&mut &stream, &rename).expect("rename");
+        }
+    }
+    // The window now reads nothing. Its terminal notifies, which counts
+    // against its queue; a window that watches the Overview sees the title
+    // that follows, so the router has dropped the window by then.
+    let notify = r"printf '\033]777;notify;Build;done\007'";
+    let title = r"printf '\033]2;after-notify\007'";
+    let input = ClientMsg::Input {
+        term: TerminalId::from(ta),
+        bytes: format!("for i in 1 2 3 4 5 6; do {notify}; done; {title}\r").into_bytes(),
+    };
+    write_msg(&mut &stream, &input).expect("type");
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.wait_overview(|v| terminal(v, ta).is_some_and(|t| t.title == "after-notify"));
+
+    // A window is not the tray: the helper ending cleanly is not a restart.
+    exit.ended(HelperEnd::Exited);
+    assert!(
+        launches.recv_timeout(QUIET).is_err(),
+        "started again for a window that was dropped"
+    );
     e.send(&ClientMsg::QuitAll);
     server.wait_exit();
 }
