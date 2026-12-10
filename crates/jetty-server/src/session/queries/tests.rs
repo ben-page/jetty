@@ -333,3 +333,31 @@ fn every_ready_message_is_written_before_the_next_chunk() {
     assert!(matches!(f.read(), ServerMsg::SelectedText { .. }));
     assert_eq!(f.queued(), 0);
 }
+
+/// A window that lets go while a query runs, with nothing queued, ends the
+/// session at the next turn: its disconnect is looked at even though no
+/// message is ready.
+#[test]
+fn a_window_that_lets_go_while_a_query_runs_ends_the_session() {
+    let mut f = fixture();
+    let t = TerminalId::from(1);
+    let state = Arc::new(Mutex::new(TermState::new(20, 5, 1000)));
+    for n in 0..2000 {
+        state.lock().feed(
+            format!("line {n}\r\n").as_bytes(),
+            Instant::now(),
+            &mut EventBatch::new(),
+        );
+    }
+    f.hand_over(Query::new(
+        t,
+        Some(Arc::clone(&state)),
+        whole(&state),
+        usize::MAX,
+    ));
+    // The query's first chunk leaves it unfinished, so the session keeps turning.
+    assert!(f.session.turn_with(&mut Query::step).expect("turn"));
+    assert!(!f.session.queries.is_empty(), "the query needs more chunks");
+    drop(f.out);
+    assert!(!f.session.turn_with(&mut Query::step).expect("turn"));
+}

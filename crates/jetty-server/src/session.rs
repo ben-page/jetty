@@ -182,8 +182,8 @@ impl Session {
                 let event = self.next_event(wait);
                 self.handle(event)
             } else {
-                // Queries wait: a look at the other inputs without sleeping,
-                // then one query step.
+                // Queries wait: the events ready now (at least one look,
+                // without sleeping), then one query step.
                 self.turn_with(&mut Query::step)
             };
             match result {
@@ -202,14 +202,17 @@ impl Session {
     /// order, query hand-overs joining the queue in order), then takes one
     /// query step. The drain handles at most as many events as were queued at
     /// the look, so a window flooding messages cannot starve its own query:
-    /// what arrives meanwhile waits for the next turn. `Ok(false)` once the
-    /// reader or the router has let go of this client.
+    /// what arrives meanwhile waits for the next turn. It looks at least once
+    /// even with nothing queued: a disconnected channel counts no events but is
+    /// ready, so a reader or router that let go is seen while queries run.
+    /// `Ok(false)` once the reader or the router has let go of this client.
     fn turn_with(
         &mut self,
         step: &mut impl FnMut(&mut Query, &TermState) -> Option<Answer>,
     ) -> io::Result<bool> {
-        // Messages, controls and wake signals ready now.
-        let mut ready = self.out.rx.len() + self.ctl.len() + self.wake.len();
+        // Messages, controls and wake signals ready now, and one look for a
+        // disconnect, which `len` does not count.
+        let mut ready = (self.out.rx.len() + self.ctl.len() + self.wake.len()).max(1);
         while ready > 0 {
             ready -= 1;
             match self.next_event(Some(Duration::ZERO)) {
