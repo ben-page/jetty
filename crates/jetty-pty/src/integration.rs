@@ -127,9 +127,15 @@ pub fn install_shell_integration(dir: &Path) -> Result<IntegrationDir, PtyError>
     Ok(IntegrationDir(dir.to_path_buf()))
 }
 
-/// Writes `text` to a mode-0600 file at `path` (a stale one is truncated and set to 0600).
+/// Writes `text` to a new mode-0600 file at `path`. Whatever a stale run left
+/// there is removed first and the file is created exclusively (`O_EXCL`), so a
+/// symlink or hard link at `path` is replaced, never written through.
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = jetty_platform::create_private_file(path)?;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = jetty_platform::create_new_private_file(path)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
 }
@@ -460,6 +466,41 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec!["jetty.bash"]);
+    }
+
+    #[test]
+    fn a_linked_stale_temp_file_is_replaced_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("si");
+        fs::create_dir_all(root.join("bash")).unwrap();
+        fs::create_dir_all(root.join("zsh")).unwrap();
+        let temp_of = |rel: &str| {
+            let (dir, name) = rel.rsplit_once('/').unwrap();
+            root.join(format!("{dir}/.{name}.{}.tmp", std::process::id()))
+        };
+        // A symlink at one script's temp path and a hard link at another's, both to files the
+        // install must not touch.
+        let target = tmp.path().join("target");
+        fs::write(&target, "keep").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, temp_of(BASH_RC)).unwrap();
+        let linked = tmp.path().join("linked");
+        fs::write(&linked, "keep too").unwrap();
+        fs::set_permissions(&linked, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::hard_link(&linked, temp_of("zsh/.zshenv")).unwrap();
+
+        install_shell_integration(&root).unwrap();
+        for (rel, text) in SCRIPTS {
+            assert_eq!(&fs::read_to_string(root.join(rel)).unwrap(), text, "{rel}");
+        }
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        assert_eq!(mode(&target), 0o644);
+        assert_eq!(fs::read_to_string(&linked).unwrap(), "keep too");
+        assert_eq!(mode(&linked), 0o644);
+        // The installed script is its own file, not the hard link's other name.
+        let zshenv = fs::metadata(root.join("zsh/.zshenv")).unwrap();
+        assert_eq!(std::os::unix::fs::MetadataExt::nlink(&zshenv), 1);
     }
 
     #[test]
