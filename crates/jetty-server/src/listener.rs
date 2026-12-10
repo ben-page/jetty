@@ -387,17 +387,17 @@ fn handshake(
         }
         Some((Ok(()), welcomed)) => welcomed,
     };
-    let (to, launch) = match reader.read_msg::<ClientMsg>() {
+    let (to, launch, session_bus) = match reader.read_msg::<ClientMsg>() {
         Ok(Some(msg)) => {
             if let Err(e) = validate_client_msg(&msg) {
                 tracing::warn!(error = %e, "invalid message after Hello; closing the connection");
                 return;
             }
-            let ClientMsg::Attach { to, launch } = msg else {
+            let ClientMsg::Attach { to, launch, env } = msg else {
                 tracing::debug!("message after Hello was not Attach");
                 return;
             };
-            (to, launch)
+            (to, launch, env.session_bus)
         }
         Ok(None) => return,
         Err(e) => {
@@ -411,7 +411,16 @@ fn handshake(
         return;
     }
     if let Err(e) = client::start(
-        window, to, launch, &shared, reader, router, epoch, budget, latency,
+        window,
+        to,
+        launch,
+        session_bus,
+        &shared,
+        reader,
+        router,
+        epoch,
+        budget,
+        latency,
     ) {
         tracing::warn!(error = %e, "could not start client threads");
     }

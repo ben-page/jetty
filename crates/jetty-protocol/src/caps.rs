@@ -2,8 +2,8 @@
 
 use crate::keys::{KeyCode, KeyEvent, KeyName};
 use crate::messages::{
-    AttachTo, BranchView, ClientMsg, ContextView, LaunchCwd, LaunchSpec, OverviewTerminal,
-    ServerMsg, TermUpdate, TerminalView,
+    AttachTo, BranchView, ClientEnv, ClientMsg, ContextView, LaunchCwd, LaunchSpec,
+    OverviewTerminal, ServerMsg, TermUpdate, TerminalView,
 };
 use crate::search::SearchOutcome;
 
@@ -158,6 +158,30 @@ fn check_launch_str(field: &'static str, s: &str, limit: usize) -> Result<(), Ca
     check_len(field, s.len(), limit)?;
     if s.contains('\0') {
         return Err(CapError::BadText { field });
+    }
+    Ok(())
+}
+
+/// Whether `value` is acceptable as a session variable in [`ClientEnv`]: non-empty, at most [`MAX_ARG`] bytes and
+/// free of NUL (a NUL would make the helper's spawn fail). Clients use it too before sending one.
+#[must_use]
+pub fn valid_client_env_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_ARG && !value.contains('\0')
+}
+
+/// The launching client's session variables: each present value passes [`valid_client_env_value`].
+fn check_client_env(env: &ClientEnv) -> Result<(), CapError> {
+    for (field, value) in [
+        ("display", &env.display),
+        ("wayland_display", &env.wayland_display),
+        ("ssh_auth_sock", &env.ssh_auth_sock),
+        ("session_bus", &env.session_bus),
+    ] {
+        let Some(value) = value else { continue };
+        check_launch_str(field, value, MAX_ARG)?;
+        if value.is_empty() {
+            return Err(CapError::BadText { field });
+        }
     }
     Ok(())
 }
@@ -332,7 +356,8 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
                 Err(CapError::BadNumber { field: "ratio" })
             }
         }
-        ClientMsg::Attach { to, launch } => {
+        ClientMsg::Attach { to, launch, env } => {
+            check_client_env(env)?;
             if let Some(spec) = launch {
                 check_launch_spec(spec)?;
             }
@@ -492,16 +517,19 @@ mod tests {
             ClientMsg::Attach {
                 to: AttachTo::Default,
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::Attach {
                 to: AttachTo::Workspace(WorkspaceId(3)),
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace {
                     cwd_from: Some(crate::TerminalId(3)),
                 },
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::MoveTabToNewWindow { tab: TabId(1) },
             ClientMsg::DropTabOutside { tab: TabId(1) },
@@ -922,6 +950,7 @@ mod tests {
         ClientMsg::Attach {
             to: crate::AttachTo::Default,
             launch: Some(spec),
+            env: Box::default(),
         }
     }
 
@@ -1163,6 +1192,7 @@ mod tests {
                     activation_token: Some(token.clone()),
                 },
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::Reveal {
                 term: term(),
@@ -1177,6 +1207,69 @@ mod tests {
                 request: crate::OverviewRequest::Show,
             },
         ]
+    }
+
+    /// An `Attach` whose `env` holds `value` in each of its four variables, one at a time, with the
+    /// variable's name.
+    fn env_attaches(value: &str) -> Vec<(&'static str, ClientMsg)> {
+        let with = |set: fn(&mut ClientEnv, String)| {
+            let mut env = ClientEnv::default();
+            set(&mut env, value.to_owned());
+            ClientMsg::Attach {
+                to: crate::AttachTo::Default,
+                launch: None,
+                env: Box::new(env),
+            }
+        };
+        vec![
+            ("display", with(|e, v| e.display = Some(v))),
+            ("wayland_display", with(|e, v| e.wayland_display = Some(v))),
+            ("ssh_auth_sock", with(|e, v| e.ssh_auth_sock = Some(v))),
+            ("session_bus", with(|e, v| e.session_bus = Some(v))),
+        ]
+    }
+
+    #[test]
+    fn client_env_accepts_none_and_values_up_to_the_cap() {
+        let none = ClientMsg::Attach {
+            to: crate::AttachTo::Default,
+            launch: None,
+            env: Box::default(),
+        };
+        assert!(validate_client_msg(&none).is_ok());
+        for (field, msg) in env_attaches(&"a".repeat(MAX_ARG)) {
+            assert!(validate_client_msg(&msg).is_ok(), "{field}");
+        }
+    }
+
+    #[test]
+    fn client_env_values_over_the_cap_are_refused() {
+        for (field, msg) in env_attaches(&"a".repeat(MAX_ARG + 1)) {
+            assert!(
+                matches!(validate_client_msg(&msg), Err(CapError::TooLarge { .. })),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_env_empty_values_are_refused() {
+        for (field, msg) in env_attaches("") {
+            assert!(
+                matches!(validate_client_msg(&msg), Err(CapError::BadText { .. })),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_env_values_with_a_nul_are_refused() {
+        for (field, msg) in env_attaches("unix:path=/a\0b") {
+            assert!(
+                matches!(validate_client_msg(&msg), Err(CapError::BadText { .. })),
+                "{field}"
+            );
+        }
     }
 
     #[test]

@@ -74,6 +74,7 @@ pub fn connect_tray(stream: Stream) -> Result<TrayConnection, TrayError> {
     let attach = ClientMsg::Attach {
         to: AttachTo::Tray,
         launch: None,
+        env: Box::default(),
     };
     // A server that refuses may close before the handshake is all written: the write then fails as a hang-up,
     // but the refusal is already queued here, so it is read before the failed write is reported.

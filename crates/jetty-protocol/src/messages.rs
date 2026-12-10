@@ -863,6 +863,22 @@ pub enum LaunchCwd {
     Path(String),
 }
 
+/// The launching client's session variables (ADR-0030's list), each `None` when the client has none.
+/// The server starts the tray helper with the latest window's `session_bus`; applying the rest to
+/// shells is #294. Appended in `PROTO_VERSION` 18.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ClientEnv {
+    /// `DISPLAY`.
+    pub display: Option<String>,
+    /// `WAYLAND_DISPLAY`.
+    pub wayland_display: Option<String>,
+    /// `SSH_AUTH_SOCK`.
+    pub ssh_auth_sock: Option<String>,
+    /// `DBUS_SESSION_BUS_ADDRESS`: the D-Bus session bus the tray helper connects to.
+    pub session_bus: Option<String>,
+}
+
 /// What to start: a profile resolved by the client, sent as plain data.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -1066,6 +1082,9 @@ pub enum ClientMsg {
         /// ignored otherwise. A `LaunchCwd::FromTerminal` in it is ignored:
         /// `NewWorkspace.cwd_from` says the folder.
         launch: Option<LaunchSpec>,
+        /// The launching client's session variables. Appended in `PROTO_VERSION` 18. Boxed: by value it makes
+        /// this the largest `ClientMsg` variant by a wide margin, and every enum that holds a message larger.
+        env: Box<ClientEnv>,
     },
     /// Move a tab of this window's workspace into a new window.
     MoveTabToNewWindow {
@@ -1647,6 +1666,7 @@ mod tests {
                 activation_token: Some("tok".into()),
             },
             launch: None,
+            env: Box::default(),
         };
         vec![
             ClientMsg::ReleasePreviewSize {
@@ -1671,6 +1691,7 @@ mod tests {
                     activation_token: None,
                 },
                 launch: Some(full_spec()),
+                env: Box::default(),
             },
         ]
     }
@@ -1758,20 +1779,24 @@ mod tests {
             ClientMsg::Attach {
                 to: AttachTo::Default,
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace { cwd_from: None },
                 launch: Some(full_spec()),
+                env: Box::default(),
             },
             ClientMsg::Attach {
                 to: AttachTo::Workspace(WorkspaceId(7)),
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace {
                     cwd_from: Some(t(3)),
                 },
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::MoveTabToNewWindow { tab: TabId(4) },
             ClientMsg::DropTabOutside { tab: TabId(4) },
@@ -1841,10 +1866,12 @@ mod tests {
             ClientMsg::Attach {
                 to: AttachTo::Overview,
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::Attach {
                 to: AttachTo::Tray,
                 launch: None,
+                env: Box::default(),
             },
             ClientMsg::SwitchWorkspace {
                 to: AttachTo::Workspace(WorkspaceId(2)),
@@ -2220,6 +2247,7 @@ mod tests {
         let attach = |cwd_from| ClientMsg::Attach {
             to: AttachTo::NewWorkspace { cwd_from },
             launch: None,
+            env: Box::default(),
         };
         roundtrip(vec![attach(None), attach(Some(t(7)))]);
     }

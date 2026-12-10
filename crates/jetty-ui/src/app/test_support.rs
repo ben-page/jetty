@@ -58,8 +58,8 @@ use egui::{
 use jetty_config::{ConfigError, SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use jetty_protocol::{
-    AttachTo, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView, TerminalId,
-    WorkspaceView,
+    AttachTo, ClientEnv, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView,
+    TerminalId, WorkspaceView,
 };
 
 use super::dialog_frame::modal_id;
@@ -254,6 +254,7 @@ impl ClientApp {
         Self {
             chrome: chrome::chrome_colors(&settings.colors),
             start_server: Arc::new(|| Ok(())),
+            client_env: ClientEnv::default(),
             trace: Arc::new(crate::latency::FrameStamps::new(false)),
             frame_trace: crate::latency::FrameTrace::new(false),
             paint_stamp: Arc::new(jetty_render::PaintStamp::new(None)),

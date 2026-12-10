@@ -105,8 +105,8 @@ use egui::Event;
 use jetty_config::{Action, Chord, ConfigError, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
-    AttachTo, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView, TabId,
-    TerminalId, WorkspaceId, WorkspaceView,
+    AttachTo, ClientEnv, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView,
+    TabId, TerminalId, WorkspaceId, WorkspaceView,
 };
 use jetty_render::{PaintStamp, RenderResources, RenderShared, ViewKey};
 
@@ -228,6 +228,9 @@ pub struct AppOptions {
     /// `None`: the window connects (starting the server if needed) with
     /// `attach`, which must then be the same target.
     pub connection: Option<crate::handoff::PreConnected>,
+    /// This client's session variables, sent with every attach (this window's connect and its restarts). The
+    /// composition root reads them from the process environment; this crate does not.
+    pub env: ClientEnv,
 }
 
 /// The launch for a window's first workspace: the profile named
@@ -539,6 +542,8 @@ pub struct ClientApp {
     /// The menu and tab bars' colours, derived from the colour scheme.
     chrome: chrome::ChromeColors,
     start_server: StartServer,
+    /// The session variables every attach of this window sends ([`AppOptions::env`]).
+    client_env: ClientEnv,
     open_window: OpenWindow,
     open_url: OpenUrl,
     link: Link,
@@ -762,6 +767,7 @@ impl ClientApp {
                 &opts.start_server,
                 opts.attach,
                 profiles.first_launch(s, opts.first_profile.as_deref()),
+                opts.env.clone(),
                 &ctx,
                 &trace,
             );
@@ -770,6 +776,7 @@ impl ClientApp {
         let link = Link::Connecting(rx);
         let mut app = Self {
             start_server: opts.start_server,
+            client_env: opts.env,
             trace,
             frame_trace,
             paint_stamp,

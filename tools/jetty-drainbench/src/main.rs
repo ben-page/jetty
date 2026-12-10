@@ -607,6 +607,7 @@ impl Client {
             &ClientMsg::Attach {
                 to: AttachTo::Default,
                 launch: None,
+                env: Box::default(),
             },
         )?;
         let mut reader = FrameReader::new(SharedStream(Arc::clone(&stream)));

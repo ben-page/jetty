@@ -408,6 +408,7 @@ fn a_window_welcomed_before_the_exit_decision_is_told_it_is_closed() {
         &ClientMsg::Attach {
             to: AttachTo::Default,
             launch: None,
+            env: Box::default(),
         },
     )
     .expect("send Attach");

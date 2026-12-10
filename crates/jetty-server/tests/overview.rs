@@ -23,9 +23,10 @@ use common::{
 };
 use jetty_platform::set_read_timeout;
 use jetty_protocol::{
-    AttachTo, AttentionView, ClientMsg, FrameReader, KeyCode, KeyEvent, KeyKind, KeyName,
-    NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION, ServerMsg,
-    SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView, write_msg,
+    AttachTo, AttentionView, ClientEnv, ClientMsg, FrameReader, KeyCode, KeyEvent, KeyKind,
+    KeyName, NotifySourceView, OverviewRequest, OverviewTerminal, OverviewView, PROTO_VERSION,
+    ServerMsg, SplitDir, StatusView, TerminalId, WindowModeView, WorkspaceId, WorkspaceView,
+    write_msg,
 };
 use jetty_server::{HelperEnd, HelperExit, LiveSettings};
 
@@ -227,6 +228,7 @@ fn views_are_coalesced() {
     let attach_msg = ClientMsg::Attach {
         to: AttachTo::Overview,
         launch: None,
+        env: Box::default(),
     };
     write_msg(&mut &stream, &attach_msg).expect("attach");
     set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
@@ -1201,6 +1203,7 @@ fn a_slow_tray_gets_the_notification_before_the_overview_it_caused() {
     let attach_msg = ClientMsg::Attach {
         to: AttachTo::Tray,
         launch: None,
+        env: Box::default(),
     };
     write_msg(&mut &stream, &attach_msg).expect("attach");
     set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
@@ -1468,15 +1471,19 @@ fn previewing_an_own_background_terminal_streams_it_until_closed() {
 struct HelperServer {
     server: TestServer,
     launches: crossbeam_channel::Receiver<HelperExit>,
+    /// The session bus address of each launch, in order.
+    buses: crossbeam_channel::Receiver<Option<String>>,
     fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl HelperServer {
     fn start() -> Self {
         let (tx, launches) = crossbeam_channel::unbounded();
+        let (bus_tx, buses) = crossbeam_channel::unbounded();
         let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fake = common::FakeLauncher {
             launches: tx,
+            buses: bus_tx,
             fail: fail.clone(),
         };
         let server = TestServer::start_with_config(|c| {
@@ -1485,6 +1492,7 @@ impl HelperServer {
         Self {
             server,
             launches,
+            buses,
             fail,
         }
     }
@@ -1497,9 +1505,11 @@ impl HelperServer {
     /// As [`Self::start_live`], with the file wanting a helper at start as `wanted`.
     fn start_live_from(wanted: bool) -> (Self, crossbeam_channel::Sender<LiveSettings>) {
         let (tx, launches) = crossbeam_channel::unbounded();
+        let (bus_tx, buses) = crossbeam_channel::unbounded();
         let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fake = common::FakeLauncher {
             launches: tx,
+            buses: bus_tx,
             fail: fail.clone(),
         };
         let (server, live) = TestServer::start_live(|c| {
@@ -1510,6 +1520,7 @@ impl HelperServer {
             Self {
                 server,
                 launches,
+                buses,
                 fail,
             },
             live,
@@ -1521,6 +1532,13 @@ impl HelperServer {
         self.launches
             .recv_timeout(LIVENESS)
             .unwrap_or_else(|_| panic!("not launched: {why}"))
+    }
+
+    /// The session bus address the next launch not yet read was given, within [`LIVENESS`].
+    fn bus_of_launch(&self) -> Option<String> {
+        self.buses
+            .recv_timeout(LIVENESS)
+            .expect("a launch's address")
     }
 
     /// No launch within [`QUIET`].
@@ -1551,6 +1569,40 @@ fn a_running_helper_is_started_once() {
     let _tray = attach_with(&h.server, AttachTo::Tray);
     let (_w2, _) = attach(&h.server);
     h.quiet("one is running");
+}
+
+/// A window with a workspace that sends `bus` as its session bus address.
+fn attach_on_bus(server: &TestServer, bus: Option<&str>) -> TestClient {
+    let mut env = ClientEnv::default();
+    env.session_bus = bus.map(str::to_owned);
+    let mut c = server.connect_with(ClientOptions {
+        env,
+        ..ClientOptions::default()
+    });
+    c.wait_workspace(|w| !w.tabs.is_empty());
+    c
+}
+
+#[test]
+fn a_windows_session_bus_reaches_the_helper_launch() {
+    let h = HelperServer::start();
+    let _w = attach_on_bus(&h.server, Some("unix:path=/run/user/1000/bus"));
+    let exit = h.launched("the window starts it");
+    assert_eq!(
+        h.bus_of_launch().as_deref(),
+        Some("unix:path=/run/user/1000/bus")
+    );
+    // A second window on another bus does not restart it; the next launch uses the latest address, and a window
+    // that sends none leaves it.
+    let _w2 = attach_on_bus(&h.server, Some("unix:path=/run/user/1001/bus"));
+    let _w3 = attach_on_bus(&h.server, None);
+    h.quiet("one is running");
+    exit.ended(crashed());
+    let _again = h.launched("restarted after the crash");
+    assert_eq!(
+        h.bus_of_launch().as_deref(),
+        Some("unix:path=/run/user/1001/bus")
+    );
 }
 
 #[test]
@@ -1589,6 +1641,7 @@ fn overflow_server() -> (TestServer, crossbeam_channel::Receiver<HelperExit>) {
     let (tx, launches) = crossbeam_channel::unbounded();
     let fake = common::FakeLauncher {
         launches: tx,
+        buses: crossbeam_channel::unbounded().0,
         fail: std::sync::Arc::default(),
     };
     let server = TestServer::start_with_config(|c| {
@@ -1618,7 +1671,15 @@ const NOTIFY_THEN_TITLE: &str = concat!(
 fn raw_attach(server: &TestServer, to: AttachTo) -> jetty_platform::Stream {
     let stream = server.raw_stream();
     common::send_hello(&stream);
-    write_msg(&mut &stream, &ClientMsg::Attach { to, launch: None }).expect("attach");
+    write_msg(
+        &mut &stream,
+        &ClientMsg::Attach {
+            to,
+            launch: None,
+            env: Box::default(),
+        },
+    )
+    .expect("attach");
     set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
     stream
 }

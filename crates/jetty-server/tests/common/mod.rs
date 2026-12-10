@@ -22,10 +22,10 @@ use jetty_platform::{
     socket_path_in,
 };
 use jetty_protocol::{
-    ActivityEntryView, AttachTo, ClientMsg, ClientPrefs, ConsentView, FrameReader, LaunchSpec,
-    LayoutNode, NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos, PosRange,
-    ScreenView, SearchOutcome, ServerMsg, SessionView, SpanKind, TabView, TermUpdate, TerminalId,
-    WindowModeView, WorkspaceSummary, WorkspaceView, write_msg,
+    ActivityEntryView, AttachTo, ClientEnv, ClientMsg, ClientPrefs, ConsentView, FrameReader,
+    LaunchSpec, LayoutNode, NotificationView, OverviewRequest, OverviewView, PROTO_VERSION, Pos,
+    PosRange, ScreenView, SearchOutcome, ServerMsg, SessionView, SpanKind, TabView, TermUpdate,
+    TerminalId, WindowModeView, WorkspaceSummary, WorkspaceView, write_msg,
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
@@ -43,14 +43,17 @@ pub use helpers::{RecordingSpawner, StateSpawner, run_kitty_child};
 /// refuses to launch while `fail` is set.
 pub struct FakeLauncher {
     pub launches: Sender<HelperExit>,
+    /// The session bus address each launch was given, sent before its `launches` entry.
+    pub buses: Sender<Option<String>>,
     pub fail: Arc<AtomicBool>,
 }
 
 impl HelperLauncher for FakeLauncher {
-    fn launch(&self, exit: HelperExit) -> io::Result<()> {
+    fn launch(&self, exit: HelperExit, session_bus: Option<&str>) -> io::Result<()> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(io::ErrorKind::NotFound.into());
         }
+        let _ = self.buses.send(session_bus.map(str::to_owned));
         let _ = self.launches.send(exit);
         Ok(())
     }
@@ -291,6 +294,7 @@ impl Drop for TestServer {
             let attach = ClientMsg::Attach {
                 to: AttachTo::Default,
                 launch: None,
+                env: Box::default(),
             };
             let _ = write_msg(&mut &s, &attach);
             let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
@@ -314,6 +318,8 @@ pub struct ClientOptions {
     pub attach: AttachTo,
     /// What the first tab runs when the attach creates a workspace.
     pub launch: Option<LaunchSpec>,
+    /// The session variables the client sends.
+    pub env: ClientEnv,
 }
 
 impl Default for ClientOptions {
@@ -324,6 +330,7 @@ impl Default for ClientOptions {
             read: true,
             attach: AttachTo::Default,
             launch: None,
+            env: ClientEnv::default(),
         }
     }
 }
@@ -435,6 +442,7 @@ impl TestClient {
         let attach = ClientMsg::Attach {
             to: opts.attach,
             launch: opts.launch,
+            env: Box::new(opts.env),
         };
         send_on(&stream, &write_lock, &attach).expect("send Attach");
         set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");

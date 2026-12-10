@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crossbeam_channel::RecvTimeoutError;
 use jetty_platform::{accept, connect_at, listen_at, runtime_dir_in, socket_path_in};
-use jetty_protocol::OverviewView;
+use jetty_protocol::{ClientEnv, OverviewView};
 
 /// Every wait: long enough never to fire on a loaded machine.
 const WAIT: Duration = Duration::from_secs(10);
@@ -48,8 +48,9 @@ fn fake_server_then(
                 attach,
                 ClientMsg::Attach {
                     to: AttachTo::Tray,
-                    launch: None
-                }
+                    launch: None,
+                    ref env
+                } if **env == ClientEnv::default()
             ),
             "{attach:?}"
         );
@@ -241,8 +242,9 @@ fn connect_tray_sends_hello_then_attach() {
             attach,
             ClientMsg::Attach {
                 to: AttachTo::Tray,
-                launch: None
-            }
+                launch: None,
+                ref env
+            } if **env == ClientEnv::default()
         ),
         "{attach:?}"
     );

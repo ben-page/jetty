@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use jetty_config::WindowMode;
 use jetty_platform::peer_is_us;
-use jetty_protocol::{AttachTo, HandoffRequest, LaunchSpec};
+use jetty_protocol::{AttachTo, ClientEnv, HandoffRequest, LaunchSpec};
 
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::latency::FrameStamps;
@@ -66,7 +66,8 @@ pub struct PreConnected {
 
 /// Hands `request` off to a running server at the default socket path, with
 /// `activation_token` for the raise; `launch` starts the first tab if the
-/// connection attaches as a window on a new workspace instead.
+/// connection attaches as a window on a new workspace instead. `env` is this
+/// client's session variables, sent with the attach.
 /// `latency_trace` turns on the latency split trace for that window.
 ///
 /// # Errors
@@ -76,6 +77,7 @@ pub fn hand_off(
     request: HandoffRequest,
     activation_token: Option<String>,
     launch: Option<LaunchSpec>,
+    env: ClientEnv,
     latency_trace: bool,
 ) -> Result<Handoff, UiError> {
     let path = jetty_platform::socket_path().map_err(UiError::Connect)?;
@@ -83,13 +85,14 @@ pub fn hand_off(
         request,
         activation_token,
     };
-    hand_off_at(&path, attach, launch, latency_trace, HANDOFF_WAIT)
+    hand_off_at(&path, attach, launch, env, latency_trace, HANDOFF_WAIT)
 }
 
 fn hand_off_at(
     path: &Path,
     attach: AttachTo,
     launch: Option<LaunchSpec>,
+    env: ClientEnv,
     latency_trace: bool,
     wait: Duration,
 ) -> Result<Handoff, UiError> {
@@ -107,6 +110,7 @@ fn hand_off_at(
         SocketTransport::new(stream),
         attach,
         launch,
+        env,
         Box::new(move || {
             let _ = wake.try_send(());
         }),
@@ -214,7 +218,14 @@ mod tests {
     #[test]
     fn no_server_means_no_window_to_hand_to() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let r = hand_off_at(&dir.path().join("none.sock"), raise(), None, false, WAIT);
+        let r = hand_off_at(
+            &dir.path().join("none.sock"),
+            raise(),
+            None,
+            ClientEnv::default(),
+            false,
+            WAIT,
+        );
         assert!(matches!(r, Ok(Handoff::NoServer)));
     }
 
@@ -223,7 +234,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("s.sock");
         let server = serve_once(&path, vec![ServerMsg::HandedOff]);
-        let r = hand_off_at(&path, raise(), None, false, WAIT).expect("handoff");
+        let r =
+            hand_off_at(&path, raise(), None, ClientEnv::default(), false, WAIT).expect("handoff");
         assert!(matches!(r, Handoff::HandedOff));
         assert_eq!(
             server.join().expect("server").0,
@@ -241,7 +253,8 @@ mod tests {
         summary.name = "w".into();
         let list = vec![summary];
         let server = serve_once(&path, vec![ServerMsg::Workspaces(list.clone())]);
-        let r = hand_off_at(&path, raise(), None, false, WAIT).expect("handoff");
+        let r =
+            hand_off_at(&path, raise(), None, ClientEnv::default(), false, WAIT).expect("handoff");
         let Handoff::Attached(pre) = r else {
             panic!("expected Attached");
         };

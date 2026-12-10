@@ -220,6 +220,7 @@ pub(super) fn link(w: WindowId, attach: AttachTo) -> (ClientLink, LinkGuard) {
         stream,
         attach,
         launch: None,
+        session_bus: None,
         session,
     };
     let guard = LinkGuard {

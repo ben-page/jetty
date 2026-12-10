@@ -1,11 +1,11 @@
 //! Proves other crates can build the `non_exhaustive` types the way the server does.
 
 use jetty_protocol::{
-    AttachTo, BranchView, CaseMode, ClientMsg, ClientPrefs, ContextView, CursorShape, Direction,
-    EncodedRow, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec, Modes,
-    MouseMode, PatternKind, Pos, PosRange, RowBuilder, ScratchView, ScreenView, SearchOutcome,
-    SearchQuery, ServerMsg, Style, TermUpdate, TerminalId, TerminalView, WindowModeView,
-    WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
+    AttachTo, BranchView, CaseMode, ClientEnv, ClientMsg, ClientPrefs, ContextView, CursorShape,
+    Direction, EncodedRow, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec,
+    Modes, MouseMode, PatternKind, Pos, PosRange, RowBuilder, ScratchView, ScreenView,
+    SearchOutcome, SearchQuery, ServerMsg, Style, TermUpdate, TerminalId, TerminalView,
+    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
 };
 
 #[test]
@@ -51,6 +51,7 @@ fn server_can_build_scratch_and_attach_types() {
     let attach = ClientMsg::Attach {
         to: AttachTo::Workspace(WorkspaceId::from(7)),
         launch: None,
+        env: Box::default(),
     };
     assert!(matches!(
         attach,
@@ -94,8 +95,25 @@ fn client_can_build_a_launch() {
     let attach = ClientMsg::Attach {
         to: AttachTo::default(),
         launch: Some(spec),
+        env: Box::default(),
     };
     assert!(jetty_protocol::validate_client_msg(&attach).is_ok());
+}
+
+#[test]
+fn client_can_build_a_client_env() {
+    let mut env = ClientEnv::default();
+    env.display = Some(":0".into());
+    env.wayland_display = Some("wayland-1".into());
+    env.ssh_auth_sock = Some("/run/user/1000/ssh-agent.socket".into());
+    env.session_bus = Some("unix:path=/run/user/1000/bus".into());
+    let attach = ClientMsg::Attach {
+        to: AttachTo::default(),
+        launch: None,
+        env: Box::new(env),
+    };
+    assert!(jetty_protocol::validate_client_msg(&attach).is_ok());
+    assert_eq!(ClientEnv::default().session_bus, None);
 }
 
 #[test]

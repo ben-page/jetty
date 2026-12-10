@@ -1,8 +1,13 @@
 //! The tray helper: a headless process (`jetty-tray`) the server keeps running once a window has opened.
 //! A window with a workspace attaching starts it when none is running. A helper process that ends
 //! unsuccessfully (an error, a panic, a signal), or whose connection the server dropped, is started again at
-//! once. One that said goodbye is started again only when the file turns the tray or notifications back on.
-//! Launches are bounded by [`RespawnBudget`].
+//! once. One that said goodbye is started again only when the file turns the tray or notifications back on, or
+//! when a window arrives whose D-Bus session bus address differs from the one that launch was started with (the
+//! old bus is gone; the file must still want a helper).
+//!
+//! Every launch is given the session bus address of the latest window that sent one, so a server that outlives a
+//! login session starts the helper on the current login's bus. A running helper is never restarted for a new
+//! address: it may serve another, still-live login. Launches are bounded by [`RespawnBudget`].
 
 use std::collections::VecDeque;
 use std::io;
@@ -21,11 +26,13 @@ use crate::router::RouterMsg;
 /// calls [`HelperExit::ended`] once, from any thread. A launcher that never
 /// reports leaves the helper counted as running, so it is not started again.
 pub trait HelperLauncher: Send + Sync {
-    /// Starts the helper; `exit` reports its end.
+    /// Starts the helper; `exit` reports its end. `session_bus` is the D-Bus session bus address of the latest
+    /// window that sent one; the helper connects to it. `None`: no window has sent one, and the helper keeps the
+    /// server's own environment.
     ///
     /// # Errors
     /// The I/O error from spawning it (a missing binary, say).
-    fn launch(&self, exit: HelperExit) -> io::Result<()>;
+    fn launch(&self, exit: HelperExit, session_bus: Option<&str>) -> io::Result<()>;
 }
 
 /// How the helper process ended.
@@ -112,6 +119,12 @@ pub(crate) struct Helper {
     window_attached_once: bool,
     /// The helper said goodbye: not started again until the file wants it ([`Helper::file_wants_changed`]).
     goodbye: bool,
+    /// The D-Bus session bus address of the latest window that sent one; each launch is given it.
+    session_bus: Option<String>,
+    /// The address the latest launch was given (`None`: it kept the server's environment).
+    launched_bus: Option<String>,
+    /// The address of the launch that said goodbye: a window with another address revives the helper.
+    goodbye_bus: Option<String>,
     /// The last `helper_wanted` seen (the file's `[tray]`/`[notifications]` state), seeded at start.
     file_wants: bool,
     /// The file wanted a helper while the one that said goodbye still ran: start one when it ends.
@@ -133,6 +146,9 @@ impl Helper {
             tx,
             window_attached_once: false,
             goodbye: false,
+            session_bus: None,
+            launched_bus: None,
+            goodbye_bus: None,
             file_wants,
             restart: false,
             running: None,
@@ -149,9 +165,27 @@ impl Helper {
         self.ensure(now);
     }
 
+    /// A window attached, as a workspace window or an Overview-only one, and said which D-Bus session bus it
+    /// has (`None`: it sent none).
+    ///
+    /// An address replaces the remembered one; `None` leaves it. A running helper is left alone (it may serve
+    /// another, still-live login). One that said goodbye is revived when the file still wants a helper and the
+    /// address differs from the one that launch was started with: it was started with a bus that is gone, so the
+    /// goodbye says nothing about this one. It is started now, or when the process that said goodbye ends.
+    pub(crate) fn session_bus_seen(&mut self, now: Instant, session_bus: Option<&str>) {
+        let Some(bus) = session_bus else { return };
+        self.session_bus = Some(bus.to_owned());
+        if self.goodbye && self.file_wants && self.goodbye_bus.as_deref() != Some(bus) {
+            self.goodbye = false;
+            self.restart = self.running.is_some();
+            self.ensure(now);
+        }
+    }
+
     /// The helper said goodbye.
     pub(crate) fn said_goodbye(&mut self) {
         self.goodbye = true;
+        self.goodbye_bus.clone_from(&self.launched_bus);
     }
 
     /// A reload says whether the file wants a helper (`on`: `[tray]` or `[notifications]` enabled). Only the
@@ -217,8 +251,11 @@ impl Helper {
             tx: self.tx.clone(),
             launch: self.launches,
         };
-        match launcher.launch(exit) {
-            Ok(()) => self.running = Some(self.launches),
+        match launcher.launch(exit, self.session_bus.as_deref()) {
+            Ok(()) => {
+                self.running = Some(self.launches);
+                self.launched_bus.clone_from(&self.session_bus);
+            }
             Err(e) => tracing::warn!(error = %e, "could not start the tray helper"),
         }
     }
@@ -230,21 +267,26 @@ mod tests {
     use crossbeam_channel::{Receiver, unbounded};
     use std::sync::Mutex;
 
-    /// Counts launches and keeps each one's exit reporter; refuses to launch
+    /// Counts launches, records each one's address and keeps its exit reporter; refuses to launch
     /// while `fail` is set.
     #[derive(Default)]
     struct Fake {
         launched: Mutex<usize>,
+        buses: Mutex<Vec<Option<String>>>,
         exits: Mutex<Vec<HelperExit>>,
         fail: Mutex<bool>,
     }
 
     impl HelperLauncher for Fake {
-        fn launch(&self, exit: HelperExit) -> io::Result<()> {
+        fn launch(&self, exit: HelperExit, session_bus: Option<&str>) -> io::Result<()> {
             if *self.fail.lock().unwrap() {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
             }
             *self.launched.lock().unwrap() += 1;
+            self.buses
+                .lock()
+                .unwrap()
+                .push(session_bus.map(str::to_owned));
             self.exits.lock().unwrap().push(exit);
             Ok(())
         }
@@ -253,6 +295,10 @@ mod tests {
     impl Fake {
         fn launches(&self) -> usize {
             *self.launched.lock().unwrap()
+        }
+        /// The address each launch was given, in order.
+        fn buses(&self) -> Vec<Option<String>> {
+            self.buses.lock().unwrap().clone()
         }
         fn fail(&self, on: bool) {
             *self.fail.lock().unwrap() = on;
@@ -286,10 +332,145 @@ mod tests {
         h.ended(launch, end, now);
     }
 
+    /// A window with a workspace attaching with `bus`, as the router reports it.
+    fn attach(h: &mut Helper, bus: Option<&str>, now: Instant) {
+        h.session_bus_seen(now, bus);
+        h.window_attached(now);
+    }
+
     fn failed() -> HelperEnd {
         HelperEnd::Failed {
             how: "signal: 9 (SIGKILL)".into(),
         }
+    }
+
+    #[test]
+    fn the_first_launch_gets_the_windows_address() {
+        let (mut h, fake, _rx) = helper();
+        attach(&mut h, Some("unix:path=/a"), Instant::now());
+        assert_eq!(fake.buses(), [Some("unix:path=/a".to_owned())]);
+    }
+
+    #[test]
+    fn a_launch_without_any_address_gets_none() {
+        let (mut h, fake, _rx) = helper();
+        attach(&mut h, None, Instant::now());
+        assert_eq!(fake.buses(), [None]);
+    }
+
+    #[test]
+    fn the_latest_address_is_used_at_the_next_launch_and_none_keeps_it() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        attach(&mut h, Some("unix:path=/b"), t0);
+        end_latest(&mut h, &fake, &rx, failed(), t0);
+        attach(&mut h, None, t0);
+        end_latest(&mut h, &fake, &rx, failed(), t0 + Duration::from_secs(1));
+        assert_eq!(
+            fake.buses(),
+            [
+                Some("unix:path=/a".to_owned()),
+                Some("unix:path=/b".to_owned()),
+                Some("unix:path=/b".to_owned())
+            ],
+            "a later window's address replaces the first; a window without one leaves it"
+        );
+    }
+
+    #[test]
+    fn a_running_helper_is_not_started_again_for_a_new_address() {
+        let (mut h, fake, _rx) = helper();
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        attach(&mut h, Some("unix:path=/b"), t0);
+        assert_eq!(fake.launches(), 1);
+    }
+
+    /// A helper started with `/a` that said goodbye and ended.
+    fn goodbye_with_a() -> (Helper, Arc<Fake>, Receiver<RouterMsg>, Instant) {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        (h, fake, rx, t0)
+    }
+
+    #[test]
+    fn a_window_with_a_different_address_revives_a_helper_that_said_goodbye() {
+        let (mut h, fake, _rx, t0) = goodbye_with_a();
+        attach(&mut h, Some("unix:path=/b"), t0 + Duration::from_secs(1));
+        assert_eq!(
+            fake.buses(),
+            [
+                Some("unix:path=/a".to_owned()),
+                Some("unix:path=/b".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_with_the_same_address_or_none_does_not_revive_it() {
+        let (mut h, fake, _rx, t0) = goodbye_with_a();
+        attach(&mut h, Some("unix:path=/a"), t0 + Duration::from_secs(1));
+        attach(&mut h, None, t0 + Duration::from_secs(2));
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_different_address_does_not_revive_it_when_the_file_does_not_want_a_helper() {
+        let (mut h, fake, rx) = helper_seeded(false);
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        attach(&mut h, Some("unix:path=/b"), t0 + Duration::from_secs(1));
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_different_address_while_the_goodbye_process_still_runs_launches_when_it_ends() {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        attach(&mut h, Some("unix:path=/a"), t0);
+        h.said_goodbye();
+        attach(&mut h, Some("unix:path=/b"), t0);
+        assert_eq!(fake.launches(), 1, "the old process still runs");
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(
+            fake.buses(),
+            [
+                Some("unix:path=/a".to_owned()),
+                Some("unix:path=/b".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_revival_still_obeys_the_respawn_budget() {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        for (i, bus) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            let t = t0 + Duration::from_secs(i as u64);
+            attach(&mut h, Some(bus), t);
+            h.said_goodbye();
+            if fake.launches() == i + 1 {
+                end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t);
+            }
+        }
+        assert_eq!(fake.launches(), HELPER_RESPAWNS, "the fourth is refused");
+    }
+
+    #[test]
+    fn a_goodbye_from_a_launch_without_an_address_is_revived_by_any_address() {
+        let (mut h, fake, rx) = helper_seeded(true);
+        let t0 = Instant::now();
+        attach(&mut h, None, t0);
+        h.said_goodbye();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        attach(&mut h, Some("unix:path=/a"), t0);
+        assert_eq!(fake.buses(), [None, Some("unix:path=/a".to_owned())]);
     }
 
     #[test]

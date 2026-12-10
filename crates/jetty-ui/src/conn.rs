@@ -29,8 +29,8 @@ use jetty_platform::{
     shutdown_stream,
 };
 use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LaunchSpec, PROTO_VERSION, SUPPORTED_PROTOS, ServerMsg,
-    accepts, validate_server_msg, write_msg,
+    AttachTo, ClientEnv, ClientMsg, FrameReader, LaunchSpec, PROTO_VERSION, SUPPORTED_PROTOS,
+    ServerMsg, accepts, validate_server_msg, write_msg,
 };
 
 use crate::latency::FrameStamps;
@@ -221,8 +221,8 @@ impl<T: Transport> Connection<T> {
     }
 
     /// Starts the reader and writer threads and queues `Hello`, then
-    /// `Attach { to: attach, launch }` (`launch` starts a workspace the
-    /// attach creates; the app passes the default profile). `repaint` runs
+    /// `Attach { to: attach, launch, env }` (`launch` starts a workspace the
+    /// attach creates; the app passes the default profile; `env` is this client's session variables). `repaint` runs
     /// after each message or state change (the app passes
     /// `ctx.request_repaint`).
     ///
@@ -238,12 +238,14 @@ impl<T: Transport> Connection<T> {
         transport: T,
         attach: AttachTo,
         launch: Option<LaunchSpec>,
+        env: ClientEnv,
         repaint: Box<dyn Fn() + Send>,
     ) -> Result<Self, UiError> {
         Self::traced(
             transport,
             attach,
             launch,
+            env,
             repaint,
             Arc::new(FrameStamps::new(false)),
         )
@@ -258,6 +260,7 @@ impl<T: Transport> Connection<T> {
         transport: T,
         attach: AttachTo,
         launch: Option<LaunchSpec>,
+        env: ClientEnv,
         repaint: Box<dyn Fn() + Send>,
         trace: Arc<FrameStamps>,
     ) -> Result<Self, UiError> {
@@ -278,6 +281,7 @@ impl<T: Transport> Connection<T> {
         let _ = out.send(ClientMsg::Attach {
             to: attach.clone(),
             launch,
+            env: Box::new(env),
         });
         let repaint = Arc::new(Repaint(Mutex::new(repaint)));
         {
@@ -637,7 +641,7 @@ const BACKOFF_START: Duration = Duration::from_millis(20);
 const BACKOFF_MAX: Duration = Duration::from_millis(200);
 
 /// Connects to the server at the default socket path, starting it with
-/// `start` first if nobody is listening. `attach`, `launch`, `repaint` and
+/// `start` first if nobody is listening. `attach`, `launch`, `env`, `repaint` and
 /// `trace` are passed to [`Connection::traced`], except that
 /// `AttachTo::Overview` attaches as `AttachTo::Default` when the server had
 /// to be started.
@@ -649,19 +653,27 @@ pub fn connect_or_start_server(
     start: impl FnOnce() -> io::Result<()>,
     attach: AttachTo,
     launch: Option<LaunchSpec>,
+    env: ClientEnv,
     repaint: Box<dyn Fn() + Send>,
     trace: Arc<FrameStamps>,
 ) -> Result<Connection<SocketTransport>, UiError> {
     let path = jetty_platform::socket_path().map_err(UiError::Connect)?;
-    connect_or_start_at(&path, start, START_WAIT, attach, launch, repaint, trace)
+    connect_or_start_at(
+        &path, start, START_WAIT, attach, launch, env, repaint, trace,
+    )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what `connect_or_start_server` takes, plus the socket path and the wait the tests set"
+)]
 fn connect_or_start_at(
     path: &Path,
     start: impl FnOnce() -> io::Result<()>,
     wait: Duration,
     attach: AttachTo,
     launch: Option<LaunchSpec>,
+    env: ClientEnv,
     repaint: Box<dyn Fn() + Send>,
     trace: Arc<FrameStamps>,
 ) -> Result<Connection<SocketTransport>, UiError> {
@@ -676,7 +688,14 @@ fn connect_or_start_at(
     if !peer_is_us(&stream) {
         return Err(UiError::UntrustedPeer);
     }
-    Connection::traced(SocketTransport::new(stream), attach, launch, repaint, trace)
+    Connection::traced(
+        SocketTransport::new(stream),
+        attach,
+        launch,
+        env,
+        repaint,
+        trace,
+    )
 }
 
 /// The attach for a server this window just started: a window with no
@@ -845,7 +864,14 @@ mod tests {
     #[test]
     fn hello_goes_first_and_welcome_makes_the_connection_ready() {
         let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Ready", |s| *s == ConnState::Ready);
         c.send(ClientMsg::Pace { refresh_hz: 60.0 });
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -892,7 +918,14 @@ mod tests {
     #[test]
     fn proto_is_none_before_welcome() {
         let (fake, _sent) = Fake::new(vec![]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         assert_eq!(c.proto(), None);
     }
 
@@ -900,7 +933,8 @@ mod tests {
     fn attach_follows_hello() {
         let to = AttachTo::Workspace(5.into());
         let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
-        let c = Connection::new(fake, to.clone(), None, no_repaint()).unwrap();
+        let c =
+            Connection::new(fake, to.clone(), None, ClientEnv::default(), no_repaint()).unwrap();
         wait_for(&c, "Ready", |s| *s == ConnState::Ready);
         let deadline = Instant::now() + Duration::from_secs(3);
         while lock(&sent).len() < 2 {
@@ -909,7 +943,14 @@ mod tests {
         }
         let sent = lock(&sent);
         assert!(matches!(sent[0], ClientMsg::Hello { .. }));
-        assert_eq!(sent[1], ClientMsg::Attach { to, launch: None });
+        assert_eq!(
+            sent[1],
+            ClientMsg::Attach {
+                to,
+                launch: None,
+                env: Box::default()
+            }
+        );
     }
 
     #[test]
@@ -922,7 +963,14 @@ mod tests {
         launch.command = vec!["claude".into()];
         launch.agent = Some("claude-code".into());
         let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
-        let c = Connection::new(fake, to.clone(), Some(launch.clone()), no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            to.clone(),
+            Some(launch.clone()),
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Ready", |s| *s == ConnState::Ready);
         let deadline = Instant::now() + Duration::from_secs(3);
         while lock(&sent).len() < 2 {
@@ -934,7 +982,34 @@ mod tests {
             sent[1],
             ClientMsg::Attach {
                 to,
-                launch: Some(launch)
+                launch: Some(launch),
+                env: Box::default()
+            }
+        );
+    }
+
+    #[test]
+    fn attach_carries_the_clients_session_variables() {
+        let mut env = ClientEnv::default();
+        env.display = Some(":0".into());
+        env.wayland_display = Some("wayland-1".into());
+        env.ssh_auth_sock = Some("/run/user/1000/ssh-agent.socket".into());
+        env.session_bus = Some("unix:path=/run/user/1000/bus".into());
+        let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
+        let c = Connection::new(fake, AttachTo::Default, None, env.clone(), no_repaint()).unwrap();
+        wait_for(&c, "Ready", |s| *s == ConnState::Ready);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&sent).len() < 2 {
+            assert!(Instant::now() < deadline, "messages were not sent");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let sent = lock(&sent);
+        assert_eq!(
+            sent[1],
+            ClientMsg::Attach {
+                to: AttachTo::Default,
+                launch: None,
+                env: Box::new(env)
             }
         );
     }
@@ -956,6 +1031,7 @@ mod tests {
             fake,
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             no_repaint(),
             Arc::clone(&trace),
         )
@@ -972,7 +1048,14 @@ mod tests {
     #[test]
     fn client_reports_server_gone() {
         let (fake, _) = Fake::new(vec![Ok(Some(welcome())), eof()]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
     }
 
@@ -984,7 +1067,14 @@ mod tests {
         };
         // The server hangs up after refusing; that must not read as "gone".
         let (fake, _) = Fake::new(vec![Ok(Some(msg)), eof()]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Incompatible", |s| {
             matches!(s, ConnState::Incompatible { .. })
         });
@@ -1005,7 +1095,14 @@ mod tests {
             server_version: "0.0.9".into(),
         };
         let (fake, _) = Fake::new(vec![Ok(Some(msg)), eof()]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Incompatible", |s| {
             matches!(s, ConnState::Incompatible { .. })
         });
@@ -1021,7 +1118,14 @@ mod tests {
     #[test]
     fn stop_server_is_unsupported_on_other_transports() {
         let (fake, _) = Fake::new(vec![]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         assert!(matches!(
             c.stop_server(Duration::from_millis(10)),
             Err(StopError::Unsupported)
@@ -1119,7 +1223,14 @@ mod tests {
             server_version: "9.9.9".into(),
         };
         let (fake, _) = Fake::new(vec![Ok(Some(msg))]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Incompatible", |s| {
             matches!(s, ConnState::Incompatible { .. })
         });
@@ -1133,7 +1244,14 @@ mod tests {
             Ok(Some(ServerMsg::WindowClosed)),
             eof(),
         ]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Closed", |s| *s == ConnState::Closed);
         thread::sleep(Duration::from_millis(30));
         assert_eq!(c.state(), ConnState::Closed);
@@ -1148,7 +1266,14 @@ mod tests {
         let (mut fake, _) = Fake::new(vec![Ok(Some(welcome())), Ok(Some(ServerMsg::WindowClosed))]);
         fake.send_fails = true;
         fake.recv_delay = Duration::from_millis(100);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         thread::sleep(Duration::from_millis(50));
         assert_ne!(c.state(), ConnState::ServerGone, "writer must not classify");
         wait_for(&c, "Closed", |s| *s == ConnState::Closed);
@@ -1159,7 +1284,14 @@ mod tests {
         let (mut fake, _) = Fake::new(vec![Ok(Some(welcome())), eof()]);
         fake.send_fails = true;
         fake.recv_delay = Duration::from_millis(50);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
     }
 
@@ -1173,7 +1305,14 @@ mod tests {
             Ok(Some(ServerMsg::TermUpdate(bad))),
             Ok(Some(notice("after"))),
         ]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
         // Nothing from or after the invalid message reaches the UI.
         assert_eq!(c.try_iter().count(), 0);
@@ -1206,6 +1345,7 @@ mod tests {
                 Shared2(Arc::clone(&fake)),
                 AttachTo::Default,
                 None,
+                ClientEnv::default(),
                 no_repaint(),
             )
             .unwrap();
@@ -1242,7 +1382,14 @@ mod tests {
     #[test]
     fn a_send_while_ready_is_written() {
         let (fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         wait_for(&c, "Ready", |s| *s == ConnState::Ready);
         c.send(ClientMsg::Pace { refresh_hz: 60.0 });
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -1268,6 +1415,7 @@ mod tests {
             fake,
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             Box::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
@@ -1291,7 +1439,14 @@ mod tests {
     fn send_does_not_block_on_a_slow_transport() {
         let (mut fake, sent) = Fake::new(vec![Ok(Some(welcome()))]);
         fake.send_delay = Duration::from_millis(100);
-        let c = Connection::new(fake, AttachTo::Default, None, no_repaint()).unwrap();
+        let c = Connection::new(
+            fake,
+            AttachTo::Default,
+            None,
+            ClientEnv::default(),
+            no_repaint(),
+        )
+        .unwrap();
         let t0 = Instant::now();
         for _ in 0..20 {
             c.send(ClientMsg::Pace { refresh_hz: 60.0 });
@@ -1309,6 +1464,7 @@ mod tests {
             Shared2(Arc::clone(&fake)),
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             no_repaint(),
         )
         .unwrap();
@@ -1351,6 +1507,7 @@ mod tests {
             Duration::from_secs(1),
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             no_repaint(),
             no_trace(),
         )
@@ -1381,6 +1538,7 @@ mod tests {
             Duration::from_secs(3),
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             no_repaint(),
             no_trace(),
         )
@@ -1423,6 +1581,7 @@ mod tests {
             Duration::from_secs(1),
             AttachTo::Overview,
             None,
+            ClientEnv::default(),
             no_repaint(),
             no_trace(),
         )
@@ -1444,6 +1603,7 @@ mod tests {
             Duration::from_secs(3),
             AttachTo::Overview,
             None,
+            ClientEnv::default(),
             no_repaint(),
             no_trace(),
         )
@@ -1474,6 +1634,7 @@ mod tests {
             Duration::from_millis(300),
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             no_repaint(),
             no_trace(),
         );
@@ -1492,6 +1653,7 @@ mod tests {
             Duration::from_millis(300),
             AttachTo::Default,
             None,
+            ClientEnv::default(),
             no_repaint(),
             no_trace(),
         );

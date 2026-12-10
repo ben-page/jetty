@@ -577,6 +577,11 @@ impl Router {
     }
 
     fn attach(&mut self, mut link: ClientLink) {
+        // Every window says which session bus it lives on, whether or not a window carries its request out.
+        if link.attach != AttachTo::Tray {
+            self.helper
+                .session_bus_seen(Instant::now(), link.session_bus.as_deref());
+        }
         if let AttachTo::Handoff {
             request,
             activation_token,

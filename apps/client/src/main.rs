@@ -65,7 +65,7 @@ use anyhow::{Context, anyhow, bail};
 use jetty_config::Action;
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
-use jetty_protocol::{AttachTo, OverviewRequest};
+use jetty_protocol::{AttachTo, ClientEnv, OverviewRequest};
 use jetty_ui::{
     AppOptions, ClientApp, Handoff, OpenWindow, PreConnected, ProfileSource, Screenshot,
     StartServer, WindowLaunch, WindowTarget, WorkspaceSource, native_options,
@@ -198,6 +198,18 @@ fn activation_token(value: Option<String>) -> Option<String> {
     value.filter(|t| !t.is_empty() && jetty_protocol::valid_activation_token(t))
 }
 
+/// This process's session variables for `Attach.env` (ADR-0030's list), read through `get`; an empty value, or one
+/// the protocol would refuse, is dropped (the server would close the connection over it).
+fn client_env(get: impl Fn(&str) -> Option<String>) -> ClientEnv {
+    let var = |name: &str| get(name).filter(|v| jetty_protocol::valid_client_env_value(v));
+    let mut env = ClientEnv::default();
+    env.display = var("DISPLAY");
+    env.wayland_display = var("WAYLAND_DISPLAY");
+    env.ssh_auth_sock = var("SSH_AUTH_SOCK");
+    env.session_bus = var("DBUS_SESSION_BUS_ADDRESS");
+    env
+}
+
 /// What a launch does after single window mode's handoff.
 enum Start {
     /// The open window carried out the request: exit without a window.
@@ -216,7 +228,12 @@ fn may_hand_off(args: &Args) -> bool {
 /// Single window mode's launch handoff (see the module docs); in other
 /// modes, for `--overview`, and when [`may_hand_off`] says no, the window
 /// opens as before.
-fn hand_off(args: &Args, settings: &jetty_config::Settings, latency_trace: bool) -> Start {
+fn hand_off(
+    args: &Args,
+    settings: &jetty_config::Settings,
+    env: &ClientEnv,
+    latency_trace: bool,
+) -> Start {
     if !may_hand_off(args) {
         return Start::Window(None);
     }
@@ -226,7 +243,7 @@ fn hand_off(args: &Args, settings: &jetty_config::Settings, latency_trace: bool)
     };
     let token = activation_token(std::env::var("XDG_ACTIVATION_TOKEN").ok());
     let launch = jetty_ui::first_launch(settings, args.profile.as_deref());
-    match jetty_ui::hand_off(request, token, launch, latency_trace) {
+    match jetty_ui::hand_off(request, token, launch, env.clone(), latency_trace) {
         Ok(Handoff::HandedOff) => {
             tracing::info!(?request, "handed off to the open window");
             Start::HandedOff
@@ -414,7 +431,8 @@ fn main() -> anyhow::Result<ExitCode> {
             (jetty_config::Settings::default(), Some(e.to_string()))
         }
     };
-    let Start::Window(connection) = hand_off(&args, &settings, latency_trace) else {
+    let env = client_env(|name| std::env::var(name).ok());
+    let Start::Window(connection) = hand_off(&args, &settings, &env, latency_trace) else {
         return Ok(ExitCode::SUCCESS);
     };
     // The window is created transparent only when opacity is below 1.0 at start (D12).
@@ -452,6 +470,7 @@ fn main() -> anyhow::Result<ExitCode> {
         overview: args.overview,
         latency_trace,
         connection,
+        env,
     };
     let mut native = native_options(transparent);
     if args.maximized {
@@ -850,6 +869,43 @@ mod tests {
             assert_eq!(a.attach, AttachTo::Overview);
             assert_eq!(a.overview, Some(request));
         }
+    }
+
+    #[test]
+    fn the_four_session_variables_are_read_by_name() {
+        let env = client_env(|name| Some(format!("v-{name}")));
+        assert_eq!(env.display.as_deref(), Some("v-DISPLAY"));
+        assert_eq!(env.wayland_display.as_deref(), Some("v-WAYLAND_DISPLAY"));
+        assert_eq!(env.ssh_auth_sock.as_deref(), Some("v-SSH_AUTH_SOCK"));
+        assert_eq!(
+            env.session_bus.as_deref(),
+            Some("v-DBUS_SESSION_BUS_ADDRESS")
+        );
+        assert_eq!(client_env(|_| None), ClientEnv::default(), "none set");
+    }
+
+    #[test]
+    fn empty_and_invalid_session_variables_are_dropped() {
+        let long = "a".repeat(jetty_protocol::MAX_ARG + 1);
+        for bad in ["", "a\0b", long.as_str()] {
+            let env = client_env(|name| (name == "DISPLAY").then(|| bad.to_owned()));
+            assert_eq!(env, ClientEnv::default(), "{bad:?}");
+        }
+        let at_cap = "a".repeat(jetty_protocol::MAX_ARG);
+        let env = client_env(|name| (name == "DBUS_SESSION_BUS_ADDRESS").then(|| at_cap.clone()));
+        assert_eq!(
+            env.session_bus.as_deref(),
+            Some(at_cap.as_str()),
+            "at the cap"
+        );
+        // One bad value does not take the good ones with it.
+        let env = client_env(|name| match name {
+            "DISPLAY" => Some(String::new()),
+            "WAYLAND_DISPLAY" => Some("wayland-1".into()),
+            _ => None,
+        });
+        assert_eq!(env.display, None);
+        assert_eq!(env.wayland_display.as_deref(), Some("wayland-1"));
     }
 
     #[test]

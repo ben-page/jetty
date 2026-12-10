@@ -8,8 +8,8 @@
 #![allow(clippy::expect_used)]
 
 use jetty_protocol::{
-    ActivityEntryView, AttachTo, AttentionView, BranchView, ClientMsg, ClientPrefs, Color,
-    ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView,
+    ActivityEntryView, AttachTo, AttentionView, BranchView, ClientEnv, ClientMsg, ClientPrefs,
+    Color, ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView,
     HandoffRequest, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec,
     NotificationView, NotifySourceView, OccasionView, OverviewTab, OverviewTerminal, OverviewView,
     OverviewWorkspace, PROTO_VERSION, Pos, PosRange, Run, ScratchView, ScreenView, SearchOutcome,
@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_17() {
-    assert_eq!(PROTO_VERSION, 17);
+fn proto_version_is_18() {
+    assert_eq!(PROTO_VERSION, 18);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -86,7 +86,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 11 05 6a 65 74 74 79",
+        "08 00 00 00 00 12 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -111,8 +111,9 @@ fn client_messages_are_pinned() {
         &ClientMsg::Attach {
             to: AttachTo::Workspace(WorkspaceId::from(7)),
             launch: None,
+            env: Box::default(),
         },
-        "04 00 00 00 16 01 07 00",
+        "08 00 00 00 16 01 07 00 00 00 00 00",
     );
     // AttachTo::NewWorkspace is AttachTo variant 2, its `cwd_from` an Option.
     assert_bytes(
@@ -121,15 +122,17 @@ fn client_messages_are_pinned() {
                 cwd_from: Some(TerminalId::from(9)),
             },
             launch: None,
+            env: Box::default(),
         },
-        "05 00 00 00 16 02 01 09 00",
+        "09 00 00 00 16 02 01 09 00 00 00 00 00",
     );
     assert_bytes(
         &ClientMsg::Attach {
             to: AttachTo::NewWorkspace { cwd_from: None },
             launch: None,
+            env: Box::default(),
         },
-        "04 00 00 00 16 02 00 00",
+        "08 00 00 00 16 02 00 00 00 00 00 00",
     );
     assert_bytes(
         &ClientMsg::ClaimDroppedTab {
@@ -254,8 +257,9 @@ fn launch_and_reopen_are_pinned() {
         &ClientMsg::Attach {
             to: AttachTo::Default,
             launch: Some(empty_spec()),
+            env: Box::default(),
         },
-        "09 00 00 00 16 00 01 00 00 00 00 01 00",
+        "0d 00 00 00 16 00 01 00 00 00 00 01 00 00 00 00 00",
     );
 }
 
@@ -459,8 +463,9 @@ fn overview_messages_are_pinned() {
         &ClientMsg::Attach {
             to: AttachTo::Overview,
             launch: None,
+            env: Box::default(),
         },
-        "03 00 00 00 16 03 00",
+        "07 00 00 00 16 03 00 00 00 00 00",
     );
     assert_bytes(
         &ClientMsg::Reveal {
@@ -708,6 +713,24 @@ fn single_window_mode_is_pinned() {
 }
 
 #[test]
+fn attach_env_is_pinned() {
+    // Appended in PROTO_VERSION 18: `Attach.env` is a `ClientEnv` of four Option<String>s, in the order
+    // display, wayland_display, ssh_auth_sock, session_bus.
+    let mut env = ClientEnv::default();
+    env.display = Some(":0".into());
+    env.wayland_display = Some("w".into());
+    env.session_bus = Some("b".into());
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::Default,
+            launch: None,
+            env: Box::new(env),
+        },
+        "0e 00 00 00 16 00 00 01 02 3a 30 01 01 77 00 01 01 62",
+    );
+}
+
+#[test]
 fn launch_handoff_is_pinned() {
     // Appended in PROTO_VERSION 17, after Tray: AttachTo::Handoff is variant 5, its request then an
     // Option<String> token. Attach is ClientMsg variant 22 (0x16); launch None is 0. HandoffRequest:
@@ -718,16 +741,17 @@ fn launch_handoff_is_pinned() {
             activation_token: Some("t".into()),
         },
         launch: None,
+        env: Box::default(),
     };
     assert_bytes(
         &attach(HandoffRequest::Raise),
-        "07 00 00 00 16 05 00 01 01 74 00",
+        "0b 00 00 00 16 05 00 01 01 74 00 00 00 00 00",
     );
     assert_bytes(
         &attach(HandoffRequest::NewWorkspace {
             cwd_from: Some(TerminalId::from(9)),
         }),
-        "09 00 00 00 16 05 01 01 09 01 01 74 00",
+        "0d 00 00 00 16 05 01 01 09 01 01 74 00 00 00 00 00",
     );
     assert_bytes(
         &ClientMsg::Attach {
@@ -736,8 +760,9 @@ fn launch_handoff_is_pinned() {
                 activation_token: None,
             },
             launch: None,
+            env: Box::default(),
         },
-        "06 00 00 00 16 05 02 07 00 00",
+        "0a 00 00 00 16 05 02 07 00 00 00 00 00 00",
     );
     // After SizeReleased: HandedOff is ServerMsg variant 26 (0x1a), with no fields.
     assert_bytes(&ServerMsg::HandedOff, "01 00 00 00 1a");

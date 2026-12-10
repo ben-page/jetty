@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use crossbeam_channel::Receiver;
 use jetty_protocol::{
-    AttachTo, ClientMsg, LaunchSpec, LayoutNode, PosRange, ServerMsg, TerminalId, WorkspaceView,
+    AttachTo, ClientEnv, ClientMsg, LaunchSpec, LayoutNode, PosRange, ServerMsg, TerminalId,
+    WorkspaceView,
 };
 use jetty_render::ViewKey;
 
@@ -73,6 +74,7 @@ impl ClientApp {
             &self.start_server,
             AttachTo::Default,
             self.profiles.default_launch(&self.settings),
+            self.client_env.clone(),
             &self.ctx,
             &self.trace,
         );
@@ -91,7 +93,14 @@ impl ClientApp {
             return;
         };
         let launch = self.profiles.default_launch(&self.settings);
-        let rx = spawn_restart(conn, &self.start_server, launch, &self.ctx, &self.trace);
+        let rx = spawn_restart(
+            conn,
+            &self.start_server,
+            launch,
+            self.client_env.clone(),
+            &self.ctx,
+            &self.trace,
+        );
         self.reset(rx);
     }
 
@@ -485,6 +494,7 @@ pub(super) fn spawn_connect(
     start: &StartServer,
     attach: AttachTo,
     launch: Option<LaunchSpec>,
+    env: ClientEnv,
     ctx: &egui::Context,
     trace: &Arc<FrameStamps>,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
@@ -498,6 +508,7 @@ pub(super) fn spawn_connect(
                 || start(),
                 attach,
                 launch,
+                env,
                 Box::new(move || wake.request_repaint()),
                 trace,
             );
@@ -517,6 +528,7 @@ fn spawn_restart(
     conn: Connection<SocketTransport>,
     start: &StartServer,
     launch: Option<LaunchSpec>,
+    env: ClientEnv,
     ctx: &egui::Context,
     trace: &Arc<FrameStamps>,
 ) -> Receiver<Result<Connection<SocketTransport>, UiError>> {
@@ -535,6 +547,7 @@ fn spawn_restart(
                         || start(),
                         AttachTo::Default,
                         launch,
+                        env,
                         Box::new(move || wake.request_repaint()),
                         trace,
                     )

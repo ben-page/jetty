@@ -196,6 +196,7 @@ fn a_refused_client_can_still_write_after_it_read_the_end() {
     let attach = ClientMsg::Attach {
         to: AttachTo::Default,
         launch: None,
+        env: Box::default(),
     };
     if let Err(e) = write_msg(&mut &s, &attach) {
         panic!(
@@ -223,6 +224,7 @@ fn a_refused_client_that_sent_its_whole_handshake_reads_the_refusal() {
     let attach = ClientMsg::Attach {
         to: AttachTo::Default,
         launch: None,
+        env: Box::default(),
     };
     for round in 0..ROUNDS {
         let s = server.raw_stream();
@@ -283,6 +285,7 @@ fn attach_after_welcome_is_accepted() {
     let attach = ClientMsg::Attach {
         to: AttachTo::Default,
         launch: None,
+        env: Box::default(),
     };
     write_msg(&mut &s, &attach).expect("send Attach");
     match reader.read_msg::<ServerMsg>().expect("read") {
@@ -333,6 +336,7 @@ fn attach_dripped_past_the_deadline_is_dropped() {
         &ClientMsg::Attach {
             to: AttachTo::Default,
             launch: None,
+            env: Box::default(),
         },
     )
     .expect("encode");
@@ -395,6 +399,7 @@ fn client_that_stops_reading_is_dropped_not_buffered() {
     let attach_msg = ClientMsg::Attach {
         to: AttachTo::Default,
         launch: None,
+        env: Box::default(),
     };
     write_msg(&mut &s, &attach_msg).expect("send Attach");
     set_read_timeout(&s, Some(LIVENESS)).expect("timeout");

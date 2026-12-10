@@ -418,6 +418,8 @@ pub(crate) struct ClientLink {
     /// What the first tab runs when the attach creates a workspace. Boxed:
     /// it would otherwise make every [`RouterMsg`] larger.
     pub(crate) launch: Option<Box<LaunchSpec>>,
+    /// The client's `DBUS_SESSION_BUS_ADDRESS`, if it sent one: where the tray helper connects.
+    pub(crate) session_bus: Option<String>,
     /// The session thread, so the router can wait for a closing client's last
     /// message to be written before the server exits.
     pub(crate) session: thread::JoinHandle<()>,
@@ -434,6 +436,7 @@ pub(crate) fn start(
     window: WindowId,
     attach: AttachTo,
     launch: Option<LaunchSpec>,
+    session_bus: Option<String>,
     stream: &SharedStream,
     reader: FrameReader<SharedStream>,
     router: &Sender<RouterMsg>,
@@ -466,6 +469,7 @@ pub(crate) fn start(
         stream: stream.clone(),
         attach,
         launch: launch.map(Box::new),
+        session_bus,
         session,
     };
     if router.send(RouterMsg::Attach(link)).is_err() {
