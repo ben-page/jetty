@@ -278,6 +278,38 @@ fn scrolling_drops_the_hover() {
 }
 
 #[test]
+fn an_update_under_the_pointer_cancels_a_pending_request() {
+    for (why, rows, offset) in [
+        ("the pointer's row was redrawn", &[2_u16][..], 0),
+        ("the view scrolled", &[][..], 1),
+    ] {
+        let mut app = app();
+        app.move_to(at(&app, 3, 2));
+        let (id, _) = one_request(&app);
+        let u = update(&app, rows, offset);
+        app.inbox.push(u);
+        app.drain();
+        // The answer was computed before the change.
+        answer(&mut app, id, Some(url(2, 2, 10)));
+        assert!(app.links.hover().is_none(), "{why}");
+        assert_eq!(
+            requests(&app),
+            [],
+            "{why}: nothing is asked until the pointer moves"
+        );
+    }
+    // Another row redrawn: the answer still hovers.
+    let mut app = app();
+    app.move_to(at(&app, 3, 2));
+    let (id, _) = one_request(&app);
+    let u = update(&app, &[5], 0);
+    app.inbox.push(u);
+    app.drain();
+    answer(&mut app, id, Some(url(2, 2, 10)));
+    assert!(app.links.hover().is_some(), "another row changed");
+}
+
+#[test]
 fn a_selection_drag_or_leaving_the_pane_drops_the_hover() {
     let mut app = app();
     hovering_url(&mut app, 3, 2, 2, 10);

@@ -9,7 +9,8 @@
 //! - A `File` target becomes a hover only once the worker found the file (`Some` facts); a `Url` or a
 //!   refused link hovers at once.
 //! - [`LinkState::drop_hover`] forgets the hover, the pending request and the pointer's cell, so nothing
-//!   is asked again until the pointer moves.
+//!   is asked again until the pointer moves. An update that redraws the pointer's row, scrolls or
+//!   resizes drops them too, so an answer computed before it can't make a hover.
 
 use std::ops::Range;
 
@@ -248,16 +249,20 @@ impl LinkState {
     }
 
     /// Update `u` is about to be applied to its terminal, whose view was scrolled back `offset` lines
-    /// and was `dims` (`(cols, rows)`) before it. When it redraws a row under the hover or under a
-    /// file still waiting on the worker, or scrolls or resizes that terminal, everything is dropped
-    /// as by [`drop_hover`](Self::drop_hover): no underline lands on text that is no longer the link.
-    /// Returns whether it dropped.
+    /// and was `dims` (`(cols, rows)`) before it. When it redraws a row under the hover, under a file
+    /// still waiting on the worker or under the pointer, or scrolls or resizes that terminal,
+    /// everything is dropped as by [`drop_hover`](Self::drop_hover): no underline lands on text that is
+    /// no longer the link, and an answer to a request sent before the change is ignored. Returns
+    /// whether a hover or a waiting file was dropped.
     pub fn update(&mut self, u: &TermUpdate, offset: u32, dims: (u16, u16)) -> bool {
         let hits =
             |term: TerminalId, rows| term == u.term && update_drops_hover(rows, offset, dims, u);
         let hover = self.hover.as_ref().is_some_and(|h| hits(h.term, h.rows));
         let waiting = self.waiting.as_ref().is_some_and(|w| hits(w.term, w.rows));
-        if hover || waiting {
+        let pointer = self
+            .pointer
+            .is_some_and(|p| hits(p.term, (p.cell.1, p.cell.1)));
+        if hover || waiting || pointer {
             self.drop_hover();
         }
         hover || waiting
