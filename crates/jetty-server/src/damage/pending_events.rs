@@ -62,8 +62,8 @@ fn kind(ev: &TermEvent) -> usize {
         TermEvent::Shell(_) => 3,
         TermEvent::ProgramStatus(_) => REPORT,
         TermEvent::Notification(_) => 5,
-        // `PtyWrite` (never delivered to the sink) and kinds newer than
-        // this match: kept in order under their own cap.
+        // Kinds newer than this match (`TermEvent` is non-exhaustive):
+        // kept in order under their own cap.
         _ => 6,
     }
 }
@@ -272,24 +272,20 @@ mod tests {
         TermEvent::ProgramStatus(StatusReport {
             state: ReportState::Working,
             id: Some(format!("r{i}")),
-            kind: None,
-            progress: None,
             app: None,
             title: None,
             msg: None,
         })
     }
 
-    /// A report for `id` in `state`, told apart by `progress`.
-    fn rep(id: Option<&str>, state: ReportState, progress: u8) -> TermEvent {
+    /// A report for `id` in `state`, told apart by `n` (its message).
+    fn rep(id: Option<&str>, state: ReportState, n: u8) -> TermEvent {
         TermEvent::ProgramStatus(StatusReport {
             state,
             id: id.map(str::to_owned),
-            kind: None,
-            progress: Some(progress),
             app: None,
             title: None,
-            msg: None,
+            msg: Some(n.to_string()),
         })
     }
 
@@ -403,12 +399,7 @@ mod tests {
         let p = PendingEvents::default();
         let t = TerminalId::from(1);
         let first = vec![note(0), mark(0), cwd("x")];
-        let second = vec![
-            TermEvent::PtyWrite(b"r".to_vec()),
-            report(0),
-            TermEvent::Bell,
-            TermEvent::Title("t".to_owned()),
-        ];
+        let second = vec![report(0), TermEvent::Bell, TermEvent::Title("t".to_owned())];
         let mut want = first.clone();
         want.extend(second.clone());
         assert!(p.merge(t, first));

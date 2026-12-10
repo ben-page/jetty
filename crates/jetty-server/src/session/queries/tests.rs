@@ -4,6 +4,7 @@ use crossbeam_channel::{Receiver, bounded, unbounded};
 use jetty_core::WindowId;
 use jetty_platform::{Stream, accept, connect_at, listen_at, set_read_timeout};
 use jetty_protocol::{FrameReader, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg};
+use jetty_term::EventBatch;
 use parking_lot::Mutex;
 
 use super::*;
@@ -81,7 +82,9 @@ impl Fixture {
 
 fn terminal(text: &[u8]) -> Arc<Mutex<TermState>> {
     let state = Arc::new(Mutex::new(TermState::new(10, 3, 0)));
-    state.lock().feed(text, &mut Vec::new());
+    state
+        .lock()
+        .feed(text, Instant::now(), &mut EventBatch::new());
     state
 }
 

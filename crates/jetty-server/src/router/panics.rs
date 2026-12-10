@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn a_stopped_terminals_events_are_dropped_until_its_exit() {
         let mut r = crate::router::test_support::router();
-        let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
+        let (ws, _) = r.model.attach_window(WindowId::from(1)).expect("attach");
         let term = r.model.workspace(ws).expect("workspace").terminals()[0];
         let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let titled = |r: &Router, s: &str| {
@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn a_live_terminals_events_are_applied() {
         let mut r = crate::router::test_support::router();
-        let (ws, _) = r.model.attach_window(WindowId::from(1), 0);
+        let (ws, _) = r.model.attach_window(WindowId::from(1)).expect("attach");
         let term = r.model.workspace(ws).expect("workspace").terminals()[0];
         let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let ev = vec![jetty_term::TermEvent::Title("applied".to_owned())];

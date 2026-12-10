@@ -183,7 +183,7 @@ mod tests {
     fn terminals_keep_the_server_after_the_wait() {
         let mut r =
             test_support::router_with(Arc::new(test_support::IdleSpawner), waits(Duration::ZERO));
-        let _ = r.model.attach_window(WindowId::from(1), 0);
+        let _ = r.model.attach_window(WindowId::from(1)).expect("attach");
         assert!(!r.had_client);
         assert!(matches!(turn(&mut r), Turn::Continue));
     }
