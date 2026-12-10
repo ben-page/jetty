@@ -229,8 +229,9 @@ releases.
   only when it is on a different modifier than Alt.
 - In application keypad mode (a program sends `ESC =`) with Num Lock off, the keypad's operators and Enter send their
   application sequences: `+` sends `ESC O k`, Enter `ESC O M`, `*` `ESC O j`. The digit keys act as their Num Lock-off
-  keys: arrows, Home, End, Page Up/Down, Insert, Delete, and keypad 5 as Begin (`ESC [ E`). With Num Lock on, the
-  digit keys type digits.
+  keys: arrows, Home, End, Page Up/Down, Insert, Delete, and keypad 5 as Begin (`ESC [ E`), as in xterm. Shift with
+  Num Lock off turns them back into digits, which send their application sequences (keypad 5: `ESC O 2 u`). With
+  Num Lock on, every keypad key types plain text.
 - With the kitty protocol's "report all keys" mode, every keypad key has its own code. Keypad 5 with Num Lock on sends
   `ESC [ 57404 ; 129 u`, where 129 is Num Lock's bit plus one.
 - Mouse reports carry only Shift, Alt and Ctrl.

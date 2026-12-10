@@ -1,6 +1,7 @@
 # 0033. A key tap on the window's Wayland session, with xkbcommon loaded at run time
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-10: application keypad mode follows xterm (the keypad's navigation keys stay
+  navigation keys with Num Lock off), and keypad `*` takes Shift, Alt and Ctrl from its record
 - Date: 2026-12-10
 - Deciders: owner, Claude session
 
@@ -77,3 +78,15 @@ receives the same key events winit does, in the same order.
 - The keymap is compiled on the UI thread at window start and on a layout switch; the cost is not measured yet.
 - `WaylandSession` is the one place that touches the window's Wayland objects; the trait seam for both its
   capabilities is #126's.
+
+## Amendment (2026-12-10): application keypad mode and keypad `*`
+
+- **Application keypad mode (DECKPAM).** "DECKPAM works with Num Lock off" (Consequences) holds for the keys whose
+  keysym does not depend on Num Lock: the operators, Enter and `*` send their `SS3` codes. With Num Lock off, xkb's
+  `KEYPAD` type turns the digit keys into `KP_Left`, `KP_Home`, `KP_Begin` and the rest, which the engine sends as the
+  navigation keys (`CSI D`, `CSI H`, `CSI E`). Shift with Num Lock off gives the digit keysyms back, and those send
+  their `SS3` codes with the Shift parameter. With Num Lock on, every keypad key types plain text. This is xterm's
+  behaviour with its default keyboard type, so the engine is not changed.
+- **Keypad `*`'s modifiers.** egui reports keypad `*` as text only, with no modifiers and no release. Its Shift, Alt
+  and Ctrl therefore come from its keypad record (or the tap's state at the frame for a repeat or release), not from
+  egui; every other key keeps egui's three bits as decided above.
