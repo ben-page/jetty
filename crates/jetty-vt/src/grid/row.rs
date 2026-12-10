@@ -143,6 +143,19 @@ impl Row {
         self.wraps = on;
     }
 
+    /// Ends the row's line at its last column: clears the soft-wrap flag, and a leading spacer there, which only a
+    /// wrapping row holds, becomes a blank in its style.
+    pub(crate) fn end_line(&mut self) {
+        self.wraps = false;
+        if let Some(last) = self
+            .cells
+            .last_mut()
+            .filter(|cell| cell.kind() == CellKind::LeadingSpacer)
+        {
+            *last = Cell::new(' ', last.style());
+        }
+    }
+
     pub(crate) fn set_marks(&mut self, marks: MarkKinds) {
         self.marks = marks;
     }

@@ -347,6 +347,11 @@ reason = "writes a tab character into the cell where HT starts, so the row reads
 
 [[failure]]
 engine = "alacritty"
+case = "ri_drops_the_wrap_of_a_row_that_lost_its_continuation"
+reason = "keeps the soft-wrap flag on row 1 after RI drops its continuation, so abcde and ZZ read as one line"
+
+[[failure]]
+engine = "alacritty"
 case = "ris_keeps_the_title_stack"
 reason = "RIS clears the title stack: the pop after it restores nothing"
 
@@ -699,6 +704,11 @@ reason = "REP repeats after a REP: the second REP repeats again, so aaaaa result
 engine = "rio"
 case = "resize_extends_tab_stops"
 reason = "writes a tab character into the cell where HT starts, so the row reads \"\\t       \\t       x\" (the stops are right) instead of spaces"
+
+[[failure]]
+engine = "rio"
+case = "ri_drops_the_wrap_of_a_row_that_lost_its_continuation"
+reason = "keeps the soft-wrap flag on row 1 after RI drops its continuation, so abcde and ZZ read as one line"
 
 [[failure]]
 engine = "rio"

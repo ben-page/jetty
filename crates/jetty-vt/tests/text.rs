@@ -32,6 +32,33 @@ fn stream_joins_soft_wraps() {
     assert_eq!(extract(&t, (0, 0), (1, 4), S).unwrap(), "abcdefgh");
 }
 
+/// Issue #252: RI drops the continuation of the row that lands on the region's last line, so that row must stop
+/// wrapping; otherwise the row written below it later joins it as one line.
+#[test]
+fn reverse_index_does_not_join_unrelated_rows() {
+    let mut t = fed(5, 3, 0, "x\r\nabcdefg\x1b[H\x1bM\x1b[3;1H\nZZ");
+    assert_eq!(extract(&t, (0, 0), (2, 4), S).unwrap(), "x\nabcde\nZZ");
+    t.resize(Size::new(10, 3));
+    assert_eq!(extract(&t, (0, 0), (2, 9), S).unwrap(), "x\nabcde\nZZ");
+}
+
+/// A row that soft-wraps on the bottom margin scrolls up and still continues on the row that opens below it.
+#[test]
+fn autowrap_at_the_bottom_margin_still_wraps() {
+    let t = fed(5, 3, 0, "\r\n\r\nabcdefgh");
+    assert_eq!(extract(&t, (1, 0), (2, 4), S).unwrap(), "abcdefgh");
+    let t = fed(5, 3, 0, "\r\n\r\nabcd中");
+    assert_eq!(extract(&t, (1, 0), (2, 4), S).unwrap(), "abcd中");
+    let t = fed(5, 3, 0, "\x1b[1;2r\r\nabcdefgh");
+    assert_eq!(extract(&t, (0, 0), (1, 4), S).unwrap(), "abcdefgh");
+    let t = fed(5, 3, 0, "\x1b[1;2r\r\nabcd中");
+    assert_eq!(extract(&t, (0, 0), (1, 4), S).unwrap(), "abcd中");
+    let t = fed(5, 1, 0, "abcdefgh");
+    assert_eq!(extract(&t, (0, 0), (0, 4), S).unwrap(), "fgh");
+    let t = fed(5, 1, 10, "abcdefgh");
+    assert_eq!(extract(&t, (-1, 0), (0, 4), S).unwrap(), "abcdefgh");
+}
+
 #[test]
 fn stream_turns_hard_breaks_into_newlines() {
     let t = fed(10, 3, 0, "ab\r\ncd");

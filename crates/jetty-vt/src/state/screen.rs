@@ -99,18 +99,34 @@ impl Screen {
         self.cursor.pending_wrap = false;
     }
 
-    /// Soft-wraps: the cursor's row continues on the next, where the cursor goes to column 0.
+    /// Soft-wraps: the cursor's row continues on the next, where the cursor goes to column 0. On the last row
+    /// below the bottom margin the cursor cannot move down, so the text goes on over the same row and the row
+    /// does not wrap.
     pub(crate) fn wrap_line(&mut self) {
-        self.grid.row_mut(self.cursor.row).set_wraps(true);
+        let row = self.cursor.row;
+        let scrolls = row == self.margins.bottom;
+        if !scrolls && row + 1 >= self.grid.size().rows() {
+            self.grid.row_mut(row).end_line();
+            self.carriage_return();
+            return;
+        }
+        // A scroll ends the line of a wrapping row it moves up (`Grid::end_moved_lines`), which would also blank a
+        // leading spacer, so that row is flagged only after the scroll, where it continues on the row that opened. A
+        // row that scrolls out of a one-row region is flagged before, so it keeps the flag in history.
+        let moves_up = scrolls && self.margins.top < row;
+        self.grid.row_mut(row).set_wraps(!moves_up);
         self.linefeed();
         self.carriage_return();
+        if moves_up {
+            self.grid.row_mut(row - 1).set_wraps(true);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::Row;
+    use crate::grid::{CellKind, Row};
 
     fn screen(cols: u16, rows: u16) -> Screen {
         Screen::new(Size::new(cols, rows), 100)
@@ -187,6 +203,41 @@ mod tests {
                 screen.cursor.pending_wrap
             ),
             (1, 4, false)
+        );
+    }
+
+    // Issue #252: a row wraps only onto its continuation. The cursor cannot move down from the last row below
+    // the bottom margin, so the text continues over the same row and the row does not wrap.
+    #[test]
+    fn wrap_line_on_the_last_row_below_the_region_does_not_wrap() {
+        let mut screen = screen(5, 4);
+        screen.margins = Margins { top: 0, bottom: 1 };
+        screen.cursor.row = 3;
+        screen.cursor.col = 4;
+        screen.cursor.pending_wrap = true;
+        screen.wrap_line();
+        assert!(!screen.grid.rows()[3].wraps());
+        assert_eq!(
+            (
+                screen.cursor.row,
+                screen.cursor.col,
+                screen.cursor.pending_wrap
+            ),
+            (3, 0, false)
+        );
+        screen.grid.row_mut(3).set_wraps(true);
+        screen.wrap_line();
+        assert!(
+            !screen.grid.rows()[3].wraps(),
+            "a flag left from earlier text is cleared"
+        );
+        let spacer = Cell::new(' ', StyleId::DEFAULT).with_kind(CellKind::LeadingSpacer);
+        screen.grid.row_mut(3).fill(4..5, spacer);
+        screen.wrap_line();
+        assert_eq!(
+            screen.grid.rows()[3].cells()[4].kind(),
+            CellKind::Narrow,
+            "a leading spacer belongs only to a wrapping row"
         );
     }
 

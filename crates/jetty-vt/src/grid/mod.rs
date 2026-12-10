@@ -130,7 +130,8 @@ impl Grid {
     }
 
     /// Scrolls `region` up by `n` rows, blanking the rows that open at the bottom with `blank`. The rows
-    /// that leave go to history, top first, only when `region` is the whole grid.
+    /// that leave go to history, top first, only when `region` is the whole grid, and keep their soft-wrap flags.
+    /// A live row whose continuation moved away stops wrapping (see [`Grid::end_moved_lines`]).
     pub(crate) fn scroll_up(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell) {
         let Some((top, len, n)) = self.region_shift(&region, n) else {
             return;
@@ -138,6 +139,7 @@ impl Grid {
         let cols = usize::from(self.size.cols());
         let to_history = len == self.rows.len();
         self.rows[top..top + len].rotate_left(n);
+        self.end_moved_lines(top, (n < len).then(|| top + len - n - 1));
         for slot in &mut self.rows[top + len - n..top + len] {
             if to_history {
                 let leaving = mem::replace(slot, Row::new(0, blank));
@@ -153,18 +155,38 @@ impl Grid {
     }
 
     /// Scrolls `region` down by `n` rows, blanking the rows that open at the top with `blank`. Rows
-    /// that leave are dropped.
+    /// that leave are dropped. A live row whose continuation moved away stops wrapping (see
+    /// [`Grid::end_moved_lines`]).
     pub(crate) fn scroll_down(&mut self, region: RangeInclusive<u16>, n: u16, blank: Cell) {
         let Some((top, len, n)) = self.region_shift(&region, n) else {
             return;
         };
         let cols = usize::from(self.size.cols());
         self.rows[top..top + len].rotate_right(n);
+        self.end_moved_lines(top, (n < len).then(|| top + len - 1));
         for slot in &mut self.rows[top..top + n] {
             slot.reset(cols, blank);
         }
         self.damage
             .mark_range(*region.start()..region.end().saturating_add(1));
+    }
+
+    /// Ends the lines of the rows a region shift left without their continuation: the row above the region, whose
+    /// next row was replaced, and `last_moved`, the shifted row now just above the opened rows (`None` when nothing
+    /// was shifted), whose continuation left the region or stayed behind below it. Rows within the shifted block
+    /// moved with their continuations and keep their flags; the opened rows are reset. Two rows, so a scroll of the
+    /// whole screen does no per-row work.
+    ///
+    /// Only wrapping rows are touched. A soft wrap that is still being written survives this: `Screen::wrap_line`
+    /// lowers the flag before the scroll and raises it again on the row the scroll moved up, whose continuation is
+    /// the row that opened below it.
+    fn end_moved_lines(&mut self, top: usize, last_moved: Option<usize>) {
+        for at in [top.checked_sub(1), last_moved].into_iter().flatten() {
+            let row = &mut self.rows[at];
+            if row.wraps() {
+                row.end_line();
+            }
+        }
     }
 
     /// The region as (first row, row count, rows to shift clamped to the count); `None` if there is nothing to move.

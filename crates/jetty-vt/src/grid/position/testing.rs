@@ -44,14 +44,23 @@ pub(in crate::grid) fn row(cols: u16, text: &str) -> Row {
 }
 
 /// Builds a grid from rows of text, top to bottom, scrolling the whole grid into history when the text is
-/// taller than the screen.
+/// taller than the screen. A wrapping row that scrolls up keeps its flag, continuing on the row written next, as
+/// `Screen::wrap_line` leaves it.
 pub(in crate::grid) fn grid(cols: u16, rows: u16, cap: usize, text: &[&str]) -> Grid {
     let mut grid = Grid::new(Size::new(cols, rows), cap);
+    let last = usize::from(rows) - 1;
     for (i, line) in text.iter().enumerate() {
-        if i >= usize::from(rows) {
+        if i > last {
+            let wraps = grid.rows[last].wraps();
+            if last > 0 {
+                grid.rows[last].set_wraps(false);
+            }
             grid.scroll_up(0..=rows - 1, 1, Cell::BLANK);
+            if last > 0 {
+                grid.rows[last - 1].set_wraps(wraps);
+            }
         }
-        let at = i.min(usize::from(rows) - 1);
+        let at = i.min(last);
         grid.rows[at] = row(cols, line);
     }
     grid
