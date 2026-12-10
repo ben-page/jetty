@@ -136,25 +136,28 @@ fn a_silent_portal_times_out_within_the_limit() {
 #[test]
 fn the_fallback_to_read_shares_the_one_limit() {
     let bus = FakeBus::new();
-    let limit = Duration::from_millis(500);
-    let _portal = fake_portal(&bus, |m| match m.member.as_deref() {
-        // `ReadOne` is refused late, and `Read` never answers: the whole read still ends at the limit
-        // (500 ms), not at the refusal plus a fresh limit (900 ms).
-        Some("ReadOne") => {
-            std::thread::sleep(Duration::from_millis(400));
-            Reply::unknown_method(m)
+    let limit = Duration::from_millis(1000);
+    let _portal = fake_portal(&bus, |m| {
+        // `ReadOne` is refused at 800 ms, so `Read` has at most 200 ms of the limit left; its answer
+        // comes 600 ms after it is asked, always too late for the shared limit (load only makes it
+        // later), and in time for a fresh 1000 ms limit.
+        if m.member.as_deref() == Some("ReadOne") {
+            std::thread::sleep(Duration::from_millis(800));
+            return Reply::unknown_method(m);
         }
-        _ => Reply::Ignore,
+        std::thread::sleep(Duration::from_millis(600));
+        Reply::Ok(
+            Signature::fixed("v"),
+            vec![variant(variant(font("Hack 10")))],
+        )
     });
     let c = bus.connect();
     let started = Instant::now();
-    assert!(matches!(
-        read_setting(&c, NAMESPACE, KEY, limit),
-        Err(DbusError::Timeout(_))
-    ));
-    let took = started.elapsed();
+    let read = read_setting(&c, NAMESPACE, KEY, limit);
+    assert!(matches!(read, Err(DbusError::Timeout(_))), "{read:?}");
     assert!(
-        took < Duration::from_millis(850),
-        "took {took:?}, past the 500 ms limit"
+        started.elapsed() < WAIT,
+        "gave up after {:?}",
+        started.elapsed()
     );
 }
