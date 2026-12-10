@@ -1,5 +1,6 @@
 //! Well-known directories and files.
 
+use crate::user::passwd_home;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -131,62 +132,88 @@ pub fn socket_path_in(runtime_dir: &Path) -> PathBuf {
 }
 
 /// `$XDG_STATE_HOME/jetty`, else `~/.local/state/jetty`.
+///
+/// A relative `XDG_STATE_HOME` counts as unset. With no home at all the path is rooted at `/`.
 #[must_use]
 pub fn state_dir() -> PathBuf {
     state_dir_from(
         std::env::var_os("XDG_STATE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref().map(Path::new),
+        std::env::var_os("HOME").as_deref(),
+        passwd_home().as_deref(),
     )
 }
 
-/// Pure form of [`state_dir`]. Empty values count as unset (XDG rule).
+/// Pure form of [`state_dir`]. Empty and relative values count as unset (XDG rule); `passwd_home`
+/// is the user database's home, used when `home` is unusable.
 #[must_use]
-pub fn state_dir_from(xdg_state_home: Option<&OsStr>, home: Option<&Path>) -> PathBuf {
-    match non_empty(xdg_state_home) {
+pub fn state_dir_from(
+    xdg_state_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+    passwd_home: Option<&Path>,
+) -> PathBuf {
+    match absolute(xdg_state_home) {
         Some(x) => Path::new(x).join(APP_ID),
-        None => home
-            .unwrap_or(Path::new("."))
+        None => home_dir_from(home, passwd_home)
+            .unwrap_or_else(|| PathBuf::from("/"))
             .join(".local/state")
             .join(APP_ID),
     }
 }
 
 /// `$XDG_CONFIG_HOME/jetty/config.toml`, else `~/.config/jetty/config.toml`.
+///
+/// A relative `XDG_CONFIG_HOME` counts as unset. With no home at all the path is rooted at `/`.
 #[must_use]
 pub fn config_path() -> PathBuf {
     config_path_from(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref().map(Path::new),
+        std::env::var_os("HOME").as_deref(),
+        passwd_home().as_deref(),
     )
 }
 
-/// Pure form of [`config_path`]. Empty values count as unset (XDG rule).
+/// Pure form of [`config_path`]. Empty and relative values count as unset (XDG rule); `passwd_home`
+/// is the user database's home, used when `home` is unusable.
 #[must_use]
-pub fn config_path_from(xdg_config_home: Option<&OsStr>, home: Option<&Path>) -> PathBuf {
-    match non_empty(xdg_config_home) {
+pub fn config_path_from(
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+    passwd_home: Option<&Path>,
+) -> PathBuf {
+    match absolute(xdg_config_home) {
         Some(x) => Path::new(x).join(APP_ID).join("config.toml"),
-        None => home
-            .unwrap_or(Path::new("."))
+        None => home_dir_from(home, passwd_home)
+            .unwrap_or_else(|| PathBuf::from("/"))
             .join(".config")
             .join(APP_ID)
             .join("config.toml"),
     }
 }
 
-/// The user's home folder, `$HOME`; `None` when unset or empty.
+/// The user's home folder: `$HOME` when set, not empty and absolute, else the user database's home;
+/// `None` when neither is usable.
 #[must_use]
 pub fn home_dir() -> Option<PathBuf> {
-    home_dir_from(std::env::var_os("HOME").as_deref())
+    home_dir_from(
+        std::env::var_os("HOME").as_deref(),
+        passwd_home().as_deref(),
+    )
 }
 
-/// Pure form of [`home_dir`]. An empty value counts as unset.
+/// Pure form of [`home_dir`]. An empty or relative `home` counts as unset; `passwd_home` is used
+/// only when absolute.
 #[must_use]
-pub fn home_dir_from(home: Option<&OsStr>) -> Option<PathBuf> {
-    non_empty(home).map(PathBuf::from)
+pub fn home_dir_from(home: Option<&OsStr>, passwd_home: Option<&Path>) -> Option<PathBuf> {
+    absolute(home).map(PathBuf::from).or_else(|| {
+        passwd_home
+            .filter(|p| p.is_absolute())
+            .map(Path::to_path_buf)
+    })
 }
 
-fn non_empty(v: Option<&OsStr>) -> Option<&OsStr> {
-    v.filter(|s| !s.is_empty())
+/// The value when it is non-empty and an absolute path.
+fn absolute(v: Option<&OsStr>) -> Option<&OsStr> {
+    v.filter(|s| Path::new(s).is_absolute())
 }
 
 #[cfg(test)]
@@ -232,25 +259,25 @@ mod tests {
 
     #[test]
     fn xdg_fallbacks() {
-        let home = Path::new("/home/u");
+        let home = Some(OsStr::new("/home/u"));
         assert_eq!(
-            state_dir_from(None, Some(home)),
+            state_dir_from(None, home, None),
             Path::new("/home/u/.local/state/jetty")
         );
         assert_eq!(
-            state_dir_from(Some(OsStr::new("/s")), Some(home)),
+            state_dir_from(Some(OsStr::new("/s")), home, None),
             Path::new("/s/jetty")
         );
         assert_eq!(
-            state_dir_from(Some(OsStr::new("")), Some(home)),
+            state_dir_from(Some(OsStr::new("")), home, None),
             Path::new("/home/u/.local/state/jetty")
         );
         assert_eq!(
-            config_path_from(None, Some(home)),
+            config_path_from(None, home, None),
             Path::new("/home/u/.config/jetty/config.toml")
         );
         assert_eq!(
-            config_path_from(Some(OsStr::new("/c")), None),
+            config_path_from(Some(OsStr::new("/c")), None, None),
             Path::new("/c/jetty/config.toml")
         );
     }
@@ -258,10 +285,67 @@ mod tests {
     #[test]
     fn home_dir_from_home() {
         assert_eq!(
-            home_dir_from(Some(OsStr::new("/home/u"))),
+            home_dir_from(Some(OsStr::new("/home/u")), None),
             Some(PathBuf::from("/home/u"))
         );
-        assert_eq!(home_dir_from(Some(OsStr::new(""))), None);
-        assert_eq!(home_dir_from(None), None);
+        assert_eq!(home_dir_from(Some(OsStr::new("")), None), None);
+        assert_eq!(home_dir_from(None, None), None);
+    }
+
+    #[test]
+    fn an_unset_home_uses_the_passwd_home() {
+        let pw = Some(Path::new("/home/pw"));
+        for home in [
+            None,
+            Some(OsStr::new("")),
+            Some(OsStr::new(".")),
+            Some(OsStr::new("rel/h")),
+        ] {
+            assert_eq!(home_dir_from(home, pw), Some(PathBuf::from("/home/pw")));
+            assert_eq!(
+                state_dir_from(None, home, pw),
+                Path::new("/home/pw/.local/state/jetty")
+            );
+            assert_eq!(
+                config_path_from(None, home, pw),
+                Path::new("/home/pw/.config/jetty/config.toml")
+            );
+        }
+        // A usable HOME wins over the passwd home.
+        assert_eq!(
+            home_dir_from(Some(OsStr::new("/home/u")), pw),
+            Some(PathBuf::from("/home/u"))
+        );
+    }
+
+    #[test]
+    fn relative_xdg_values_are_ignored() {
+        let home = Some(OsStr::new("/home/u"));
+        assert_eq!(
+            config_path_from(Some(OsStr::new("cfg")), home, None),
+            Path::new("/home/u/.config/jetty/config.toml")
+        );
+        assert_eq!(
+            state_dir_from(Some(OsStr::new("./st")), home, None),
+            Path::new("/home/u/.local/state/jetty")
+        );
+    }
+
+    #[test]
+    fn no_home_anywhere_gives_absolute_paths() {
+        // A relative passwd home is refused too.
+        for pw in [None, Some(Path::new("")), Some(Path::new("rel"))] {
+            for home in [None, Some(OsStr::new("")), Some(OsStr::new("."))] {
+                assert_eq!(home_dir_from(home, pw), None);
+                assert_eq!(
+                    state_dir_from(None, home, pw),
+                    Path::new("/.local/state/jetty")
+                );
+                assert_eq!(
+                    config_path_from(Some(OsStr::new("cfg")), home, pw),
+                    Path::new("/.config/jetty/config.toml")
+                );
+            }
+        }
     }
 }
