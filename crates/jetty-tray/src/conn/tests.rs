@@ -22,12 +22,16 @@ fn socket(dir: &tempfile::TempDir) -> PathBuf {
     socket_path_in(&runtime_dir_in(dir.path()).unwrap())
 }
 
-/// A fake server that reads `Hello` and answers with `reply` (or hangs up for `None`).
+/// A fake server that reads the client's handshake (`Hello`, then `Attach`) and answers with `reply` (or hangs up
+/// for `None`). It returns the `Hello`.
 fn fake_server(sock: &Path, reply: Option<ServerMsg>) -> thread::JoinHandle<ClientMsg> {
     fake_server_then(sock, reply, |_| {})
 }
 
 /// As [`fake_server`], then `then` runs on the socket (it may send more), and the socket closes.
+///
+/// The whole handshake is read before anything is written or the socket closes: closed with the client's `Attach`
+/// not yet written, the client's write fails (a broken pipe) before it reads the reply.
 fn fake_server_then(
     sock: &Path,
     reply: Option<ServerMsg>,
@@ -38,6 +42,17 @@ fn fake_server_then(
         let s = accept(&listener).unwrap();
         let mut r = FrameReader::new(&s);
         let hello = r.read_msg::<ClientMsg>().unwrap().unwrap();
+        let attach = r.read_msg::<ClientMsg>().unwrap().unwrap();
+        assert!(
+            matches!(
+                attach,
+                ClientMsg::Attach {
+                    to: AttachTo::Tray,
+                    launch: None
+                }
+            ),
+            "{attach:?}"
+        );
         if let Some(m) = reply {
             write_msg(&mut &s, &m).unwrap();
         }
