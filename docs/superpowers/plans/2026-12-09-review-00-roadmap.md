@@ -4,9 +4,10 @@ The architectural review of 2026-12-09 filed 64 issues, #189 to #252. This roadm
 plan, orders the plans, and states what each must show before it lands. The issues are the spec: each holds the
 evidence, the failure and a direction. Read an issue with `gh issue view <n>`.
 
-Plans 01 to 12 exist as plan files beside this one (`2026-12-09-review-NN-<name>.md`). Plans 13 to 19 are briefs in
-this file. Their plan files are written when their wave starts, because the earlier waves change the code they
-describe (`docs/rules/process/specs-and-plans.md`: a claim about the code is a finding to verify before acting).
+Every plan is a file beside this one: 01 to 12 as `2026-12-09-review-NN-<name>.md`, 13 to 19 as
+`2026-12-10-review-NN-<name>.md`. Plans 13 to 19 were written after wave 1 landed and before their own predecessors
+did, so each opens with a pre-flight task that stops unless its predecessors are on `main` and re-locates what its
+tasks name (`docs/rules/process/specs-and-plans.md`: a claim about the code is a finding to verify before acting).
 
 ## Waves
 
@@ -15,13 +16,13 @@ describe (`docs/rules/process/specs-and-plans.md`: a claim about the code is a f
 | 0 | 01 gate | alone, first | Every later branch lands through `scripts/land.sh`, which can skip the gate today (#190). |
 | 1 | 02 to 11 | in parallel, one session and worktree each | Bug fixes and self-contained clean-ups, split by crate so branches rarely touch the same file. |
 | 2 | 13 wire boundary, then 14 platform seam, 15 server structure, 16 ui commands | 13 alone; then 14, 15 and 16 in parallel | Cross-crate restructurings. They start from the code wave 1 leaves. 13 changes the wire once for everyone. |
-| 3 | 17 ui app split, then 18 ui overview | in sequence | Both rewrite `jetty-ui`'s shell; 17 follows 16 because commands move first. |
+| 3 | 17 ui app split, then 18 ui overview | in sequence | Both rewrite `jetty-ui`'s shell; 17 follows 16 because commands move first, and 15 because it keeps 15's end-to-end crate compiling. |
 | last | 12 docs | alone | It describes what shipped and retires finished plans. |
-| perf | 19 perf | in the next performance wave | Fix plans run `scripts/check.sh` only; costs marked NOT MEASURED are measured there. |
+| perf | 19 perf | in up to three parts: A waits for none of 13 to 18, B for 13 to 15, C for 17 and 18 | Fix plans run `scripts/check.sh` only; costs marked NOT MEASURED are measured there. |
 
 ## Plans
 
-| # | Plan file or brief | Worktree | Issues | Lands after |
+| # | Plan file | Worktree | Issues | Lands after |
 |---|---|---|---|---|
 | 01 | `2026-12-09-review-01-gate.md` | `fix-gate` | #190, #191, #194, #196 (gate, build, scripts) | nothing |
 | 02 | `2026-12-09-review-02-tools.md` | `fix-tools` | #241, #242, #243, #244, #245 | 01 |
@@ -35,13 +36,13 @@ describe (`docs/rules/process/specs-and-plans.md`: a claim about the code is a f
 | 10 | `2026-12-09-review-10-render.md` | `fix-render` | #222, #223, #226 | 01 |
 | 11 | `2026-12-09-review-11-ui-bugs.md` | `fix-ui-bugs` | #216, #220, #221, #230, #213 (two bugs), bug bullets of #218, #219, #229, #231 | 01 |
 | 12 | `2026-12-09-review-12-docs.md` | `review-docs` | #192, #193, #195, #196 (docs, process) | every other plan |
-| 13 | brief below | `wire-boundary` | #198, #199, #200, #203 (protocol), #196 (protocol clients) | 03, 08, 11 |
-| 14 | brief below | `platform-seam` | #239, #189, #225 | 04, 05, 07, 13 |
-| 15 | brief below | `server-structure` | #249, #246 | 08, 13 |
-| 16 | brief below | `ui-commands` | #215, #218 (menu structure) | 11, 13 |
-| 17 | brief below | `ui-app-split` | #212, #213 (restructuring), #214, structural bullets of #219, #229, #231 | 16, 05 |
-| 18 | brief below | `ui-overview` | #217, #218 (Overview structure), #318 | 17 |
-| 19 | brief below | `perf-review` | #224, #251, perf bullets of the follow-ups issues | the fix plans that touch the same code |
+| 13 | `2026-12-10-review-13-wire-boundary.md` | `wire-boundary` | #198, #199, #200, #203 (protocol), #196 (protocol clients), #216 (wire half), #125, #123, #285, the wire items of #229, #240 and #250 | 03, 08, 11 |
+| 14 | `2026-12-10-review-14-platform-seam.md` | `platform-seam` | #239 (platform half), #189, #225, #349, #186, #295, #126 (bullets 1 and 4), #219 (activation token), #211 (one context bullet), #306 (two bullets), #196 (two socket test sleeps) | 04, 05, 07, 13 |
+| 15 | `2026-12-10-review-15-server-structure.md` | `server-structure` | #249, #246, #239 (`jetty-pty` ports), #196 (server sleeps), #269, #341 (two items), #187 (server half), #306 (scripted source); shows #169, #151 and #342 fixed | 08, 13 |
+| 16 | `2026-12-10-review-16-ui-commands.md` | `ui-commands` | #215, #218 (menus), #130, #88, #87, #168, #175 | 11, 13 |
+| 17 | `2026-12-10-review-17-ui-app-split.md` | `ui-app-split` | #212, #213 (restructuring), #214, structural bullets of #219, #229, #231, #140 (`conn.rs`), #187 (ui half), #158, #196 (ui sleeps), #348 (item 1) | 13, 15, 16, the keypad plan (#331) |
+| 18 | `2026-12-10-review-18-ui-overview.md` | `ui-overview` | #217, #218 (Overview), #318, #184, #180, #161 (the shared field), #122 (three bullets) | 17 |
+| 19 | `2026-12-10-review-19-perf.md` | `perf-review` | #224, #251, #282, #292, the perf bullets of #203, #218, #219, #226, #228, #231, #240, #250, #131 (preview) and #243, #310 (owner-run check), the first real release-gate run | part A: nothing; B: 13, 14, 15; C: 17, 18 |
 
 An issue split between plans closes when its last plan lands. The plan that lands first comments on the issue with
 what is left and for whom.
@@ -57,10 +58,12 @@ These bind whoever lands a plan, and any script that runs plans unattended must 
   recorded, the ledger of rulings reported.
 - **Plan 13 lands alone:** no other branch of this roadmap is rebased or landed between its last rebase and its
   landing, because it touches every crate that matches on wire types.
-- **Plans 14 to 18 are written only after the plans in their "Lands after" column have landed.**
+- **Plans 14 to 18 run only after the plans in their "Lands after" column have landed.** Their Task 0 checks it and
+  stops otherwise.
 - **Plan 12 is executed last.** It may be written at any time.
 - **Plan 19's items are accepted or rejected with `scripts/bench-ab.sh`** and the noise-floor run that standards §6
-  requires. Nothing in plan 19 lands on a "should be faster" argument.
+  requires. Nothing in plan 19 lands on a "should be faster" argument. Each of its parts lands only after an
+  owner-run `scripts/release-gate.sh` reads PASS (standards §3).
 
 ## Where wave 1 plans touch the same files
 
@@ -79,6 +82,32 @@ Wave 1 runs in parallel. These are the known overlaps; each plan keeps to its si
 | `scripts/check.sh` | 01 (owns it), 02, 09 | 02 and 09 edit it only where their plan says, after 01 has landed. |
 | `apps/*/src/main.rs` | 04 (hook client), 05 (`load` callers), 08 (log rotation), 10 (client loose ends) | Small, separate functions; rebase and re-read. |
 
+## Where plans 13 to 19 touch the same files
+
+| Files | Plans | Rule |
+|---|---|---|
+| `crates/jetty-ui/src/conn.rs`, `handoff.rs` | 13 (the handshake), 14 (`connect_trusted_at`), 17 (the `Connection` cut) | In that order; each rebases and re-reads. |
+| `crates/jetty-pty/src/io.rs` | 14 (renames the wait helpers), 15 (the terminal seam) | Whoever lands second rebases and re-reads. |
+| `apps/server/src/main.rs`, `tools/jetty-drainbench` | 14, 15 | 15 edits only the `ServerConfig`, `SpawnSpec` and `TerminalIo` call sites. |
+| `crates/jetty-ui/src/app/raise.rs` and the activation file | 14, the keypad plan (#331) | 14's Task 0 finds out which landed first and adapts its Task 7. |
+| `crates/jetty-ui/src/app/keys.rs`, `input_router.rs` | 16 (`run_action`, `dispatch`), 17 (`Key` paired with its `Text`), the keypad plan | The keypad plan lands before 17. |
+| `tests/e2e` (`jetty-e2e`) | 15 (creates it), 17 | 17 builds it before every commit that changes `Connection`. |
+| `OverviewState::key` and its key test | 16 (adds `every_listed_overview_key_does_something`), 18 (changes the signature) | 18 updates the test's call. |
+
+## Names plans 13 to 19 share
+
+| Name | Defined by | Used by |
+|---|---|---|
+| `ClientMsg::Sync { id }`, `ServerMsg::Synced { id }`: sent after the router handled every earlier message of that connection and queued what they caused; nothing about PTY output | 13 | 15, 17 |
+| `SelectTab { tab: TabId }`, `MoveTab { tab: TabId, to: u32 }` | 13 | 16 |
+| `jetty_protocol::handshake::client_handshake` (message level) | 13 | 17, `jetty-tray` |
+| `jetty_protocol::convert` (core and wire values; engine values stay in `jetty-term/src/wire.rs`) | 13 | 15, 17, 18 |
+| `jetty_platform::replace_file(path, bytes, &ReplaceOptions)`, `jetty_platform::launch` | 14 | 17 (optional) |
+| `jetty_pty::SharedTerm`, `jetty_pty::testing::{ScriptedSpawner, ScriptedTerminal}`, `ServerConfig::for_tests()` (feature `testing`), crate `jetty-e2e` | 15 | 17 |
+| `crates/jetty-ui/src/command.rs`: `Command`, `CommandId`, `CommandSpec`, `WindowFacts`, `command_for_action` | 16 | 17, 18 |
+| `Mirror` (`crate::mirror`), `PointerState`, `KeyMode`, `InputOwner`, `ClientApp::input_owner()`, `SettingsPort` | 17 | 18 |
+| `ListState`, `PreviewState`, `RowMenu` under `crates/jetty-ui/src/overview/` | 18 | — |
+
 ## Decisions for the owner
 
 Each plan lists the decisions it takes. These are the ones that change a rule or a tested behaviour. The plans take
@@ -95,7 +124,7 @@ the recommended choice; overrule one by editing the plan before it runs.
 | D7 | The reference engines in the gate | Move the rio-vt and alacritty adapters to a tool outside the workspace, run by hand | 02 | #242 |
 | D8 | A font bundled for tests | Yes, one OFL monospace font, as an ADR-0024 entry | 10 | #223 |
 | D9 | Output scrolled inside a region with a bottom margin | Keep the ruling; document the loss in the user docs | 06 | #252 |
-| D10 | The history cap after a reflow | Decide in the performance wave, with a bench | 19 | #251 |
+| D10 | The history cap after a reflow | A reflow keeps its rows up to 4 times the cap; a bench in plan 19 can flip it | 19 | #251 |
 | D11 | Tab ids on the wire | `SelectTab` and `MoveTab` carry `TabId` | 13 | #216 |
 | D12 | A tray helper whose bus connection ended | Exit non-zero so the server restarts it | 09 | #233 |
 | D13 | Finished plans | Delete after moving what live docs cite (git history keeps them) | 12 | #193 |
@@ -111,11 +140,26 @@ otherwise. Rows worth reading before the plan runs, beyond the table above:
 - Plan 08: which router panics kill one terminal and which end everything; a newer search supersedes an unanswered one.
 - Plan 10: the cursor's contrast rule; a glyph may leave its cells by one cell at most (a new ADR refining ADR-0027).
 - Plan 11: a dialog opener that finds a dialog open refuses; many tabs scroll or wrap to a third of the window.
+- Plan 13: all 67 `#[non_exhaustive]` attributes go and a lint keeps wildcard arms out; `Input`, `SelectText` and
+  `SelectTextAbs` are deleted; frame caps of 4, 16 and 64 MiB; an empty activation token is refused; #123 and #285 in.
+- Plan 14: `jetty-config`'s I/O half depends on `jetty-platform`; the gate gains a Windows `cargo check` (the owner
+  installs the target); `nix` stays; a settings lock that cannot be taken is reported and logged.
+- Plan 15: ten test files move to scripted terminals and the rest keep real shells; `jetty-e2e` runs in the gate;
+  an overflowed window is hidden at once.
+- Plan 16: the ten rows where today's copies of a command disagree (the palette gains the commands that have no
+  shortcut, Help drops rows that are not available, Promote Pane's target); two lines of the pinned menu snapshot
+  change.
+- Plan 17: the settings file's thread moves into `jetty-config`; messages before `WindowClosed` are always handled;
+  a reconnect resets the needs-you count and ends every drag; the model mirror is `Mirror`, not `Session` (ADR-0006).
+- Plan 18: one rule for the preview's source (#318); the Overview's search box gains paste and a byte cap; the row
+  menu scrolls instead of opening a "Move to" submenu; "Search terminals", "Close Terminal"; #184 and #180 fixed.
+- Plan 19: a preview keeps resizing the real terminal; a hidden view's renderer is retired; the adapter step's two
+  time limits; the "worth fixing if" line of each verdict row; three landings, each with a release-gate run.
 
 ## Briefs for plans 13 to 19
 
-Each brief is the starting point for a plan file, written with `superpowers:writing-plans` when the wave starts.
-The first task of each plan file is a pre-flight against the code as it then stands.
+Each brief was the starting point of its plan file. Where the two differ the plan file wins, and its decisions
+table lists the departure.
 
 ### 13 Wire boundary
 
@@ -207,7 +251,7 @@ The first task of each plan file is a pre-flight against the code as it then sta
 - **Shape.**
   - Ports first (#214, D3): a settings port injected from `apps/client`; `Link` over any `Transport`; the
     `#[cfg(test)]` recorder removed; tests that feed `ServerMsg` values through `handle`.
-  - `Session` (the model mirror and layout, `Default`, so a reset is one assignment), then `PointerState`, then a
+  - `Mirror` (the model mirror and layout, `Default`, so a reset is one assignment), then `PointerState`, then a
     settings type that owns the file's values, the window's overrides and the pending writes.
   - `enum KeyMode` and one `input_owner()` feeding keys, pointer, the IME gate and one end-stale check (#213);
     `Key` paired with its `Text` before the mode chain (#220's wider fix).
@@ -269,3 +313,16 @@ names. The session reads its plan file and this roadmap, keeps a ledger of rulin
 | #202 | 03 | #218 | 11, 16, 18 | #234 | 09 | #250 | 08 |
 | #203 | 03, 13 | #219 | 11, 17 | #235 | 09 | #251 | 19 |
 | #204 | 05 | #220 | 11 | #236 | 09 | #252 | 06 |
+
+Issues that joined plans 13 to 19 after the review:
+
+| Issue | Plan | Issue | Plan | Issue | Plan | Issue | Plan |
+|---|---|---|---|---|---|---|---|
+| #87 | 16 | #131 | 19 | #184 | 18 | #306 | 14, 15 |
+| #88 | 16 | #140 | 17 | #186 | 14 | #318 | 18 |
+| #122 | 18 | #158 | 17 | #187 | 15, 17 | #341 | 15 |
+| #123 | 13 | #161 | 18 | #269 | 15 | #348 | 17 |
+| #125 | 13 | #168 | 16 | #282 | 19 | #349 | 14 |
+| #126 | 14 | #175 | 16 | #285 | 13 | | |
+| #130 | 16 | #180 | 18 | #292 | 19 | | |
+| | | | | #295 | 14 | | |
