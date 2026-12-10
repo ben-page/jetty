@@ -1,4 +1,5 @@
-//! Headless GPU smoke test: renders a small grid to an offscreen texture and checks pixels.
+//! Headless GPU smoke test: renders a small grid to an offscreen texture and checks pixels, and
+//! sends a real validation error through the window's uncaptured-error handler.
 //! Needs a Vulkan/GL adapter, so it is `#[ignore]`d in CI; run with
 //! `scripts/check-ignored.sh gpu`. Run without an adapter, each test fails and says the adapter
 //! is missing. It draws with the font bundled for tests and reads no system font.
@@ -10,12 +11,18 @@ mod font;
 #[path = "support/gpu.rs"]
 mod gpu;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex};
+
 use egui_wgpu::wgpu;
 use font::{TEST_FAMILY, test_font_db};
 use gpu::headless_device;
 use jetty_config::{ColorScheme, FontSettings};
 use jetty_protocol::{Color, CursorShape, DecodedCell, Style, TerminalId, flags};
-use jetty_render::{GridView, RenderResources, RenderShared, SelRange, ViewKey};
+use jetty_render::{
+    GridView, RenderResources, RenderShared, SelRange, ValidationPolicy, ViewKey,
+    uncaptured_error_handler,
+};
 
 /// The renderer key every test here draws under.
 fn key() -> ViewKey {
@@ -479,4 +486,59 @@ fn italic_overhang_shows_over_the_next_cells_background() {
         return;
     }
     panic!("no candidate italic glyph ({candidates:?}) overhangs its cell in {TEST_FAMILY:?}");
+}
+
+/// The label of the buffer [`create_invalid_buffer`] asks for.
+const INVALID_LABEL: &str = "jetty test invalid buffer";
+
+/// Asks for a buffer wgpu rejects with a validation error: map-read usage goes only with
+/// copy-dst, as the test device has no `MAPPABLE_PRIMARY_BUFFERS`.
+fn create_invalid_buffer(device: &wgpu::Device) {
+    let _ = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(INVALID_LABEL),
+        size: 16,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_validation_error_reaches_the_handler_with_its_label_and_a_release_build_carries_on() {
+    let (device, _queue) = headless_device();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let record = Arc::clone(&seen);
+    let log = uncaptured_error_handler(ValidationPolicy::Log);
+    device.on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
+        record.lock().unwrap().push(err.to_string());
+        log(err);
+    }));
+
+    create_invalid_buffer(&device);
+    let errors = seen.lock().unwrap().clone();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains(INVALID_LABEL), "{}", errors[0]);
+
+    // The device carries on: a valid buffer brings no error.
+    let _ = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("jetty test valid buffer"),
+        size: 16,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_validation_error_panics_under_the_debug_policy_naming_its_label() {
+    let (device, _queue) = headless_device();
+    device.on_uncaptured_error(Arc::new(uncaptured_error_handler(ValidationPolicy::Panic)));
+    let payload = catch_unwind(AssertUnwindSafe(|| create_invalid_buffer(&device)))
+        .expect_err("the handler panics");
+    let msg = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(msg.contains(INVALID_LABEL), "{msg}");
 }
