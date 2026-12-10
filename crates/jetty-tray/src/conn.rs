@@ -75,15 +75,19 @@ pub fn connect_tray(stream: Stream) -> Result<TrayConnection, TrayError> {
         to: AttachTo::Tray,
         launch: None,
     };
-    write_msg(&mut &*stream, &hello)
-        .and_then(|()| write_msg(&mut &*stream, &attach))
-        .map_err(handshake_error)?;
+    // A server that refuses may close before the handshake is all written: the write then fails as a hang-up,
+    // but the refusal is already queued here, so it is read before the failed write is reported.
+    let sent =
+        match write_msg(&mut &*stream, &hello).and_then(|()| write_msg(&mut &*stream, &attach)) {
+            Err(e) if !hung_up(&e) => return Err(handshake_error(e)),
+            sent => sent,
+        };
     let mut reader = FrameReader::new(SharedStream(Arc::clone(&stream)));
     set_read_timeout(&stream, Some(HANDSHAKE_TIMEOUT))?;
     let first = match reader.read_msg::<ServerMsg>() {
         Ok(Some(m)) => m,
         Ok(None) => return Err(TrayError::Handshake(HUNG_UP)),
-        Err(e) => return Err(handshake_error(e)),
+        Err(e) => return Err(handshake_error(sent.err().unwrap_or(e))),
     };
     match first {
         ServerMsg::Welcome { proto, .. } if accepts(SUPPORTED_PROTOS, proto) => {}
@@ -111,6 +115,8 @@ pub fn connect_tray(stream: Stream) -> Result<TrayConnection, TrayError> {
             ));
         }
     }
+    // Only a refusal outranks a failed write.
+    sent.map_err(handshake_error)?;
     set_read_timeout(&stream, None)?;
 
     let (in_tx, incoming) = unbounded();
@@ -148,12 +154,21 @@ fn handshake_error(e: std::io::Error) -> TrayError {
         ErrorKind::WouldBlock | ErrorKind::TimedOut => {
             TrayError::Handshake("the server did not answer")
         }
-        ErrorKind::UnexpectedEof
-        | ErrorKind::ConnectionReset
-        | ErrorKind::ConnectionAborted
-        | ErrorKind::BrokenPipe => TrayError::Handshake(HUNG_UP),
+        _ if hung_up(&e) => TrayError::Handshake(HUNG_UP),
         _ => TrayError::Io(e),
     }
+}
+
+/// Whether `e` says the server closed the connection: end of stream, a reset, a broken pipe.
+fn hung_up(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        e.kind(),
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+    )
 }
 
 /// Queues every valid server message until the stream ends, breaks, or carries a message that fails validation

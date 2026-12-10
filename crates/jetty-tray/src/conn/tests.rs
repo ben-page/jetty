@@ -108,6 +108,44 @@ fn connect_tray_reports_incompatible() {
     server.join().unwrap();
 }
 
+/// A server that refused and closed before the tray wrote its handshake (one that does not wait for it): the
+/// tray's write fails, and it still reports the refusal queued for it, not a hang-up.
+#[test]
+fn a_refusal_is_reported_when_the_server_closed_before_the_handshake_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = socket(&dir);
+    let listener = listen_at(&sock).unwrap();
+    let client = connect_at(&sock).unwrap();
+    let server = accept(&listener).unwrap();
+    write_msg(
+        &mut &server,
+        &ServerMsg::Incompatible {
+            server_proto: PROTO_VERSION + 1,
+            server_version: "99.0".into(),
+        },
+    )
+    .unwrap();
+    drop(server);
+    let err = connect_tray(client).unwrap_err();
+    assert!(
+        matches!(&err, TrayError::Incompatible { server_proto, server_version }
+            if *server_proto == PROTO_VERSION + 1 && server_version == "99.0"),
+        "{err:?}"
+    );
+
+    // With no reply queued, the failed write is a hang-up.
+    let dir = tempfile::tempdir().unwrap();
+    let sock = socket(&dir);
+    let listener = listen_at(&sock).unwrap();
+    let client = connect_at(&sock).unwrap();
+    drop(accept(&listener).unwrap());
+    let err = connect_tray(client).unwrap_err();
+    assert!(
+        matches!(err, TrayError::Handshake(m) if m == HUNG_UP),
+        "{err:?}"
+    );
+}
+
 fn welcome() -> ServerMsg {
     ServerMsg::Welcome {
         proto: PROTO_VERSION,
