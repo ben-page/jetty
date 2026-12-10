@@ -68,39 +68,39 @@ impl Overlay {
         self.drawn = None;
     }
 
-    /// Puts the saved cells back into `g` and the cursor back at `real`, if drawn. Returns the row
-    /// it was drawn on, for the caller to mark dirty.
-    pub(super) fn lift(&mut self, g: &mut GridView, real: CursorView) -> Option<u16> {
-        let (row, lo) = self.drawn.take()?;
-        let start = usize::from(row) * usize::from(g.cols) + usize::from(lo);
-        if let Some(dst) = g.cells.get_mut(start..start + self.saved_len) {
+    /// Puts the saved cells back into `g` and the cursor back at `real`, if drawn. `g` marks the
+    /// row dirty.
+    pub(super) fn lift(&mut self, g: &mut GridView, real: CursorView) {
+        let Some((row, lo)) = self.drawn.take() else {
+            return;
+        };
+        let lo = usize::from(lo);
+        if let Some(dst) = g.row_mut(row).get_mut(lo..lo + self.saved_len) {
             for (d, s) in dst.iter_mut().zip(&self.saved) {
                 copy_cell(d, s);
             }
         }
         g.cursor = real;
-        Some(row)
     }
 
     /// Draws the cells on the row of the real cursor `real`, saving what they cover, and moves
     /// `g`'s cursor to the caret. They start at the cursor, shifted left to end by the last column,
     /// as [`crate::ime::layout`] places them; the columns they were laid out at do not matter. A
     /// wide char of the grid that the overlay cuts in half is blanked. Nothing is drawn while the
-    /// grid is inconsistent, the cursor is off the screen or the cells do not fit. Returns the row
-    /// drawn on, for the caller to mark dirty.
-    pub(super) fn draw(&mut self, g: &mut GridView, real: CursorView) -> Option<u16> {
+    /// grid is inconsistent, the cursor is off the screen or the cells do not fit. `g` marks the
+    /// row dirty.
+    pub(super) fn draw(&mut self, g: &mut GridView, real: CursorView) {
         if self.len == 0
             || self.drawn.is_some()
             || !g.is_consistent()
-            || real.row >= g.rows
-            || self.span > g.cols
+            || real.row >= g.rows()
+            || self.span > g.cols()
         {
-            return None;
+            return;
         }
-        let start = real.col.min(g.cols - self.span);
-        let cols = usize::from(g.cols);
-        let base = usize::from(real.row) * cols;
-        let row = g.cells.get_mut(base..base + cols)?;
+        let start = real.col.min(g.cols() - self.span);
+        let cols = g.cols();
+        let row = g.row_mut(real.row);
         let mut lo = usize::from(start);
         let mut hi = lo + usize::from(self.span);
         if lo > 0 && row.get(lo).is_some_and(|c| c.wide_spacer) {
@@ -139,9 +139,8 @@ impl Overlay {
             }
         }
         g.cursor = real;
-        g.cursor.col = start.saturating_add(self.caret).min(g.cols - 1);
+        g.cursor.col = start.saturating_add(self.caret).min(cols - 1);
         self.drawn = Some((real.row, u16::try_from(lo).unwrap_or(u16::MAX)));
-        Some(real.row)
     }
 
     /// The real cell under the overlay at viewport `row`, `col`; `None` where it is not drawn.

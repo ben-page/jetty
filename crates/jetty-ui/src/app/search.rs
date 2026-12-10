@@ -111,7 +111,7 @@ impl ClientApp {
     pub(super) fn update_search_highlights(&mut self) {
         let msg = self.search.bar_mut().and_then(|bar| {
             let v = self.terms.get(&bar.term)?;
-            bar.visible_request(&v.row_starts, v.grid.cols)
+            bar.visible_request(&v.row_starts, v.grid.cols())
         });
         if let Some(msg) = msg {
             self.send(msg);
@@ -119,7 +119,7 @@ impl ClientApp {
         let bar = self.search.bar();
         for (t, v) in &mut self.terms {
             let g = &mut v.grid;
-            let cols = g.cols;
+            let cols = g.cols();
             let current = &mut g.search_current;
             map_highlights(
                 bar.filter(|b| b.term == *t),

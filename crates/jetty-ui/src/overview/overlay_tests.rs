@@ -600,18 +600,17 @@ fn visible_rows_keeps_the_cursor_row() {
 fn numbered(cols: u16, rows: u16, cursor_row: u16) -> GridView {
     let mut g = GridView::new(cols, rows);
     for r in 0..rows {
-        let i = usize::from(r) * usize::from(cols);
-        g.cells[i].text = r.to_string();
+        g.row_mut(r)[0].text = r.to_string();
     }
     g.cursor.row = cursor_row;
     g.cursor.col = 1;
     g.cursor.visible = true;
-    g.dirty_rows.clear();
+    g.mark_clean();
     g
 }
 
 fn first_cells(g: &GridView) -> Vec<String> {
-    (0..g.rows).map(|r| g.row(r)[0].text.clone()).collect()
+    (0..g.rows()).map(|r| g.row(r)[0].text.clone()).collect()
 }
 
 #[test]
@@ -619,29 +618,39 @@ fn preview_grid_copies_the_rows_that_fit() {
     let src = numbered(80, 10, 9);
     let mut p = PreviewGrid::default();
     p.sync(t(3), &src, (40, 4));
-    assert_eq!((p.grid.cols, p.grid.rows), (40, 4));
+    assert_eq!((p.grid.cols(), p.grid.rows()), (40, 4));
     assert_eq!(first_cells(&p.grid), ["6", "7", "8", "9"]);
     assert_eq!((p.grid.cursor.row, p.grid.cursor.col), (3, 1));
     assert!(p.grid.cursor.visible);
 
     // Nothing changed: nothing copied, nothing dirty.
-    p.grid.dirty_rows.clear();
+    p.grid.mark_clean();
     p.sync(t(3), &src, (40, 4));
-    assert_eq!(p.grid.dirty_rows, Vec::<u16>::new());
+    assert_eq!(p.grid.dirty_rows(), [] as [u16; 0]);
+
+    // Marked stale with every row unchanged: the rows are compared and none is taken for
+    // writing, so none turns dirty (the preview copies on every frame it is stale).
+    p.mark_stale();
+    p.sync(t(3), &src, (40, 4));
+    assert_eq!(
+        p.grid.dirty_rows(),
+        [] as [u16; 0],
+        "unchanged rows stay clean"
+    );
 
     // An update marks it stale: only the changed row is dirty.
     let mut src = src;
-    src.cells[usize::from(8u16) * 80].text = "x".into();
+    src.row_mut(8)[0].text = "x".into();
     p.mark_stale();
     p.sync(t(3), &src, (40, 4));
-    assert_eq!(p.grid.dirty_rows, [2]);
+    assert_eq!(p.grid.dirty_rows(), [2]);
     assert_eq!(first_cells(&p.grid), ["6", "7", "x", "9"]);
 
     // A cursor past the shown columns is hidden; a grid that fits is whole.
     let mut narrow = numbered(80, 3, 0);
     narrow.cursor.col = 60;
     p.sync(t(4), &narrow, (40, 4));
-    assert_eq!((p.grid.cols, p.grid.rows), (40, 3));
+    assert_eq!((p.grid.cols(), p.grid.rows()), (40, 3));
     assert!(!p.grid.cursor.visible);
 }
 
@@ -813,7 +822,7 @@ fn the_previewed_terminal_streams_into_the_preview_view() {
     assert!(!s.streams(t(4)));
     s.apply_preview(&update(3, 7));
     let v = s.preview_view.as_ref().expect("the preview's screen");
-    assert_eq!((v.grid.cols, v.grid.rows), (4, 2));
+    assert_eq!((v.grid.cols(), v.grid.rows()), (4, 2));
     assert_eq!(v.grid.row(0)[0].text, "$");
     // Another terminal selected: the old screen is dropped.
     s.select(row_of(&s, 4));

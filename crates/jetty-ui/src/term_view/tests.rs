@@ -47,14 +47,14 @@ fn full_update_sizes_the_grid_and_fills_it() {
     u.history = 10;
     u.modes.alt_screen = true;
     v.apply(&u);
-    assert_eq!((v.grid.cols, v.grid.rows), (4, 2));
+    assert_eq!((v.grid.cols(), v.grid.rows()), (4, 2));
     assert!(v.grid.is_consistent());
     assert_eq!(text(&v, 0), "ab");
     assert_eq!(text(&v, 1), "cd");
     assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (1, 2));
     assert_eq!((v.display_offset, v.history), (3, 10));
     assert!(v.modes.alt_screen);
-    let mut dirty = v.grid.dirty_rows.clone();
+    let mut dirty = v.grid.dirty_rows().to_vec();
     dirty.sort_unstable();
     dirty.dedup();
     assert_eq!(dirty, vec![0, 1]);
@@ -64,18 +64,18 @@ fn full_update_sizes_the_grid_and_fills_it() {
 fn partial_update_rewrites_only_changed_rows() {
     let mut v = TermView::default();
     v.apply(&update(3, 3, true, vec![row(0, "aaa"), row(1, "bbb")]));
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.apply(&update(3, 3, false, vec![row(1, "x")]));
     assert_eq!(text(&v, 0), "aaa");
     assert_eq!(text(&v, 1), "x");
-    assert_eq!(v.grid.dirty_rows, vec![1]);
+    assert_eq!(v.grid.dirty_rows(), [1]);
     assert!(v.grid.is_consistent());
 }
 
 /// Each non-empty cell's text buffer address.
 fn buffers(v: &TermView) -> Vec<*const u8> {
     v.grid
-        .cells
+        .cells()
         .iter()
         .filter(|c| c.text.capacity() > 0)
         .map(|c| c.text.as_ptr())
@@ -91,12 +91,12 @@ fn same_size_full_update_reuses_cell_buffers() {
     v.apply(&update(3, 2, true, vec![row(0, "ghi"), row(1, "jkl")]));
     let before = buffers(&v);
     assert_eq!(before.len(), 6);
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.apply(&update(3, 2, true, vec![row(0, "xyz"), row(1, "uvw")]));
     assert_eq!(buffers(&v), before, "cell buffers were reallocated");
     assert_eq!(text(&v, 0), "xyz");
     assert_eq!(text(&v, 1), "uvw");
-    let mut dirty = v.grid.dirty_rows.clone();
+    let mut dirty = v.grid.dirty_rows().to_vec();
     dirty.sort_unstable();
     assert_eq!(dirty, vec![0, 1]);
 }
@@ -105,11 +105,11 @@ fn same_size_full_update_reuses_cell_buffers() {
 fn full_update_blanks_rows_it_does_not_carry() {
     let mut v = TermView::default();
     v.apply(&update(3, 2, true, vec![row(0, "abc"), row(1, "def")]));
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.apply(&update(3, 2, true, vec![row(0, "x")]));
     assert_eq!(text(&v, 0), "x");
     assert_eq!(text(&v, 1), "", "row 1 was not in the full update");
-    let mut dirty = v.grid.dirty_rows.clone();
+    let mut dirty = v.grid.dirty_rows().to_vec();
     dirty.sort_unstable();
     dirty.dedup();
     assert_eq!(dirty, vec![0, 1]);
@@ -120,7 +120,7 @@ fn new_dimensions_replace_the_grid_even_without_full() {
     let mut v = TermView::default();
     v.apply(&update(3, 2, true, vec![row(0, "abc")]));
     v.apply(&update(5, 4, false, vec![row(3, "z")]));
-    assert_eq!((v.grid.cols, v.grid.rows), (5, 4));
+    assert_eq!((v.grid.cols(), v.grid.rows()), (5, 4));
     assert!(v.grid.is_consistent());
     assert_eq!(text(&v, 0), "");
     assert_eq!(text(&v, 3), "z");
@@ -423,7 +423,7 @@ fn moved(changed: Vec<EncodedRow>, cur_row: u16, cur_col: u16) -> TermUpdate {
 
 /// The dirty rows, sorted (duplicates kept).
 fn dirty(v: &TermView) -> Vec<u16> {
-    let mut d = v.grid.dirty_rows.clone();
+    let mut d = v.grid.dirty_rows().to_vec();
     d.sort_unstable();
     d
 }
@@ -442,7 +442,7 @@ fn overlay_survives_updates_and_restores_cells() {
         (g[4].style.fg, g[4].style.bg),
         (Color::Default, Color::Default)
     );
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.apply(&moved(vec![row(5, "new5")], 2, 4));
     assert_eq!(text(&v, 2), "row2测a", "the preedit outlives an update");
     assert_eq!(text(&v, 5), "new5");
@@ -451,15 +451,15 @@ fn overlay_survives_updates_and_restores_cells() {
         vec![2, 5],
         "the overlay row is drawn again, and marked once"
     );
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.set_preedit(None);
     assert_eq!(v.grid.row(2), original.as_slice());
     assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (2, 4));
     assert_eq!(dirty(&v), vec![2]);
     // Removing it again changes nothing.
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.set_preedit(None);
-    assert_eq!(v.grid.dirty_rows, Vec::<u16>::new());
+    assert_eq!(v.grid.dirty_rows(), [] as [u16; 0]);
     assert_eq!(v.grid.row(2), original.as_slice());
 }
 
@@ -478,7 +478,7 @@ fn update_of_the_overlay_row_reapplies_on_the_new_cells() {
 #[test]
 fn cursor_moves_to_the_caret_and_back() {
     let (mut v, cells, caret) = overlay_view("ab");
-    v.grid.dirty_rows.clear();
+    v.grid.mark_clean();
     v.set_preedit(Some((&cells, caret)));
     assert_eq!((v.grid.cursor.row, v.grid.cursor.col), (2, 6));
     assert!(v.grid.cursor.visible);

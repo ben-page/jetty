@@ -63,6 +63,12 @@ fn test_shared(device: &wgpu::Device, font: &FontSettings, colors: &ColorScheme)
     )
 }
 
+/// The cell at row-major index `i`; `GridView` marks its row.
+fn cell_mut(grid: &mut GridView, i: usize) -> &mut DecodedCell {
+    let cols = usize::from(grid.cols());
+    &mut grid.row_mut(u16::try_from(i / cols).unwrap())[i % cols]
+}
+
 fn cell(text: &str, style: Style) -> DecodedCell {
     DecodedCell {
         text: text.to_owned(),
@@ -86,16 +92,16 @@ fn renders_grid_offscreen() {
     let mut res = RenderResources::new(shared);
     let mut grid = GridView::new(6, 3);
     let red = style(Color::Default, Color::Rgb(200, 0, 0), 0);
-    grid.cells[0] = cell("A", Style::default());
-    grid.cells[1] = cell(" ", red);
-    grid.cells[2] = cell("\u{2588}", Style::default());
-    grid.cells[3] = cell("\u{2500}", Style::default());
-    grid.cells[4] = cell(
+    *cell_mut(&mut grid, 0) = cell("A", Style::default());
+    *cell_mut(&mut grid, 1) = cell(" ", red);
+    *cell_mut(&mut grid, 2) = cell("\u{2588}", Style::default());
+    *cell_mut(&mut grid, 3) = cell("\u{2500}", Style::default());
+    *cell_mut(&mut grid, 4) = cell(
         "\u{1F600}",
         style(Color::Default, Color::Default, flags::WIDE),
     );
-    grid.cells[5].wide_spacer = true;
-    grid.cells[6] = cell("x", style(Color::Default, Color::Default, flags::UNDERLINE));
+    cell_mut(&mut grid, 5).wide_spacer = true;
+    *cell_mut(&mut grid, 6) = cell("x", style(Color::Default, Color::Default, flags::UNDERLINE));
     grid.cursor.row = 2;
     grid.cursor.col = 5;
     grid.cursor.visible = true;
@@ -109,7 +115,7 @@ fn renders_grid_offscreen() {
     let vp = [w as f32, h as f32];
     let stats = res.prepare(TerminalId::from(1), &device, &queue, &mut grid, vp);
     assert_eq!(stats.rows_rebuilt, 3);
-    assert!(grid.dirty_rows.is_empty());
+    assert!(grid.dirty_rows().is_empty());
     let again = res.prepare(TerminalId::from(1), &device, &queue, &mut grid, vp);
     assert_eq!(again.rows_rebuilt, 0, "nothing dirty, nothing rebuilt");
 
@@ -394,7 +400,7 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
     let cols = text.chars().count() as u16;
     let mut grid = GridView::new(cols, 2);
     for (i, c) in text.chars().enumerate() {
-        grid.cells[i] = cell(&c.to_string(), Style::default());
+        *cell_mut(&mut grid, i) = cell(&c.to_string(), Style::default());
     }
     grid.selection = Some(SelRange {
         start: (0, 1),
@@ -425,7 +431,9 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
         [size.0 as f32, size.1 as f32],
     );
     assert_eq!(stats.rows_rebuilt, 0, "the same setting changes nothing");
-    grid.dirty_rows.extend(0..2);
+    for r in 0..2 {
+        grid.row_mut(r);
+    }
     let (on, _) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
     assert!(
         off == on,
@@ -450,8 +458,8 @@ fn ligatures_on_in_the_settings_start_on() {
     let shared = test_shared(&device, &font, &ColorScheme::default());
     let mut res = RenderResources::new(shared);
     let mut grid = GridView::new(4, 2);
-    grid.cells[0] = cell("-", Style::default());
-    grid.cells[1] = cell(">", Style::default());
+    *cell_mut(&mut grid, 0) = cell("-", Style::default());
+    *cell_mut(&mut grid, 1) = cell(">", Style::default());
     let size = [64.0, 64.0];
     let id = TerminalId::from(1);
     let first = res.prepare(id, &device, &queue, &mut grid, size);
@@ -484,9 +492,9 @@ fn italic_overhang_shows_over_the_next_cells_background() {
     let candidates = ["d", "f", "l", "b"];
     for letter in candidates {
         let mut grid = GridView::new(2, 2);
-        grid.cells[0] = cell(letter, italic);
-        grid.cells[2] = cell(letter, italic);
-        grid.cells[3] = cell(" ", on_blue);
+        *cell_mut(&mut grid, 0) = cell(letter, italic);
+        *cell_mut(&mut grid, 2) = cell(letter, italic);
+        *cell_mut(&mut grid, 3) = cell(" ", on_blue);
         let size = ((cw * 2.0) as u32, (ch * 2.0) as u32);
         let (data, row_bytes) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
         let px = |x: u32, y: u32| {

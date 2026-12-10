@@ -82,11 +82,11 @@ impl FrameMemory {
         viewport_px: [f32; 2],
         palette: &Palette,
     ) -> Option<FramePlan<'_>> {
-        let (cols, rows) = (grid.cols, grid.rows);
+        let (cols, rows) = (grid.cols(), grid.rows());
         if cols == 0 || rows == 0 || !grid.is_consistent() {
             if cols != 0 && rows != 0 {
                 tracing::debug!(
-                    cells = grid.cells.len(),
+                    cells = grid.cells().len(),
                     cols,
                     rows,
                     "grid cells do not match cols * rows; drawing nothing"
@@ -94,7 +94,7 @@ impl FrameMemory {
             }
             self.seen_epoch = None;
             self.planned = false;
-            grid.dirty_rows.clear();
+            grid.mark_clean();
             return None;
         }
         let slots = 2 + u64::from(cols) * u64::from(rows) * SLOTS_PER_CELL as u64;
@@ -111,11 +111,10 @@ impl FrameMemory {
             self.dims = (cols, rows);
             self.viewport_px = viewport_px;
             self.last_cursor = None;
-            grid.dirty_rows.clear();
+            grid.mark_clean();
             self.rows.extend(0..rows);
         } else {
-            self.rows
-                .extend(grid.dirty_rows.drain(..).filter(|&r| r < rows));
+            self.rows.extend(grid.drain_dirty().filter(|&r| r < rows));
         }
         self.mark_selection(grid.selection, rows);
         self.mark_search(grid, rows);
@@ -179,8 +178,8 @@ impl FrameMemory {
     /// remembered as written.
     fn cursor_changed(&mut self, grid: &GridView, palette: &Palette) -> Option<CursorCell> {
         let c = grid.cursor;
-        let wide = c.col < grid.cols
-            && c.row < grid.rows
+        let wide = c.col < grid.cols()
+            && c.row < grid.rows()
             && grid
                 .row(c.row)
                 .get(usize::from(c.col))

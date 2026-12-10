@@ -65,7 +65,7 @@ fn apply(c: &mut Criterion) {
     view.apply(&full);
     group.bench_function("full_200x50", |b| {
         b.iter(|| {
-            view.grid.dirty_rows.clear();
+            view.grid.mark_clean();
             view.apply(black_box(&full));
         });
     });
@@ -73,7 +73,7 @@ fn apply(c: &mut Criterion) {
     view.apply(&full);
     group.bench_function("one_row_200x50", |b| {
         b.iter(|| {
-            view.grid.dirty_rows.clear();
+            view.grid.mark_clean();
             view.apply(black_box(&one));
         });
     });
@@ -90,7 +90,7 @@ fn apply(c: &mut Criterion) {
     group.bench_function("full_200x50_with_selection", |b| {
         b.iter(|| {
             let kept = view.selection_survives(black_box(&sel), black_box(&full));
-            view.grid.dirty_rows.clear();
+            view.grid.mark_clean();
             view.apply(black_box(&full));
             kept
         });

@@ -4,6 +4,12 @@ use jetty_protocol::flags;
 
 const VP: [f32; 2] = [80.0, 48.0];
 
+/// The cell at row-major index `i`, marking its row (the only way to write one).
+fn cell_mut(g: &mut GridView, i: usize) -> &mut jetty_protocol::DecodedCell {
+    let cols = usize::from(g.cols());
+    &mut g.row_mut(u16::try_from(i / cols).unwrap())[i % cols]
+}
+
 fn palette() -> Palette {
     Palette::new(&jetty_config::ColorScheme::default())
 }
@@ -80,7 +86,7 @@ fn first_frame_rebuilds_every_row() {
             grow_to: Some(slots.next_power_of_two()),
         }
     );
-    assert_eq!(g.dirty_rows, [] as [u16; 0], "the plan drains dirty_rows");
+    assert_eq!(g.dirty_rows(), [] as [u16; 0], "the plan drains dirty_rows");
 }
 
 #[test]
@@ -116,7 +122,7 @@ fn a_new_epoch_dimension_or_viewport_rebuilds_all() {
     assert_eq!(seen.rows, [0, 1, 2]);
 
     g.resize(4, 5);
-    g.dirty_rows.clear();
+    g.mark_clean();
     let seen = frame_at(&mut fm, &mut g, 1, [81.0, 48.0]);
     assert!(seen.full, "new dimensions, though no row was marked");
     assert_eq!(seen.rows, [0, 1, 2, 3, 4]);
@@ -188,10 +194,11 @@ fn dirty_rows_are_sorted_unique_and_inside_the_grid() {
     let mut g = GridView::new(10, 6);
     let mut fm = drawn(&mut g);
     // Adversarial: duplicates, any order, and rows past the grid.
-    g.dirty_rows.extend([5, 2, 2, 99, 0, 5, u16::MAX, 6]);
+    g.dirty_rows_for_test()
+        .extend([5, 2, 2, 99, 0, 5, u16::MAX, 6]);
     g.selection = Some(sel((2, 0), (3, 0)));
     assert_eq!(partial(&mut fm, &mut g), [0, 2, 3, 5]);
-    assert_eq!(g.dirty_rows, [] as [u16; 0], "the plan drains dirty_rows");
+    assert_eq!(g.dirty_rows(), [] as [u16; 0], "the plan drains dirty_rows");
 }
 
 #[test]
@@ -221,18 +228,19 @@ fn an_inconsistent_grid_draws_nothing_then_rebuilds_all() {
     // The state of `mismatched_grid_does_not_panic`: cells shorter than cols * rows.
     let mut g = GridView::new(4, 3);
     let mut fm = drawn(&mut g);
-    g.cells.truncate(5);
-    g.dirty_rows.push(1);
+    g.cells_vec_for_test().truncate(5);
+    g.dirty_rows_for_test().push(1);
     assert!(
         fm.plan(&mut g, 0, VP, &palette()).is_none(),
         "nothing is drawn"
     );
     assert_eq!(
-        g.dirty_rows,
+        g.dirty_rows(),
         [] as [u16; 0],
         "dirty_rows are drained all the same"
     );
-    g.cells.resize(12, jetty_protocol::DecodedCell::default());
+    g.cells_vec_for_test()
+        .resize(12, jetty_protocol::DecodedCell::default());
     let seen = frame(&mut fm, &mut g);
     assert!(
         seen.full,
@@ -246,7 +254,7 @@ fn an_inconsistent_grid_draws_nothing_then_rebuilds_all() {
     assert!(fm.plan(&mut empty, 0, VP, &palette()).is_none());
     let mut no_cols = GridView::new(0, 3);
     assert!(fm.plan(&mut no_cols, 0, VP, &palette()).is_none());
-    assert_eq!(no_cols.dirty_rows, [] as [u16; 0]);
+    assert_eq!(no_cols.dirty_rows(), [] as [u16; 0]);
 }
 
 #[test]
@@ -260,8 +268,7 @@ fn the_cursor_is_rewritten_when_it_moves_or_its_cell_turns_wide() {
     assert!(frame(&mut fm, &mut g).cursor, "moved");
     assert!(!frame(&mut fm, &mut g).cursor, "still");
 
-    g.cells[2 * 10 + 3].style.flags |= flags::WIDE;
-    g.dirty_rows.push(2);
+    cell_mut(&mut g, 2 * 10 + 3).style.flags |= flags::WIDE;
     assert!(frame(&mut fm, &mut g).cursor, "its cell turned wide");
     assert!(!frame(&mut fm, &mut g).cursor);
 
@@ -290,8 +297,7 @@ fn the_cursor_is_rewritten_when_its_cell_changes_colour() {
     assert!(!frame(&mut fm, &mut g).cursor, "nothing changed");
 
     // Inverse video turns on under a cursor that did not move.
-    g.cells[at].style.flags |= flags::INVERSE;
-    g.dirty_rows.push(2);
+    cell_mut(&mut g, at).style.flags |= flags::INVERSE;
     assert!(frame(&mut fm, &mut g).cursor, "inverse video");
     assert!(!frame(&mut fm, &mut g).cursor, "still");
 
@@ -315,17 +321,15 @@ fn the_cursor_is_rewritten_when_its_cell_changes_colour() {
     assert!(frame(&mut fm, &mut g).cursor, "the match left the cell");
 
     // A cell of another colour elsewhere changes nothing for the cursor.
-    g.cells[0].style.flags |= flags::INVERSE;
-    g.dirty_rows.push(0);
+    cell_mut(&mut g, 0).style.flags |= flags::INVERSE;
     assert!(!frame(&mut fm, &mut g).cursor, "another cell");
 
     // The spacer half of a wide character reads the first half.
     g.cursor.col = 4;
-    g.cells[at].style.flags |= flags::WIDE;
-    g.cells[at + 1].wide_spacer = true;
+    cell_mut(&mut g, at).style.flags |= flags::WIDE;
+    cell_mut(&mut g, at + 1).wide_spacer = true;
     frame(&mut fm, &mut g);
-    g.cells[at].style.flags ^= flags::INVERSE;
-    g.dirty_rows.push(2);
+    cell_mut(&mut g, at).style.flags ^= flags::INVERSE;
     assert!(
         frame(&mut fm, &mut g).cursor,
         "the first half changed colour"
@@ -334,8 +338,7 @@ fn the_cursor_is_rewritten_when_its_cell_changes_colour() {
     // A hidden cursor, or one outside the grid, is not rewritten for a cell it is not on.
     g.cursor.visible = false;
     frame(&mut fm, &mut g);
-    g.cells[at].style.flags ^= flags::INVERSE;
-    g.dirty_rows.push(2);
+    cell_mut(&mut g, at).style.flags ^= flags::INVERSE;
     assert!(!frame(&mut fm, &mut g).cursor, "hidden");
     g.cursor.visible = true;
     g.cursor.col = 50;
@@ -348,7 +351,7 @@ fn the_cursor_is_rewritten_when_its_cell_changes_colour() {
 fn a_plan_never_settled_rebuilds_in_full() {
     let mut g = GridView::new(4, 3);
     let mut fm = drawn(&mut g);
-    g.dirty_rows.push(1);
+    g.row_mut(1);
     let plan = fm.plan(&mut g, 0, VP, &palette()).expect("drawable");
     assert!(!plan.full);
     // The caller drops the plan: row 1 was never built and nothing settled.

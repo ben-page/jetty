@@ -20,7 +20,7 @@ const TRACK_ALPHA: f32 = 0.5;
 /// What `v`'s bar shows.
 fn scrollback(v: &TermView) -> Scrollback {
     Scrollback {
-        rows: v.grid.rows,
+        rows: v.grid.rows(),
         history: v.history,
         offset: v.display_offset,
     }

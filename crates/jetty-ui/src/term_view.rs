@@ -62,12 +62,6 @@ fn blank_cell(cell: &mut DecodedCell) {
     cell.wide_spacer = false;
 }
 
-/// Marks the rows the overlay was lifted from and drawn on dirty, each once.
-fn mark_overlay_rows(g: &mut GridView, lifted: Option<u16>, drawn: Option<u16>) {
-    g.dirty_rows.extend(lifted);
-    g.dirty_rows.extend(drawn.filter(|d| Some(*d) != lifted));
-}
-
 impl TermView {
     /// Applies an update: a full update (or new dimensions) replaces the
     /// grid, changed rows are decoded into place and marked dirty. A preedit
@@ -75,15 +69,14 @@ impl TermView {
     /// new dimensions drop it.
     pub fn apply(&mut self, u: &TermUpdate) {
         let g = &mut self.grid;
-        let lifted = if (g.cols, g.rows) != (u.cols, u.rows) || !g.is_consistent() {
+        if (g.cols(), g.rows()) != (u.cols, u.rows) || !g.is_consistent() {
             // New size: fresh blank cells, every row dirty. The saved cells
             // belong to the old grid and the layout to the old width.
             self.overlay.discard();
             g.resize(u.cols, u.rows);
-            None
         } else {
-            self.overlay.lift(g, self.program_cursor)
-        };
+            self.overlay.lift(g, self.program_cursor);
+        }
         // A same-size full update overwrites in place: the server reports
         // Full damage on every scroll, so this is the streaming-output path
         // and must not reallocate the cells.
@@ -97,12 +90,11 @@ impl TermView {
                 continue; // validate_server_msg rejects this; never index past the grid
             }
             decode_row(row, u.cols, &mut self.scratch);
-            let start = usize::from(row.index) * cols;
-            if let Some(dst) = g.cells.get_mut(start..start + cols) {
+            let dst = g.row_mut(row.index);
+            if dst.len() == cols {
                 for (d, s) in dst.iter_mut().zip(self.scratch.iter()) {
                     copy_cell(d, s);
                 }
-                g.dirty_rows.push(row.index);
                 if let Some(c) = self.covered.get_mut(usize::from(row.index)) {
                     *c = true;
                 }
@@ -112,11 +104,8 @@ impl TermView {
             // The protocol sends every row in a full update; blank any that
             // are missing rather than keep stale text.
             for (r, _) in self.covered.iter().enumerate().filter(|(_, c)| !**c) {
-                let start = r * cols;
-                if let Some(dst) = g.cells.get_mut(start..start + cols) {
-                    dst.iter_mut().for_each(blank_cell);
-                    g.dirty_rows.push(u16::try_from(r).unwrap_or(u16::MAX));
-                }
+                let dst = g.row_mut(u16::try_from(r).unwrap_or(u16::MAX));
+                dst.iter_mut().for_each(blank_cell);
             }
             self.covered.clear();
         }
@@ -132,8 +121,7 @@ impl TermView {
         {
             self.live_bottom = Some(Pos::new(last.screen, last.line, u32::MAX));
         }
-        let drawn = self.overlay.draw(&mut self.grid, u.cursor);
-        mark_overlay_rows(&mut self.grid, lifted, drawn);
+        self.overlay.draw(&mut self.grid, u.cursor);
     }
 
     /// Shows `cells` on the cursor row (saving what they cover), or removes
@@ -149,18 +137,14 @@ impl TermView {
     /// is display only: row starts and positions are untouched, and the
     /// selection and range checks read the cells it covers.
     pub fn set_preedit(&mut self, overlay: Option<(&[PreeditCell], u16)>) {
-        let lifted = self.overlay.lift(&mut self.grid, self.program_cursor);
-        let drawn = match overlay {
+        self.overlay.lift(&mut self.grid, self.program_cursor);
+        match overlay {
             Some((cells, caret)) if !cells.is_empty() => {
                 self.overlay.set(cells, caret);
-                self.overlay.draw(&mut self.grid, self.program_cursor)
+                self.overlay.draw(&mut self.grid, self.program_cursor);
             }
-            _ => {
-                self.overlay.discard();
-                None
-            }
-        };
-        mark_overlay_rows(&mut self.grid, lifted, drawn);
+            _ => self.overlay.discard(),
+        }
     }
 
     /// Whether a preedit overlay is set: drawn, or waiting for the cursor to
@@ -181,7 +165,7 @@ impl TermView {
     /// plus the column. `None` outside the grid.
     #[must_use]
     pub fn pos_at(&self, row: u16, col: u16) -> Option<Pos> {
-        pos_at(&self.row_starts, self.grid.cols, row, col)
+        pos_at(&self.row_starts, self.grid.cols(), row, col)
     }
 
     /// Whether `sel` still names the text it was made on once update `u` is
@@ -224,7 +208,7 @@ impl TermView {
         if range.start < u.oldest {
             return false;
         }
-        if (u.cols, u.rows) != (self.grid.cols, self.grid.rows) || !self.grid.is_consistent() {
+        if (u.cols, u.rows) != (self.grid.cols(), self.grid.rows()) || !self.grid.is_consistent() {
             return true;
         }
         let cols = usize::from(u.cols);
@@ -244,7 +228,7 @@ impl TermView {
             };
             decode_row(r, u.cols, &mut self.scratch);
             let from = old_row * cols;
-            let Some(old) = self.grid.cells.get(from..from + cols) else {
+            let Some(old) = self.grid.cells().get(from..from + cols) else {
                 continue;
             };
             // Under the preedit overlay, the real cells are the saved ones.

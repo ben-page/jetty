@@ -117,7 +117,7 @@ impl ImeUi {
     /// removes the overlay when none shows.
     fn draw(&mut self, v: &mut TermView) {
         if let Some(p) = self.state.preedit() {
-            let caret = layout(p, v.program_cursor.col, v.grid.cols, &mut self.cells);
+            let caret = layout(p, v.program_cursor.col, v.grid.cols(), &mut self.cells);
             v.set_preedit(Some((&self.cells, caret)));
         } else {
             v.set_preedit(None);
@@ -267,8 +267,8 @@ impl ClientApp {
             (Some(grid), Some(v)) => {
                 // The drawn cursor: the caret while composing. Kept on the grid.
                 let c = v.grid.cursor;
-                let col = c.col.min(v.grid.cols.saturating_sub(1));
-                let row = c.row.min(v.grid.rows.saturating_sub(1));
+                let col = c.col.min(v.grid.cols().saturating_sub(1));
+                let row = c.row.min(v.grid.rows().saturating_sub(1));
                 (grid, cursor_rect(grid, self.cell_px, self.ppp, col, row))
             }
             _ => (area, egui::Rect::from_min_size(area.min, egui::Vec2::ZERO)),

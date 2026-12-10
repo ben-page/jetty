@@ -88,22 +88,24 @@ impl SelRange {
 
 /// The visible cells of one terminal.
 ///
-/// Ownership: the app owns it and mutates it in place when a terminal update arrives (rewrite
-/// `cells`, push the changed rows into `dirty_rows`); the renderer only reads it in
-/// [`GridRenderer::prepare`](crate::pipeline::GridRenderer::prepare), which drains `dirty_rows`.
-/// It is never cloned per frame.
+/// Ownership: the app owns it and mutates it in place when a terminal update arrives; the
+/// renderer only reads it in [`GridRenderer::prepare`](crate::pipeline::GridRenderer::prepare),
+/// which drains the dirty rows. It is never cloned per frame.
+///
+/// The cells and the dirty rows are private. The one way to write a cell is
+/// [`row_mut`](Self::row_mut), which marks its row dirty, so a written row is never missed.
+/// A writer that copies whole rows every frame compares through [`row`](Self::row) first and
+/// takes `row_mut` only for a row that differs, so an unchanged row stays clean.
 #[derive(Clone, Debug, Default)]
 pub struct GridView {
-    /// Columns.
-    pub cols: u16,
-    /// Rows.
-    pub rows: u16,
+    cols: u16,
+    rows: u16,
     /// `rows * cols` cells, row-major, wide spacers included.
-    pub cells: Vec<DecodedCell>,
+    cells: Vec<DecodedCell>,
     /// Cursor.
     pub cursor: CursorView,
-    /// Rows changed since the last `prepare` (any order, duplicates allowed).
-    pub dirty_rows: Vec<u16>,
+    /// Rows changed since the last `prepare`, each once.
+    dirty_rows: Vec<u16>,
     /// Current selection, if any. Changing it needs no dirty-row bookkeeping.
     pub selection: Option<SelRange>,
     /// The search bar's current match, if visible. Changing it needs no dirty-row bookkeeping.
@@ -135,21 +137,87 @@ impl GridView {
         self.dirty_rows.extend(0..rows);
     }
 
+    /// Columns.
+    #[must_use]
+    pub fn cols(&self) -> u16 {
+        self.cols
+    }
+
+    /// Rows.
+    #[must_use]
+    pub fn rows(&self) -> u16 {
+        self.rows
+    }
+
+    /// Every cell, row-major, wide spacers included. Reading marks nothing.
+    #[must_use]
+    pub fn cells(&self) -> &[DecodedCell] {
+        &self.cells
+    }
+
     /// The cells of row `r`; an empty slice if `r` is out of range or the grid is inconsistent
-    /// (see [`is_consistent`](Self::is_consistent)). Never panics.
+    /// (see [`is_consistent`](Self::is_consistent)). Marks nothing. Never panics.
     #[must_use]
     pub fn row(&self, r: u16) -> &[DecodedCell] {
-        let start = usize::from(r) * usize::from(self.cols);
         self.cells
-            .get(start..start + usize::from(self.cols))
+            .get(self.span(r))
+            .filter(|_| r < self.rows)
             .unwrap_or(&[])
     }
 
-    /// True when `cells.len() == cols * rows`. The fields are public so the app can fill them
-    /// directly; the renderer draws nothing for an inconsistent grid instead of panicking.
+    /// The cells of row `r` to write, marking the row dirty (once). An empty slice, marking
+    /// nothing, if `r` is out of range or the grid is inconsistent. Never panics, never
+    /// allocates beyond the dirty list's reserved capacity.
+    pub fn row_mut(&mut self, r: u16) -> &mut [DecodedCell] {
+        let span = self.span(r);
+        let Some(row) = self.cells.get_mut(span).filter(|_| r < self.rows) else {
+            return &mut [];
+        };
+        if !self.dirty_rows.contains(&r) {
+            self.dirty_rows.push(r);
+        }
+        row
+    }
+
+    fn span(&self, r: u16) -> std::ops::Range<usize> {
+        let start = usize::from(r) * usize::from(self.cols);
+        start..start + usize::from(self.cols)
+    }
+
+    /// The rows written since the last [`mark_clean`](Self::mark_clean) or draw, each once.
+    #[must_use]
+    pub fn dirty_rows(&self) -> &[u16] {
+        &self.dirty_rows
+    }
+
+    /// Forgets the dirty rows: the grid counts as drawn.
+    pub fn mark_clean(&mut self) {
+        self.dirty_rows.clear();
+    }
+
+    /// Takes the dirty rows, leaving the grid clean (the renderer's read).
+    pub(crate) fn drain_dirty(&mut self) -> std::vec::Drain<'_, u16> {
+        self.dirty_rows.drain(..)
+    }
+
+    /// True when `cells.len() == cols * rows`. A grid is inconsistent only if its owner broke
+    /// it (a test does); the renderer draws nothing for one instead of panicking.
     #[must_use]
     pub fn is_consistent(&self) -> bool {
         self.cells.len() == usize::from(self.cols) * usize::from(self.rows)
+    }
+
+    /// Test seam: the dirty list itself, to hold rows a writer never marks (duplicates, past the
+    /// grid).
+    #[cfg(test)]
+    pub(crate) fn dirty_rows_for_test(&mut self) -> &mut Vec<u16> {
+        &mut self.dirty_rows
+    }
+
+    /// Test seam: the cell vector itself, to make the grid inconsistent. Marks nothing.
+    #[cfg(test)]
+    pub(crate) fn cells_vec_for_test(&mut self) -> &mut Vec<DecodedCell> {
+        &mut self.cells
     }
 }
 
@@ -243,7 +311,7 @@ impl CellColours {
 /// character it is the first half's, whose background spans both.
 pub(crate) fn colours_under_cursor(grid: &GridView, palette: &Palette) -> CellColours {
     let c = grid.cursor;
-    if !c.visible || c.col >= grid.cols || c.row >= grid.rows {
+    if !c.visible || c.col >= grid.cols() || c.row >= grid.rows() {
         return CellColours::plain(palette);
     }
     let row = grid.row(c.row);
@@ -256,13 +324,15 @@ pub(crate) fn colours_under_cursor(grid: &GridView, palette: &Palette) -> CellCo
     };
     let col = col as u16;
     let (fg, bg) = palette.resolve(&cell.style);
-    let selected = grid.selection.and_then(|s| s.cols_on_row(c.row, grid.cols));
+    let selected = grid
+        .selection
+        .and_then(|s| s.cols_on_row(c.row, grid.cols()));
     let current = grid
         .search_current
-        .and_then(|s| s.cols_on_row(c.row, grid.cols));
+        .and_then(|s| s.cols_on_row(c.row, grid.cols()));
     let other = || {
         let inside = |m: &SelRange| {
-            m.cols_on_row(c.row, grid.cols)
+            m.cols_on_row(c.row, grid.cols())
                 .is_some_and(|(a, b)| col >= a && col < b)
         };
         grid.search_matches.iter().any(inside)
@@ -591,6 +661,46 @@ mod tests {
     use crate::ligature::RunShaper;
     use jetty_config::ColorScheme;
     use jetty_protocol::{Color, Style};
+
+    #[test]
+    fn writing_a_row_marks_it() {
+        let mut g = GridView::new(4, 3);
+        g.mark_clean();
+        g.row_mut(1)[2].text = "x".into();
+        assert_eq!(g.dirty_rows(), [1]);
+        g.row_mut(1)[0].text = "y".into();
+        g.row_mut(2);
+        assert_eq!(g.dirty_rows(), [1, 2], "each row once");
+        // A resize between two writes marks every row, not a stale list.
+        g.resize(2, 2);
+        g.mark_clean();
+        g.row_mut(0);
+        g.resize(3, 2);
+        g.row_mut(1);
+        assert_eq!(g.dirty_rows(), [0, 1]);
+        assert_eq!(g.row(1).len(), 3);
+    }
+
+    #[test]
+    fn reading_a_row_marks_nothing() {
+        let mut g = GridView::new(4, 3);
+        g.mark_clean();
+        assert_eq!(g.row(1).len(), 4);
+        assert_eq!(g.cells().len(), 12);
+        assert_eq!(g.dirty_rows(), [] as [u16; 0]);
+    }
+
+    #[test]
+    fn a_row_past_the_grid_marks_nothing() {
+        let mut g = GridView::new(4, 3);
+        g.mark_clean();
+        assert_eq!(g.row_mut(3), []);
+        assert_eq!(g.row_mut(u16::MAX), []);
+        assert_eq!(g.row(3), []);
+        g.cells_vec_for_test().truncate(5);
+        assert!(g.row_mut(2).is_empty(), "an inconsistent grid too");
+        assert_eq!(g.dirty_rows(), [] as [u16; 0]);
+    }
 
     fn metrics() -> CellMetrics {
         CellMetrics {

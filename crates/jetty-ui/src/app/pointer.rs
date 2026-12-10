@@ -139,7 +139,7 @@ impl ClientApp {
             (pos.x - inner.left()) * self.ppp,
             (pos.y - inner.top()) * self.ppp,
         );
-        Some(cell_at(rel, self.cell_px, v.grid.cols, v.grid.rows))
+        Some(cell_at(rel, self.cell_px, v.grid.cols(), v.grid.rows()))
     }
 
     /// The position of the cell (`col`, `row`) of `term`.
@@ -343,7 +343,7 @@ impl ClientApp {
         let cell_h_points = (self.cell_px.1 / self.ppp).max(1.0);
         let notches = match unit {
             MouseWheelUnit::Line => delta.y,
-            MouseWheelUnit::Page => delta.y * f32::from(v.grid.rows.max(1)),
+            MouseWheelUnit::Page => delta.y * f32::from(v.grid.rows().max(1)),
             MouseWheelUnit::Point => delta.y / cell_h_points,
         };
         let n = self.wheel.add(notches);

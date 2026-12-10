@@ -47,7 +47,7 @@ fn lane(app: &ClientApp, term: TerminalId) -> Rect {
 fn scrollback_of(app: &ClientApp, term: TerminalId) -> Scrollback {
     let v = &app.terms[&term];
     Scrollback {
-        rows: v.grid.rows,
+        rows: v.grid.rows(),
         history: v.history,
         offset: v.display_offset,
     }

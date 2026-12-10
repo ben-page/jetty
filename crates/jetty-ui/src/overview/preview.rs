@@ -74,44 +74,40 @@ impl PreviewGrid {
     /// `(cols, rows)`, unless nothing changed since the last copy. Rows whose
     /// cells differ are marked dirty; a new size marks every row.
     pub(crate) fn sync(&mut self, term: TerminalId, src: &GridView, fit: (u16, u16)) {
-        let key = (term, fit, (src.cols, src.rows));
+        let key = (term, fit, (src.cols(), src.rows()));
         if !self.stale && self.copied == Some(key) {
             return;
         }
         self.stale = false;
         self.copied = Some(key);
         let cols = if src.is_consistent() {
-            src.cols.min(fit.0)
+            src.cols().min(fit.0)
         } else {
             0
         };
-        let range = visible_rows(src.rows, fit.1, src.cursor.row);
+        let range = visible_rows(src.rows(), fit.1, src.cursor.row);
         let rows = if cols == 0 {
             0
         } else {
             range.end - range.start
         };
         let g = &mut self.grid;
-        if (g.cols, g.rows) != (cols, rows) || !g.is_consistent() {
+        if (g.cols(), g.rows()) != (cols, rows) || !g.is_consistent() {
             g.resize(cols, rows);
         }
-        let width = usize::from(cols);
         for (to, from) in (0..rows).zip(range.clone()) {
-            let start = usize::from(to) * width;
-            let Some(dst) = g.cells.get_mut(start..start + width) else {
+            // Compare through the reading accessor: only a row that differs is taken for
+            // writing, so an unchanged row stays clean and is not rebuilt on every frame.
+            let src_row = src.row(from);
+            if g.row(to).iter().zip(src_row).all(|(d, s)| d == s) {
                 continue;
-            };
-            let mut changed = false;
-            for (d, s) in dst.iter_mut().zip(src.row(from)) {
+            }
+            for (d, s) in g.row_mut(to).iter_mut().zip(src_row) {
                 if d != s {
                     d.text.clone_from(&s.text);
                     d.style = s.style;
                     d.wide_spacer = s.wide_spacer;
-                    changed = true;
                 }
-            }
-            if changed {
-                g.dirty_rows.push(to);
             }
         }
         let mut cursor = src.cursor;

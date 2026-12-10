@@ -31,7 +31,7 @@ impl ClientApp {
         };
         let c = v.program_cursor;
         let at = c.visible.then_some((c.row, c.col));
-        let Some(start) = start_pos(&v.row_starts, v.grid.cols, at) else {
+        let Some(start) = start_pos(&v.row_starts, v.grid.cols(), at) else {
             return;
         };
         self.end_modes();
@@ -183,7 +183,7 @@ impl ClientApp {
         let mode = self.select.as_ref();
         for (t, v) in &mut self.terms {
             match mode.filter(|m| m.term == *t) {
-                Some(m) => v.grid.cursor = mode_cursor(m.cursor, &v.row_starts, v.grid.cols),
+                Some(m) => v.grid.cursor = mode_cursor(m.cursor, &v.row_starts, v.grid.cols()),
                 // The preedit overlay put the cursor at the caret.
                 None if v.preedit_drawn() => {}
                 None => v.grid.cursor = v.program_cursor,
@@ -204,8 +204,8 @@ impl ClientApp {
 fn mark_view(v: &TermView) -> MarkView<'_> {
     MarkView {
         row_starts: &v.row_starts,
-        cols: v.grid.cols,
-        cells: &v.grid.cells,
+        cols: v.grid.cols(),
+        cells: v.grid.cells(),
         display_offset: v.display_offset,
         history: v.history,
         oldest: v.oldest,

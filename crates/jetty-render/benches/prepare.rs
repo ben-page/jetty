@@ -41,26 +41,29 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 fn mixed_grid() -> GridView {
     let mut grid = GridView::new(COLS, ROWS);
-    for (i, cell) in grid.cells.iter_mut().enumerate() {
-        let mut style = Style::default();
-        match (i / 8) % 4 {
-            0 => {}
-            1 => style.fg = Color::Indexed(u8::try_from(i % 256).unwrap()),
-            2 => {
-                style.fg = Color::Rgb(200, 120, 20);
-                style.bg = Color::Indexed(4);
-                style.flags = flags::BOLD;
+    for r in 0..ROWS {
+        for (c, cell) in grid.row_mut(r).iter_mut().enumerate() {
+            let i = usize::from(r) * usize::from(COLS) + c;
+            let mut style = Style::default();
+            match (i / 8) % 4 {
+                0 => {}
+                1 => style.fg = Color::Indexed(u8::try_from(i % 256).unwrap()),
+                2 => {
+                    style.fg = Color::Rgb(200, 120, 20);
+                    style.bg = Color::Indexed(4);
+                    style.flags = flags::BOLD;
+                }
+                _ => {
+                    style.bg = Color::Rgb(10, 10, 60);
+                    style.flags = flags::UNDERLINE;
+                }
             }
-            _ => {
-                style.bg = Color::Rgb(10, 10, 60);
-                style.flags = flags::UNDERLINE;
-            }
+            *cell = DecodedCell {
+                text: char::from(b'a' + u8::try_from(i % 26).unwrap()).to_string(),
+                style,
+                wide_spacer: false,
+            };
         }
-        *cell = DecodedCell {
-            text: char::from(b'a' + u8::try_from(i % 26).unwrap()).to_string(),
-            style,
-            wide_spacer: false,
-        };
     }
     grid
 }
@@ -99,11 +102,13 @@ fn prepare(c: &mut Criterion) {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
-                    grid.dirty_rows.clear();
+                    grid.mark_clean();
                     if all_rows {
-                        grid.dirty_rows.extend(0..ROWS);
+                        for r in 0..ROWS {
+                            grid.row_mut(r);
+                        }
                     } else {
-                        grid.dirty_rows.push(ROWS / 2);
+                        grid.row_mut(ROWS / 2);
                     }
                     let start = Instant::now();
                     let stats = res.prepare(term, &device, &queue, &mut grid, black_box(vp));

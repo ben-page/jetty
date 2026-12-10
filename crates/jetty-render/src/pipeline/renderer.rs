@@ -158,30 +158,30 @@ impl RowWriter {
         grid: &GridView,
         rows: impl Iterator<Item = u16>,
     ) -> u32 {
-        let cols = usize::from(grid.cols);
-        let cells = cols * usize::from(grid.rows);
+        let cols = usize::from(grid.cols());
+        let cells = cols * usize::from(grid.rows());
         let mut ctx = cpu.row_ctx();
         let mut built = 0;
         for r in rows {
             debug_assert!(
-                r < grid.rows,
+                r < grid.rows(),
                 "row {r} outside a grid of {} rows",
-                grid.rows
+                grid.rows()
             );
             self.scratch.clear();
-            let sel = grid.selection.and_then(|s| s.cols_on_row(r, grid.cols));
+            let sel = grid.selection.and_then(|s| s.cols_on_row(r, grid.cols()));
             self.row_matches.clear();
             if !grid.search_matches.is_empty() {
                 self.row_matches.extend(
                     grid.search_matches
                         .iter()
-                        .filter_map(|m| m.cols_on_row(r, grid.cols)),
+                        .filter_map(|m| m.cols_on_row(r, grid.cols())),
                 );
             }
             let search = RowSearch {
                 current: grid
                     .search_current
-                    .and_then(|s| s.cols_on_row(r, grid.cols)),
+                    .and_then(|s| s.cols_on_row(r, grid.cols())),
                 others: &self.row_matches,
             };
             build_row(&mut ctx, grid.row(r), r, sel, search, &mut self.scratch);
@@ -250,7 +250,7 @@ impl GridRenderer {
                 // The atlas was evicted mid-build: rows built earlier point at dead rects.
                 stats.rows_rebuilt +=
                     self.rows
-                        .write(&mut shared.cpu, queue, instances, grid, 0..grid.rows);
+                        .write(&mut shared.cpu, queue, instances, grid, 0..grid.rows());
                 shared.cpu.epoch()
             });
         if !settled {
@@ -259,7 +259,7 @@ impl GridRenderer {
         self.frame.settle(settled.then(|| shared.cpu.epoch()));
         if let Some(at) = cursor {
             self.buffers
-                .write_cursor(queue, &shared.cpu, at, (grid.cols, grid.rows));
+                .write_cursor(queue, &shared.cpu, at, (grid.cols(), grid.rows()));
         }
         stats.glyphs_rasterized = shared.cpu.atlas_mut().take_rasterized();
         shared.sync_atlas(device, queue);

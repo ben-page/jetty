@@ -937,7 +937,7 @@ impl ClientApp {
         let ready = self
             .focused
             .and_then(|t| self.terms.get(&t))
-            .is_some_and(|v| v.grid.rows > 0);
+            .is_some_and(|v| v.grid.rows() > 0);
         if ready {
             for a in std::mem::take(&mut self.debug_actions) {
                 self.run_action(a);

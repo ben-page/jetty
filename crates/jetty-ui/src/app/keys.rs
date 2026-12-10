@@ -396,7 +396,7 @@ impl ClientApp {
         let rows = self
             .terms
             .get(&term)
-            .map_or(1, |v| i32::from(v.grid.rows.max(1)));
+            .map_or(1, |v| i32::from(v.grid.rows().max(1)));
         self.scroll(term, Some(if up { rows } else { -rows }));
     }
 
