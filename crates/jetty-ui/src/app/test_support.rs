@@ -531,6 +531,7 @@ impl ClientApp {
     ) {
         self.pass_with(time, events.to_vec(), |app, _| {
             app.events = events.to_vec();
+            app.tag_keys();
             app.overview_keys();
             if let Some((rects, grid)) = app.overview_layout(AREA, AREA) {
                 app.draw_overview(&rects, grid);
@@ -554,6 +555,7 @@ impl ClientApp {
         let time = self.ctx.input(|i| i.time) + 0.1;
         self.frame_in(screen, time, Vec::new(), |app, ui| {
             app.events.clear();
+            app.tag_keys();
             app.overview_keys();
             let overview = app.overview_layout(screen, screen);
             app.sync_preview_hold(overview.map(|(_, grid)| grid));

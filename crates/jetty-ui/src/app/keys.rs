@@ -49,8 +49,10 @@ impl ClientApp {
         let events = std::mem::take(&mut self.events);
         let tags = std::mem::take(&mut self.tags);
         let mut routed = Vec::new();
+        debug_assert_eq!(tags.len(), events.len(), "`tag_keys` tags every event");
         for (i, ev) in events.iter().enumerate() {
-            // `tags` is `events`' (filled by `tag_keys`); an event without one is untagged.
+            // `tags` is `events`' (filled by `tag_keys`). A release build that broke that would go untagged, not
+            // panic.
             let tag = tags.get(i).copied().flatten();
             // A dialog opened by an earlier event of this frame takes the rest
             // (its text field gets focus next frame); nothing reaches a terminal.
@@ -148,7 +150,7 @@ impl ClientApp {
     /// frame after a pass that lacked it, is dropped: the tap keeps its queue
     /// across a focus change, and such a record may be from before it. (A
     /// keypad press in that first frame goes as its main-row twin.)
-    fn tag_keys(&mut self) {
+    pub(super) fn tag_keys(&mut self) {
         let focused = super::window_has_focus(&self.ctx);
         let tap = self.raise.key_tap(self.other_key_tap.as_mut());
         self.key_tags.begin_frame(tap);

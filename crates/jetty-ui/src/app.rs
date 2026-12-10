@@ -659,8 +659,8 @@ pub struct ClientApp {
     key_tags: KeyTagger,
     /// The tag of each of `events`, by index, filled before any mode sees them.
     tags: Vec<Option<KeypadTag>>,
-    /// The window lacked the keyboard in a pass since the tagger last drained the tap: what it drains next may be
-    /// from before the focus change.
+    /// The window lacked the keyboard in this pass, or in one since the tagger last drained the tap while the
+    /// window had it: what the tagger drains next may be from before the focus change.
     key_focus_lost: bool,
     /// The key tap while there is no Wayland session: `NoKeyTap`, or a test's.
     other_key_tap: Box<dyn KeyTap>,

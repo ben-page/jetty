@@ -233,8 +233,10 @@ impl ClientApp {
         let tags = std::mem::take(&mut self.tags);
         let has_workspace = self.has_workspace();
         let popup_open = egui::Popup::is_any_open(&self.ctx);
+        debug_assert_eq!(tags.len(), events.len(), "`tag_keys` tags every event");
         for (i, ev) in events.iter().enumerate() {
-            // `tags` is `events`' (filled by `tag_keys`); an event without one is untagged.
+            // `tags` is `events`' (filled by `tag_keys`). A release build that broke that would go untagged, not
+            // panic.
             let tag = tags.get(i).copied().flatten();
             if self.overview.is_none() || self.dialog.is_open() {
                 break;
