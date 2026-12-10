@@ -29,8 +29,8 @@ use jetty_protocol::{
 };
 use jetty_pty::{PtyError, PtySpawner, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_server::{
-    AgentEvents, ExitWaits, LiveSettings, NoAgents, NoContext, QueueBudget, ServerConfig,
-    ServerError, run_with,
+    AgentEvents, ExitWaits, HelperExit, HelperLauncher, LiveSettings, NoAgents, NoContext,
+    QueueBudget, ServerConfig, ServerError, run_with,
 };
 use tempfile::TempDir;
 
@@ -38,6 +38,23 @@ use tempfile::TempDir;
 pub use context::{Call, FakeContext, FakeGate, FakeLog, FakeMap};
 #[allow(unused_imports)] // only some test binaries use the helpers
 pub use helpers::{RecordingSpawner, StateSpawner, run_kitty_child};
+
+/// A launcher that hands each launch's exit reporter to the test, or
+/// refuses to launch while `fail` is set.
+pub struct FakeLauncher {
+    pub launches: Sender<HelperExit>,
+    pub fail: Arc<AtomicBool>,
+}
+
+impl HelperLauncher for FakeLauncher {
+    fn launch(&self, exit: HelperExit) -> io::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let _ = self.launches.send(exit);
+        Ok(())
+    }
+}
 
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);

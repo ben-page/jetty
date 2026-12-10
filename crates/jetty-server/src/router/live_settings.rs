@@ -27,6 +27,6 @@ impl Router {
         self.shell_integration = s.shell_integration;
         self.status.set_thresholds(s.status);
         self.helper
-            .wanted(s.helper_wanted, !self.clients.is_empty(), Instant::now());
+            .file_wants_changed(s.helper_wanted, !self.clients.is_empty(), Instant::now());
     }
 }

@@ -1,7 +1,8 @@
 //! The tray helper: a headless process (`jetty-tray`) the server keeps
 //! running once a window has opened. A window with a workspace attaching
 //! starts it when none is running; a helper process that ends unsuccessfully
-//! (an error, a panic, a signal) is started again at once; one that said
+//! (an error, a panic, a signal) is started again at once, and so is one whose connection the
+//! server dropped; one that said
 //! goodbye is started again only when the file turns the tray or notifications back on. Launches are bounded by [`RespawnBudget`].
 
 use std::collections::VecDeque;
@@ -109,8 +110,8 @@ pub(crate) struct Helper {
     launcher: Option<Arc<dyn HelperLauncher>>,
     tx: Sender<RouterMsg>,
     /// A window with a workspace has attached.
-    wanted: bool,
-    /// The helper said goodbye: not started again until the file wants it ([`Helper::wanted`]).
+    window_attached_once: bool,
+    /// The helper said goodbye: not started again until the file wants it ([`Helper::file_wants_changed`]).
     goodbye: bool,
     /// The last `helper_wanted` seen (the file's `[tray]`/`[notifications]` state), seeded at start.
     file_wants: bool,
@@ -131,7 +132,7 @@ impl Helper {
         Self {
             launcher,
             tx,
-            wanted: false,
+            window_attached_once: false,
             goodbye: false,
             file_wants,
             restart: false,
@@ -145,7 +146,7 @@ impl Helper {
     /// running or it said goodbye, so a launch that failed, or a helper that
     /// exited, is tried again.
     pub(crate) fn window_attached(&mut self, now: Instant) {
-        self.wanted = true;
+        self.window_attached_once = true;
         self.ensure(now);
     }
 
@@ -158,7 +159,7 @@ impl Helper {
     /// change from off to on counts, not a reload that leaves it on. It forgets the goodbye, and launches a
     /// helper if a window with a workspace is open (`window_open`); otherwise the next window starts it.
     /// `JETTY_TRAY=0` (no launcher) still wins.
-    pub(crate) fn wanted(&mut self, on: bool, window_open: bool, now: Instant) {
+    pub(crate) fn file_wants_changed(&mut self, on: bool, window_open: bool, now: Instant) {
         if std::mem::replace(&mut self.file_wants, on) || !on {
             return;
         }
@@ -166,6 +167,14 @@ impl Helper {
         if window_open {
             self.restart = self.running.is_some();
             self.ensure(now);
+        }
+    }
+
+    /// The server dropped the helper's connection (its queue refused a message). The process notices and exits,
+    /// and that clean exit alone would not start it again: so it is started when it ends, unless it said goodbye.
+    pub(crate) fn connection_dropped(&mut self) {
+        if !self.goodbye && self.running.is_some() {
+            self.restart = true;
         }
     }
 
@@ -197,7 +206,7 @@ impl Helper {
         let Some(launcher) = &self.launcher else {
             return;
         };
-        if !self.wanted || self.goodbye || self.running.is_some() {
+        if !self.window_attached_once || self.goodbye || self.running.is_some() {
             return;
         }
         if !self.budget.try_take(now) {
@@ -358,18 +367,75 @@ mod tests {
     }
 
     #[test]
-    fn wanted_restarts_a_helper_that_said_goodbye_once() {
+    fn file_wants_restarts_a_helper_that_said_goodbye_once() {
         let (mut h, fake, rx) = helper();
         let t0 = Instant::now();
         h.window_attached(t0);
         h.said_goodbye();
         end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
-        h.wanted(false, true, t0);
+        h.file_wants_changed(false, true, t0);
         assert_eq!(fake.launches(), 1, "off launches nothing");
-        h.wanted(true, true, t0);
+        h.file_wants_changed(true, true, t0);
         assert_eq!(fake.launches(), 2, "back on after the goodbye");
-        h.wanted(true, true, t0);
+        h.file_wants_changed(true, true, t0);
         assert_eq!(fake.launches(), 2, "once per change");
+    }
+
+    #[test]
+    fn a_helper_the_server_dropped_is_started_again() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.connection_dropped();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 2, "started again when it ended");
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 2, "a plain clean exit still waits");
+    }
+
+    #[test]
+    fn a_dropped_helper_that_said_goodbye_is_not_started() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.said_goodbye();
+        h.connection_dropped();
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 1);
+    }
+
+    #[test]
+    fn a_helper_dropped_again_and_again_is_stopped_by_the_budget() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        for s in 1..=HELPER_RESPAWNS as u64 {
+            h.connection_dropped();
+            end_latest(
+                &mut h,
+                &fake,
+                &rx,
+                HelperEnd::Exited,
+                t0 + Duration::from_secs(s),
+            );
+        }
+        assert_eq!(
+            fake.launches(),
+            HELPER_RESPAWNS,
+            "the fourth launch is refused"
+        );
+    }
+
+    #[test]
+    fn a_dropped_helper_that_then_failed_is_started_once() {
+        let (mut h, fake, rx) = helper();
+        let t0 = Instant::now();
+        h.window_attached(t0);
+        h.connection_dropped();
+        end_latest(&mut h, &fake, &rx, failed(), t0);
+        assert_eq!(fake.launches(), 2);
+        end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
+        assert_eq!(fake.launches(), 2, "no second launch from the stale drop");
     }
 
     #[test]
@@ -379,46 +445,46 @@ mod tests {
         h.window_attached(t0);
         h.said_goodbye();
         end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
-        h.wanted(true, true, t0);
-        h.wanted(true, true, t0);
+        h.file_wants_changed(true, true, t0);
+        h.file_wants_changed(true, true, t0);
         assert_eq!(fake.launches(), 1, "on at start and still on");
-        h.wanted(false, true, t0);
-        h.wanted(true, true, t0);
+        h.file_wants_changed(false, true, t0);
+        h.file_wants_changed(true, true, t0);
         assert_eq!(fake.launches(), 2, "off, then on again");
     }
 
     #[test]
-    fn wanted_with_no_window_open_leaves_the_launch_to_the_next_window() {
+    fn file_wants_with_no_window_open_leaves_the_launch_to_the_next_window() {
         let (mut h, fake, rx) = helper();
         let t0 = Instant::now();
         h.window_attached(t0);
         h.said_goodbye();
         end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
-        h.wanted(true, false, t0);
+        h.file_wants_changed(true, false, t0);
         assert_eq!(fake.launches(), 1, "no window is open");
         h.window_attached(t0);
         assert_eq!(fake.launches(), 2, "the goodbye was forgotten");
     }
 
     #[test]
-    fn wanted_before_the_goodbye_process_ends_launches_when_it_does() {
+    fn file_wants_before_the_goodbye_process_ends_launches_when_it_does() {
         let (mut h, fake, rx) = helper();
         let t0 = Instant::now();
         h.window_attached(t0);
         h.said_goodbye();
-        h.wanted(true, true, t0);
+        h.file_wants_changed(true, true, t0);
         assert_eq!(fake.launches(), 1, "the old process still runs");
         end_latest(&mut h, &fake, &rx, HelperEnd::Exited, t0);
         assert_eq!(fake.launches(), 2, "started when it ended");
     }
 
     #[test]
-    fn wanted_without_a_launcher_launches_nothing() {
+    fn file_wants_without_a_launcher_launches_nothing() {
         let (tx, _rx) = unbounded();
         let mut h = Helper::new(None, tx, false);
         h.window_attached(Instant::now());
         h.said_goodbye();
-        h.wanted(true, true, Instant::now());
+        h.file_wants_changed(true, true, Instant::now());
     }
 
     #[test]

@@ -1026,6 +1026,9 @@ impl Router {
             window = w.get(),
             "client's queue refused a message (over budget or session ended); dropping it"
         );
+        if self.is_tray(w) {
+            self.helper.connection_dropped();
+        }
         self.detach(w);
     }
 }

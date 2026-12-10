@@ -1463,23 +1463,6 @@ fn previewing_an_own_background_terminal_streams_it_until_closed() {
     );
 }
 
-/// A launcher that hands each launch's exit reporter to the test, or
-/// refuses to launch while `fail` is set.
-struct FakeLauncher {
-    launches: crossbeam_channel::Sender<HelperExit>,
-    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl jetty_server::HelperLauncher for FakeLauncher {
-    fn launch(&self, exit: HelperExit) -> std::io::Result<()> {
-        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(std::io::ErrorKind::NotFound.into());
-        }
-        let _ = self.launches.send(exit);
-        Ok(())
-    }
-}
-
 struct HelperServer {
     server: TestServer,
     launches: crossbeam_channel::Receiver<HelperExit>,
@@ -1490,7 +1473,7 @@ impl HelperServer {
     fn start() -> Self {
         let (tx, launches) = crossbeam_channel::unbounded();
         let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fake = FakeLauncher {
+        let fake = common::FakeLauncher {
             launches: tx,
             fail: fail.clone(),
         };
@@ -1513,7 +1496,7 @@ impl HelperServer {
     fn start_live_from(wanted: bool) -> (Self, crossbeam_channel::Sender<LiveSettings>) {
         let (tx, launches) = crossbeam_channel::unbounded();
         let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fake = FakeLauncher {
+        let fake = common::FakeLauncher {
             launches: tx,
             fail: fail.clone(),
         };
@@ -1586,6 +1569,83 @@ fn a_connected_helper_that_crashes_is_restarted() {
     tray.disconnect();
     exit.ended(crashed());
     let _again = h.launched("restarted after the crash");
+}
+
+#[test]
+fn an_overflowing_tray_reaches_the_helper() {
+    const TABS: usize = 32;
+    const RENAMES: usize = 50;
+    let (dir, _) = common::canonical_tempdir();
+    let flag = dir.path().join("go");
+    let (tx, launches) = crossbeam_channel::unbounded();
+    let fake = common::FakeLauncher {
+        launches: tx,
+        fail: std::sync::Arc::default(),
+    };
+    let mut server = TestServer::start_with_config(|c| {
+        c.helper = Some(std::sync::Arc::new(fake));
+        // The tray's stuck writer holds the notifications queued.
+        c.queue_budget.msgs = 2;
+    });
+    let (mut a, ta) = attach(&server);
+    let exit = launches.recv_timeout(LIVENESS).expect("first launch");
+    for _ in 1..TABS {
+        a.send(&ClientMsg::NewTab { cwd_from: None });
+    }
+    let ws = a.wait_workspace(|w| w.tabs.len() == TABS);
+
+    // A tray that reads its first Overview, then nothing: big Overviews
+    // leave its session stuck writing.
+    let stream = server.raw_stream();
+    common::send_hello(&stream);
+    let attach_msg = ClientMsg::Attach {
+        to: AttachTo::Tray,
+        launch: None,
+    };
+    write_msg(&mut &stream, &attach_msg).expect("attach");
+    set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+    let mut reader = FrameReader::new(&stream);
+    while !matches!(
+        reader.read_msg::<ServerMsg>().expect("read").expect("eof"),
+        ServerMsg::Overview(_)
+    ) {}
+    let big = |i: usize| format!("{i:03}{}", "\u{1f600}".repeat(253));
+    for i in 0..RENAMES {
+        a.send(&ClientMsg::RenameTab {
+            tab: ws.tabs[0].id,
+            title: Some(big(i)),
+        });
+    }
+    let last = big(RENAMES - 1);
+    a.wait_workspace(|w| w.tabs[0].title == last);
+
+    // The terminal notifies once `go` exists, with no window to take them:
+    // only the tray's queue fills.
+    let notify = r"printf '\033]777;notify;Build;done\007'";
+    let title = r"printf '\033]2;after-notify\007'";
+    a.type_str(
+        ta,
+        &format!(
+            "until [ -e {} ]; do :; done; for i in 1 2 3 4 5 6; do {notify}; done; {title}\r",
+            flag.display()
+        ),
+    );
+    a.send(&ClientMsg::Detach);
+    a.wait_eof();
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.wait_overview(|_| true);
+    std::fs::write(&flag, b"").expect("flag");
+    e.wait_overview(|v| terminal(v, ta).is_some_and(|t| t.title == "after-notify"));
+
+    // The router handled the notifications before the title, so it has
+    // dropped the tray by now.
+    exit.ended(HelperEnd::Exited);
+    let _again = launches
+        .recv_timeout(LIVENESS)
+        .expect("started again after the drop");
+    // Quit here: under this small budget the harness's own quit waits out LIVENESS.
+    e.send(&ClientMsg::QuitAll);
+    server.wait_exit();
 }
 
 #[test]
