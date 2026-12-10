@@ -1212,7 +1212,7 @@ fn load_bindings(s: &Settings) -> Vec<(Chord, Action)> {
 /// The profiles' shortcuts, or none if they are bad (the settings loader
 /// rejects bad ones, so this only guards against a mismatch).
 fn load_profile_bindings(s: &Settings) -> Vec<(Chord, usize)> {
-    jetty_config::profile_bindings(&s.profiles).unwrap_or_else(|e| {
+    jetty_config::profile_bindings(&s.profiles, &load_bindings(s)).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "bad profile shortcuts; profiles have none");
         Vec::new()
     })

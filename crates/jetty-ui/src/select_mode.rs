@@ -349,6 +349,7 @@ impl MarkMode {
     pub fn key(&mut self, ev: &Event, input: &MarkInput<'_>) -> MarkOutcome {
         let Event::Key {
             key,
+            physical_key,
             pressed: true,
             modifiers,
             ..
@@ -361,7 +362,7 @@ impl MarkMode {
         if let Some(copy @ MarkOutcome::Copy(_)) = self.settle(v, input.now) {
             return copy;
         }
-        let action = match_action(input.bindings, key, mods);
+        let action = match_action(input.bindings, key, *physical_key, mods);
         let plain = !mods.ctrl && !mods.alt && !mods.mac_cmd;
         if action == Some(Action::Copy) || (key == Key::Enter && plain) {
             if self.pending() {

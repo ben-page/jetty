@@ -248,7 +248,7 @@ and the list must not be empty. Each profile:
 | `cwd` | `"current"` | `"current"` (the focused terminal's folder), `"~"`, `"~/..."` or an absolute path |
 | `env` | `{}` | up to 256 variables; names non-empty with no `=` |
 | `icon` | none | at most 4 characters |
-| `shortcut` | none | a chord; must not clash with another profile or an action |
+| `shortcut` | Ctrl+Shift+N for the Nth of the first nine profiles | a chord; must not clash with another profile or an action |
 | `agent` | none | `[a-z0-9_-]`, 1 to 64 characters |
 
 ```toml
@@ -260,5 +260,5 @@ icon = ">_"
 name = "Notes"
 command = ["nvim", "notes.md"]
 cwd = "~/notes"
-shortcut = "ctrl+shift+m"
+shortcut = "ctrl+shift+l"
 ```

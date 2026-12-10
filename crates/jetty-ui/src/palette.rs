@@ -337,8 +337,8 @@ pub fn show(ctx: &egui::Context, p: &mut Palette, toggle_chord: Option<&Chord>) 
     ctx.input_mut(|i| {
         if let Some(chord) = toggle_chord.filter(|_| !fresh) {
             close |= i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
-                    if chord_matches(chord, *key, *modifiers))
+                matches!(e, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
+                    if chord_matches(chord, *key, *physical_key, *modifiers))
             });
         }
         close |= i.consume_key(Modifiers::NONE, Key::Escape);

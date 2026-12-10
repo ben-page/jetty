@@ -406,9 +406,52 @@ fn profile_bindings_resolve_chords_to_indexes() {
         "[[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"B\"\nshortcut = \"ctrl+shift+l\"\n",
     );
     let s = load_strict(&p).unwrap();
+    let actions = crate::bindings(&s.keys).unwrap();
+    let chord = |c: &str| crate::parse_chord(c).unwrap();
+    // B's own shortcut replaces its place's; A keeps Ctrl+Shift+1.
     assert_eq!(
-        crate::profile_bindings(&s.profiles).unwrap(),
-        vec![(crate::parse_chord("ctrl+shift+l").unwrap(), 1)]
+        crate::profile_bindings(&s.profiles, &actions).unwrap(),
+        vec![(chord("ctrl+shift+l"), 1), (chord("ctrl+shift+1"), 0)]
+    );
+}
+
+/// The Nth of the first nine profiles opens with Ctrl+Shift+N, unless
+/// it has its own shortcut or the chord is taken.
+#[test]
+fn profiles_open_with_ctrl_shift_digit_by_place() {
+    let chord = |c: &str| crate::parse_chord(c).unwrap();
+    let s = Settings::default();
+    let actions = crate::bindings(&s.keys).unwrap();
+    assert_eq!(
+        crate::profile_bindings(&s.profiles, &actions).unwrap(),
+        vec![(chord("ctrl+shift+1"), 0), (chord("ctrl+shift+2"), 1)]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let names = (1..=10)
+        .map(|i| format!("[[profiles]]\nname = \"P{i}\"\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let ten = load_strict(&write(&dir, &names)).unwrap();
+    let got = crate::profile_bindings(&ten.profiles, &actions).unwrap();
+    let want: Vec<_> = (0..9)
+        .map(|i| (chord(&format!("ctrl+shift+{}", i + 1)), i))
+        .collect();
+    assert_eq!(got, want, "only the first nine");
+
+    // Another profile's own shortcut, or an action, takes the chord
+    // from the profile in that place; the file still loads.
+    let taken = write(
+        &dir,
+        "[keys]\nnew_tab = \"ctrl+shift+2\"\n\
+         [[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"B\"\n\
+         [[profiles]]\nname = \"C\"\nshortcut = \"ctrl+shift+1\"\n",
+    );
+    let s = load_strict(&taken).unwrap();
+    let actions = crate::bindings(&s.keys).unwrap();
+    assert_eq!(
+        crate::profile_bindings(&s.profiles, &actions).unwrap(),
+        vec![(chord("ctrl+shift+1"), 2)]
     );
 }
 

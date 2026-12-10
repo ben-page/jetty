@@ -142,8 +142,8 @@ agent = "claude-code"               # optional agent id: a-z, 0-9, _ and -, up t
 - A command starts through your shell as a login shell, so the `PATH` from your login files applies.
 - `env` is applied before Jetty's own variables, so a profile can't change the nonce or the integration variables.
 - A shortcut may not be a bare Ctrl+letter, and may not clash with another profile or a Jetty action.
-- The built-in profiles have no shortcut. The obvious choice, Ctrl+Shift+digit, arrives as a shifted symbol (`!`, `@`,
-  ...) on most keyboard layouts. Give your own profiles a letter chord such as `ctrl+shift+l`.
+- Without a shortcut of its own, the Nth of the first nine profiles opens with Ctrl+Shift+N (see
+  [keyboard](keyboard.md#default-shortcuts)).
 - A profile's `command` has at most 256 arguments and its `env` at most 256 variables. Each argument, variable name,
   value and `cwd` is at most 4096 bytes, and no text may hold a NUL character. Jetty refuses a profile over these
   limits like any other invalid setting.

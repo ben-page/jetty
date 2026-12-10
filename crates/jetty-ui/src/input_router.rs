@@ -167,7 +167,7 @@ impl KeyRouter {
         profile_bindings: &[(Chord, usize)],
         out: &mut Vec<Routed>,
     ) {
-        if let Some(shortcut) = shortcut(press.key, press.mods, bindings, profile_bindings) {
+        if let Some(shortcut) = shortcut(press, bindings, profile_bindings) {
             self.suppress_text = true;
             out.push(shortcut);
         } else if may_type_text(press.key) && !press.mods.ctrl {
@@ -215,21 +215,19 @@ impl KeyRouter {
     }
 }
 
-/// The shortcut a key press fires, if any.
+/// The shortcut a key press fires, if any: an action, else a profile.
 fn shortcut(
-    key: Key,
-    keymods: Modifiers,
+    press: WaitingPress,
     bindings: &[(Chord, Action)],
     profile_bindings: &[(Chord, usize)],
 ) -> Option<Routed> {
-    if let Some(action) = crate::shortcuts::match_action(bindings, key, keymods) {
+    let (key, keymods) = (press.key, press.mods);
+    if let Some(action) = crate::shortcuts::match_action(bindings, key, press.physical, keymods) {
         return Some(Routed::Action(action));
     }
-    if let Some((_, i)) = profile_bindings
-        .iter()
-        .find(|(chord, _)| crate::shortcuts::chord_matches(chord, key, keymods))
+    if let Some(i) = crate::shortcuts::match_binding(profile_bindings, key, press.physical, keymods)
     {
-        return Some(Routed::Profile(*i));
+        return Some(Routed::Profile(i));
     }
     if key == Key::Insert && keymods.shift && !keymods.ctrl && !keymods.alt {
         return Some(Routed::Action(Action::Paste));
@@ -784,6 +782,29 @@ mod tests {
             out,
             vec![Routed::Profile(1), Routed::Action(Action::NewTab)]
         );
+    }
+
+    /// The default profile shortcuts work on US, where Ctrl+Shift+1
+    /// arrives as `!`, and its text is not typed.
+    #[test]
+    fn ctrl_shift_digit_opens_the_profile_in_that_place() {
+        let b = default_bindings();
+        let s = jetty_config::Settings::default();
+        let profiles = jetty_config::profile_bindings(&s.profiles, &b).unwrap();
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let bang = Event::Key {
+            key: Key::Exclamationmark,
+            physical_key: Some(Key::Num1),
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl_shift,
+        };
+        let mut r = KeyRouter::default();
+        let mut out = Vec::new();
+        for ev in [bang, text("!")] {
+            r.route(&ev, &b, &profiles, &mut out);
+        }
+        assert_eq!(out, vec![Routed::Profile(0)]);
     }
 
     #[test]

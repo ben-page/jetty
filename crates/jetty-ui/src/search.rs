@@ -244,22 +244,29 @@ impl SearchBar {
             Event::Paste(text) => self.append(text, &input.edges),
             Event::Key {
                 key,
+                physical_key,
                 pressed: true,
                 modifiers,
                 ..
-            } => self.press(*key, *modifiers, input),
+            } => self.press(*key, *physical_key, *modifiers, input),
             _ => BarKey::Consumed,
         }
     }
 
     /// A key press: the bar's own keys, the paste, copy or find chord, or
     /// nothing.
-    fn press(&mut self, key: Key, mods: Modifiers, input: &BarInput<'_>) -> BarKey {
-        if is_paste(key, mods, input.bindings) {
+    fn press(
+        &mut self,
+        key: Key,
+        physical: Option<Key>,
+        mods: Modifiers,
+        input: &BarInput<'_>,
+    ) -> BarKey {
+        if is_paste(key, physical, mods, input.bindings) {
             self.suppress_text = true;
             return BarKey::Paste;
         }
-        match crate::shortcuts::match_action(input.bindings, key, mods) {
+        match crate::shortcuts::match_action(input.bindings, key, physical, mods) {
             Some(Action::Copy) => {
                 self.suppress_text = true;
                 return BarKey::Copy;
@@ -498,8 +505,13 @@ impl SearchBar {
 
 /// Whether a key press is the paste chord (or Shift+Insert, which pastes
 /// too).
-fn is_paste(key: Key, mods: Modifiers, bindings: &[(Chord, Action)]) -> bool {
-    crate::shortcuts::match_action(bindings, key, mods) == Some(Action::Paste)
+fn is_paste(
+    key: Key,
+    physical: Option<Key>,
+    mods: Modifiers,
+    bindings: &[(Chord, Action)],
+) -> bool {
+    crate::shortcuts::match_action(bindings, key, physical, mods) == Some(Action::Paste)
         || (key == Key::Insert && mods.shift && !mods.ctrl && !mods.alt)
 }
 

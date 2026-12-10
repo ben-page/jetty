@@ -123,7 +123,7 @@ pub struct ProfileSource;
 impl PaletteSource for ProfileSource {
     fn entries(&self, cx: &PaletteContext<'_>, out: &mut Vec<PaletteEntry>) {
         // The settings loader rejects bad shortcuts; a mismatch shows none.
-        let bindings = profile_bindings(&cx.settings.profiles).unwrap_or_default();
+        let bindings = profile_bindings(&cx.settings.profiles, cx.bindings).unwrap_or_default();
         out.extend(
             cx.settings
                 .profiles
@@ -296,7 +296,7 @@ mod tests {
             vec![
                 (
                     "New Tab: Shell",
-                    None,
+                    Some("Ctrl+Shift+1"),
                     PaletteTarget::Command(Command::NewTabWith(0))
                 ),
                 (

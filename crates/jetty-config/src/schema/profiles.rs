@@ -49,7 +49,8 @@ pub struct Profile {
     pub env: BTreeMap<String, String>,
     /// Short glyph shown in menus, at most 4 characters.
     pub icon: Option<String>,
-    /// Chord that launches this profile.
+    /// Chord that launches this profile; without one, the Nth of the first nine profiles
+    /// launches with Ctrl+Shift+N ([`profile_bindings`]).
     pub shortcut: Option<String>,
     /// Opaque agent adapter id, `[a-z0-9_-]{1,64}`.
     pub agent: Option<String>,
@@ -75,12 +76,43 @@ pub fn default_profiles() -> Vec<Profile> {
     ]
 }
 
-/// Resolves each profile's `shortcut` to a chord and the profile's index.
+/// How many of the first profiles get a shortcut by place: Ctrl+Shift+1 to Ctrl+Shift+9.
+const PLACED_PROFILE_SHORTCUTS: usize = 9;
+
+/// Resolves the profiles' shortcuts to (chord, profile index): first each profile's own
+/// `shortcut`, then Ctrl+Shift+N for the Nth of the first nine profiles that has none, unless
+/// an own shortcut or one of `actions` already uses that chord (a chord taken that way is no
+/// error: the profile in that place just has no shortcut).
 ///
 /// # Errors
 /// [`ConfigError::Binding`] for an unparsable chord, a bare Ctrl+letter chord,
 /// or two profiles on the same chord.
-pub fn profile_bindings(profiles: &[Profile]) -> Result<Vec<(Chord, usize)>, ConfigError> {
+pub fn profile_bindings(
+    profiles: &[Profile],
+    actions: &[(Chord, Action)],
+) -> Result<Vec<(Chord, usize)>, ConfigError> {
+    let mut out = own_profile_bindings(profiles)?;
+    for (i, p) in profiles.iter().enumerate().take(PLACED_PROFILE_SHORTCUTS) {
+        if p.shortcut.is_some() {
+            continue;
+        }
+        let chord = Chord {
+            ctrl: true,
+            shift: true,
+            alt: false,
+            key: (i + 1).to_string(),
+        };
+        let taken =
+            out.iter().any(|(c, _)| *c == chord) || actions.iter().any(|(c, _)| *c == chord);
+        if !taken {
+            out.push((chord, i));
+        }
+    }
+    Ok(out)
+}
+
+/// Each profile's own `shortcut` as (chord, profile index).
+fn own_profile_bindings(profiles: &[Profile]) -> Result<Vec<(Chord, usize)>, ConfigError> {
     let mut out: Vec<(Chord, usize)> = Vec::new();
     for (i, p) in profiles.iter().enumerate() {
         let Some(text) = &p.shortcut else { continue };

@@ -400,13 +400,14 @@ pub fn menu_event(nav: &mut MenuNav, input: &MenuInput<'_>, ev: &Event) -> Optio
     match ev {
         Event::Key {
             key,
+            physical_key,
             pressed: true,
             repeat,
             modifiers,
-            ..
         } => {
-            let leader = crate::shortcuts::match_action(input.bindings, *key, *modifiers)
-                == Some(Action::MenuMode);
+            let leader =
+                crate::shortcuts::match_action(input.bindings, *key, *physical_key, *modifiers)
+                    == Some(Action::MenuMode);
             // A held key repeats: only the arrows act on repeats, so holding
             // the letter that opened a menu never picks its entry.
             let arrow = matches!(

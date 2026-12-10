@@ -77,6 +77,7 @@ impl OverviewState {
         }
         let Event::Key {
             key,
+            physical_key,
             pressed: true,
             modifiers,
             ..
@@ -84,7 +85,8 @@ impl OverviewState {
         else {
             return;
         };
-        if match_action(&self.exempt, *key, *modifiers) == Some(Action::OpenOverview) {
+        if match_action(&self.exempt, *key, *physical_key, *modifiers) == Some(Action::OpenOverview)
+        {
             self.effects.push(Effect::RunAction(Action::OpenOverview));
         } else if self.menu.is_some() {
             self.menu_key(*key, has_workspace);

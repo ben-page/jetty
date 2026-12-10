@@ -812,6 +812,6 @@ mod tests {
                 assert!(check_bindable(&c, &p.name).is_ok(), "{}: {text}", p.name);
             }
         }
-        assert!(crate::schema::profiles::profile_bindings(&profiles).is_ok());
+        assert!(crate::schema::profiles::profile_bindings(&profiles, &defaults).is_ok());
     }
 }

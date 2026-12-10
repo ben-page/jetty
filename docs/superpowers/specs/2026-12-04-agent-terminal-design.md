@@ -191,7 +191,7 @@ how to run it: `docs/rules/process/releasing.md`.
 - The client resolves a profile into full launch details (command, args, folder, environment) and sends them to the server; the server doesn't read or watch the settings file (owner decision). Profile commands start through the user's login shell so `claude` resolves when Jetty is launched from the desktop.
   - *Note (as built, 2026-12-09):* profiles are still resolved by the client, but `apps/server` now reads and watches `config.toml` for the server's own settings (`[status]`, `[keyboard] kitty_protocol`, `scrollback_lines`, `shell`, `[shell_integration] enabled`, and `[tray]`/`[notifications] enabled` for the helper) and hands them to `jetty-server` as `ServerConfig` and `LiveSettings`. The `jetty-server` crate itself has no `jetty-config` dependency.
 - Defined in the settings file. Each has a name, command and arguments, a starting folder (fixed, or "the current pane's folder"), environment, icon, optional shortcut, and optional agent adapter.
-- They appear in the new-tab dropdown, the command palette, and on their shortcuts.
+- They appear in the new-tab dropdown, the command palette, and on their shortcuts. Without a shortcut of its own, the Nth of the first nine profiles opens with Ctrl+Shift+N (Windows Terminal's convention). Digit chords match the key's place (the physical key), then the typed key, so they work on any layout (Ghostty does the same).
 - Ships with defaults for the user's shell and "Claude Code here."
 
 ### 7.4 Agent subsystem

@@ -169,8 +169,14 @@ Every shortcut can be remapped with `[keys]` in `config.toml`; see below.
 `move_tab_left` and `move_tab_right` take Ctrl+Shift+Left and Right from programs: nano and micro use them to select by
 word. Bind the two actions to other chords under `[keys]` to give them back.
 
-A profile can have its own shortcut (`shortcut` in `[[profiles]]`, see [settings](settings.md)). None of the built-in
-profiles has one.
+**Ctrl+Shift+1 ... Ctrl+Shift+9** open the first nine profiles in a new tab, in the order of the New Tab with Profile
+list (with the built-in profiles, Ctrl+Shift+1 is Shell and Ctrl+Shift+2 is Claude Code here). A profile can have its
+own shortcut instead (`shortcut` in `[[profiles]]`, see [settings](settings.md)); its place's chord is then free. A
+place whose chord another profile's shortcut or an action uses has none.
+
+Ctrl+Shift+2 and Ctrl+Shift+6 are how a US keyboard types Ctrl+@ (NUL; Emacs's set-mark) and Ctrl+^ (Vim's
+alternate file) in some terminals. While the second or sixth profile exists, Jetty takes the chord; Ctrl+2 and Ctrl+6
+still send those keys. To give a chord back to programs, give the profile in that place its own `shortcut`.
 
 These actions have no shortcut until you bind one: `promote_scratch`, `promote_pane`,
 `move_tab_to_new_window`, `close_window`, `quit_all`, `resize_left`, `resize_right`, `resize_up`, `resize_down`,
@@ -221,6 +227,9 @@ close_tab = "ctrl+shift+q"
 - Keys: `a` to `z`, `0` to `9`, `f1` to `f12`, `plus`, `minus`, `comma`, `equals`, `tab`, `pageup`, `pagedown`, `home`, `end`,
   `insert`, `delete`, `left`, `right`, `up`, `down`, `space`, `enter`, `escape`, `backspace`. Write the plus key as
   `ctrl+plus`.
+- `0` to `9` name a key by its place: the digit row (or keypad) key that types that digit on a US keyboard, whatever
+  your layout prints on it. So `ctrl+shift+1` works where Shift+1 types `!`, and `ctrl+alt+6` where the key types `-`
+  (AZERTY). A digit typed from another key still matches too. Letters follow your layout.
 - A bare Ctrl+letter (such as `ctrl+c`) is refused: it belongs to the program in the terminal.
 - A chord that would type needs Ctrl or Alt: letters, digits, `plus`, `minus`, `comma`, `equals`, `space`, `enter`,
   `tab`, `backspace`, `escape` and `delete` are refused alone or with Shift (`t`, `shift+a`, `shift+enter`). Function
