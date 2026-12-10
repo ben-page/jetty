@@ -26,8 +26,9 @@ use crate::latency::KeyStamps;
 use crate::router::RouterMsg;
 
 /// A client must complete the handshake (`Hello`, then `Attach`) within this
-/// time in total, however slowly it sends.
-pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// time in total, however slowly it sends (`ExitWaits::handshake` in
+/// production).
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Pause after a failed `accept` (e.g. out of file descriptors).
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// This server's version string.
@@ -52,6 +53,9 @@ struct Welcoming {
     /// How long [`close`](Self::close) waits for them
     /// ([`WELCOME_STOP_WAIT`] in production).
     wait: Duration,
+    /// How long a connection has for its whole handshake
+    /// ([`HANDSHAKE_TIMEOUT`] in production).
+    handshake: Duration,
     /// Cloned into each welcomed handshake ([`Welcomed`]); `None` once
     /// [`close`](Self::close) began. Its receiver
     /// ([`Listening::welcomed`]) then disconnects once every handshake
@@ -67,14 +71,16 @@ struct Welcomed {
 }
 
 impl Welcoming {
-    /// The fence's `wait`, and the receiver that disconnects once the
-    /// server is exiting and every welcomed handshake is done.
-    fn new(wait: Duration) -> (Self, Receiver<Infallible>) {
+    /// The fence's `wait` and each `handshake`'s deadline, and the receiver
+    /// that disconnects once the server is exiting and every welcomed
+    /// handshake is done.
+    fn new(wait: Duration, handshake: Duration) -> (Self, Receiver<Infallible>) {
         let (tx, rx) = bounded::<Infallible>(0);
         let welcoming = Self {
             exiting: AtomicBool::new(false),
             fence: RwLock::new(()),
             wait,
+            handshake,
             welcomed: Mutex::new(Some(tx)),
         };
         (welcoming, rx)
@@ -134,7 +140,8 @@ pub(crate) struct Listening {
 
 impl Listening {
     /// Starts the accept thread on `listener`; `shutdown` is what
-    /// [`stop`](Self::stop) wakes it with.
+    /// [`stop`](Self::stop) wakes it with, and each connection has
+    /// `handshake` for its whole handshake.
     ///
     /// # Errors
     /// The thread could not be started (the listener is dropped).
@@ -145,9 +152,10 @@ impl Listening {
         budget: QueueBudget,
         latency: Arc<KeyStamps>,
         shutdown: ShutdownListener,
+        handshake: Duration,
     ) -> io::Result<Self> {
         let listener = Arc::new(listener);
-        let (welcoming, welcomed) = Welcoming::new(WELCOME_STOP_WAIT);
+        let (welcoming, welcomed) = Welcoming::new(WELCOME_STOP_WAIT, handshake);
         let welcoming = Arc::new(welcoming);
         let (ended_tx, ended) = bounded::<Infallible>(0);
         let accept = thread::Builder::new().name("jetty-accept".into()).spawn({
@@ -176,7 +184,7 @@ impl Listening {
     /// A receiver that disconnects (nothing is ever sent) once listening
     /// has stopped and every handshake that sent `Welcome` before the stop
     /// has sent its window to the router (`RouterMsg::Attach`) or given up:
-    /// each gives up by its deadline ([`HANDSHAKE_TIMEOUT`]).
+    /// each gives up by its deadline (its `handshake` wait).
     pub(crate) fn welcomed(&self) -> Receiver<Infallible> {
         self.welcomed.clone()
     }
@@ -189,14 +197,17 @@ impl Listening {
     /// ([`ACCEPT_STOP_WAIT`]), the thread is left running (not joined) and
     /// the listener is kept open, its file left for the next `listen_at` to
     /// replace.
+    /// A panic in the shutdown call keeps the listener open too, and goes
+    /// on.
     pub(crate) fn stop(&mut self) {
         let Some(listener) = self.listener.take() else {
             return;
         };
+        let held = KeptUnlessReleased(Some(listener));
         self.welcoming.close();
-        if let Err(e) = (self.shutdown)(&listener) {
+        if let Err(e) = held.0.as_deref().map_or(Ok(()), self.shutdown) {
             tracing::error!(error = %e, "could not stop the accept loop; leaving it running");
-            keep_open(listener);
+            held.keep_open();
             return;
         }
         match self.ended.recv_timeout(self.accept_wait) {
@@ -209,11 +220,11 @@ impl Listening {
                     tracing::error!("the accept thread panicked");
                 }
                 // The last handle: this removes the socket file.
-                drop(listener);
+                drop(held.release());
             }
             Err(RecvTimeoutError::Timeout) => {
                 tracing::error!("the accept thread did not stop; leaving it running");
-                keep_open(listener);
+                held.keep_open();
             }
         }
     }
@@ -224,6 +235,38 @@ impl Drop for Listening {
     /// containment, or never started) still stops here.
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// [`Listening::stop`]'s handle on the listener. Dropped without
+/// [`release`](Self::release), which only a panic unwinding `stop` does (in
+/// the shutdown call), it keeps the listener open ([`keep_open`]), as a
+/// failed shutdown does: else the accept thread could hold the last handle
+/// and remove a newer server's socket file when it ends.
+struct KeptUnlessReleased(Option<Arc<Listener>>);
+
+impl KeptUnlessReleased {
+    /// The handle, for `stop` to drop.
+    fn release(mut self) -> Option<Arc<Listener>> {
+        self.0.take()
+    }
+
+    /// Keeps the listener open until the process exits.
+    fn keep_open(self) {
+        if let Some(l) = self.release() {
+            keep_open(l);
+        }
+    }
+}
+
+impl Drop for KeptUnlessReleased {
+    fn drop(&mut self) {
+        if let Some(l) = self.0.take() {
+            if thread::panicking() {
+                tracing::error!("stopping the accept loop panicked; leaving it running");
+            }
+            keep_open(l);
+        }
     }
 }
 
@@ -277,7 +320,8 @@ fn accept_loop(
     }
 }
 
-/// Checks the peer, expects `Hello` within [`HANDSHAKE_TIMEOUT`], answers
+/// Checks the peer, expects `Hello` within its handshake wait
+/// ([`HANDSHAKE_TIMEOUT`]), answers
 /// `Welcome` (none once the server is exiting) or `Incompatible`, expects
 /// `Attach` within the same deadline, then hands the client to
 /// [`client::start`]. Any failure drops the connection.
@@ -298,7 +342,7 @@ fn handshake(
     let shared = SharedStream::new(stream);
     // One deadline for the whole handshake: every read, however it is
     // split, ends by then.
-    shared.set_deadline(Some(Instant::now() + HANDSHAKE_TIMEOUT));
+    shared.set_deadline(Some(Instant::now() + welcoming.handshake));
     let mut reader = FrameReader::new(shared.clone());
     let mut writer = shared.clone();
     let hello = match reader.read_msg::<ClientMsg>() {
@@ -387,7 +431,7 @@ mod tests {
     fn no_welcome_once_closed_and_close_waits_for_one_being_written() {
         // A wait no test outlasts: `close` waits for the writer however
         // slowly it runs.
-        let (welcoming, _welcomed) = Welcoming::new(Duration::from_secs(600));
+        let (welcoming, _welcomed) = Welcoming::new(Duration::from_secs(600), HANDSHAKE_TIMEOUT);
         let welcoming = Arc::new(welcoming);
         assert_eq!(welcoming.welcome(|| 1).map(|(r, _)| r), Some(1));
 
@@ -438,7 +482,7 @@ mod tests {
     /// and every handshake welcomed before that is done.
     #[test]
     fn the_welcomed_receiver_waits_for_every_welcomed_handshake() {
-        let (welcoming, welcomed) = Welcoming::new(Duration::from_secs(600));
+        let (welcoming, welcomed) = Welcoming::new(Duration::from_secs(600), HANDSHAKE_TIMEOUT);
         let ((), held) = welcoming.welcome(|| ()).expect("welcomed");
         welcoming.close();
         assert!(
@@ -459,16 +503,20 @@ mod tests {
         Ok(())
     }
 
+    fn panicking_shutdown(_listener: &Listener) -> io::Result<()> {
+        panic!("injected: the shutdown call panicked")
+    }
+
     fn refuse(_listener: &Listener) -> io::Result<()> {
         Err(io::Error::other(
             "injected: the listener cannot be shut down",
         ))
     }
 
-    /// The accept thread could not be stopped (`shutdown` fails, or it does
-    /// not end within its wait): `stop` returns, a new server takes the
-    /// path, and when the old thread ends at last it does not remove the new
-    /// server's socket file.
+    /// The accept thread could not be stopped (`shutdown` fails or panics,
+    /// or the thread does not end within its wait): `stop` returns (or its
+    /// panic goes on), a new server takes the path, and when the old thread
+    /// ends at last it does not remove the new server's socket file.
     fn an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(
         shutdown: ShutdownListener,
     ) {
@@ -481,6 +529,7 @@ mod tests {
             QueueBudget::default(),
             Arc::new(KeyStamps::new(false)),
             shutdown,
+            HANDSHAKE_TIMEOUT,
         )
         .expect("listening");
         // Not waited for: the thread is still blocked in `accept`.
@@ -489,7 +538,8 @@ mod tests {
         let old = Arc::clone(l.listener.as_ref().expect("listening"));
         let (stopped_tx, stopped) = bounded(1);
         thread::spawn(move || {
-            l.stop();
+            // A panicking shutdown's panic goes on; the test still reads `l`.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.stop()));
             let _ = stopped_tx.send(l);
         });
         let l = stopped
@@ -520,6 +570,11 @@ mod tests {
     #[test]
     fn a_listener_that_cannot_be_shut_down_is_kept_open() {
         an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(refuse);
+    }
+
+    #[test]
+    fn a_shutdown_that_panics_keeps_the_listener_open() {
+        an_accept_thread_that_outlives_the_stop_leaves_a_new_servers_file(panicking_shutdown);
     }
 
     #[test]

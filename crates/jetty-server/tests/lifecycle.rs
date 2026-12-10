@@ -390,7 +390,15 @@ fn a_server_no_client_reaches_exits_on_its_own() {
 /// end-of-file.
 #[test]
 fn a_window_welcomed_before_the_exit_decision_is_told_it_is_closed() {
-    let mut server = TestServer::start();
+    // A handshake wait no test outlasts: the late window's handshake does
+    // not run out while Quit All is handled, however loaded the machine.
+    let mut server = TestServer::start_with_waits(
+        |_| {},
+        ExitWaits {
+            handshake: HELD,
+            ..ExitWaits::default()
+        },
+    );
     let (mut c, _) = attach(&server);
     let late = server.raw_stream();
     set_read_timeout(&late, Some(LIVENESS)).expect("timeout");

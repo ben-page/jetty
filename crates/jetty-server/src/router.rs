@@ -309,6 +309,9 @@ pub(crate) struct Router {
     stopped: HashSet<TerminalId>,
     /// Starts a closing window's watchdog (see `exit`).
     spawn_watchdog: exit::SpawnThread,
+    /// How long the exit waits for windows welcomed before it
+    /// (`ExitWaits::handshake`; see `exit`).
+    welcomed_wait: Duration,
 }
 
 fn now_unix() -> u64 {
@@ -397,6 +400,7 @@ impl Router {
             preview_holds: HashMap::new(),
             stopped: HashSet::new(),
             spawn_watchdog: exit::spawn_thread,
+            welcomed_wait: waits.handshake,
         })
     }
 

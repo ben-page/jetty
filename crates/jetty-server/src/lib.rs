@@ -49,6 +49,7 @@ pub use client::QueueBudget;
 pub use copy::MAX_SELECTION_BYTES;
 pub use error::ServerError;
 pub use helper::{HelperEnd, HelperExit, HelperLauncher};
+pub use listener::HANDSHAKE_TIMEOUT;
 pub use persist::STORE_WAIT;
 pub use router::{AgentEvents, NoAgents};
 
@@ -154,6 +155,10 @@ pub struct ExitWaits {
     /// ([`NO_CLIENT_EXIT`]). Then, holding no terminals, it exits as when
     /// its last client and terminal are gone.
     pub no_client: Duration,
+    /// How long a connection has for its whole handshake
+    /// ([`HANDSHAKE_TIMEOUT`]). After the exit decision, the server waits
+    /// at most this long for windows welcomed before it, to close them.
+    pub handshake: Duration,
 }
 
 /// How long a server that no client has reached (a window, the tray helper,
@@ -166,6 +171,7 @@ impl Default for ExitWaits {
         Self {
             store: STORE_WAIT,
             no_client: NO_CLIENT_EXIT,
+            handshake: HANDSHAKE_TIMEOUT,
         }
     }
 }
@@ -299,12 +305,19 @@ fn run_inner(
     )?;
     // The router stops it once it decides to exit; dropped with the router
     // if that thread never starts.
-    let listening =
-        listener::Listening::start(listener, tx, epoch, queue_budget, latency, stop_accepting)
-            .map_err(|source| ServerError::Thread {
-                what: "accept",
-                source,
-            })?;
+    let listening = listener::Listening::start(
+        listener,
+        tx,
+        epoch,
+        queue_budget,
+        latency,
+        stop_accepting,
+        waits.handshake,
+    )
+    .map_err(|source| ServerError::Thread {
+        what: "accept",
+        source,
+    })?;
     thread::Builder::new()
         .name("jetty-router".into())
         .spawn(move || state.run(listening))

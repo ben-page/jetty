@@ -241,17 +241,27 @@ pub(super) fn router_with(spawner: Arc<dyn TerminalSpawner>, waits: crate::ExitW
 
 /// A router of `cfg`, with the exit path's `waits`.
 pub(super) fn router_of(cfg: ServerConfig, waits: crate::ExitWaits) -> Router {
+    router_and_inbox(cfg, waits).0
+}
+
+/// A router of `cfg`, with the exit path's `waits`, and a sender into its
+/// inbox.
+pub(super) fn router_and_inbox(
+    cfg: ServerConfig,
+    waits: crate::ExitWaits,
+) -> (Router, crossbeam_channel::Sender<super::RouterMsg>) {
     let (tx, rx) = unbounded();
-    Router::new(
+    let r = Router::new(
         cfg,
         Instant::now(),
         rx,
-        tx,
+        tx.clone(),
         never(),
         Arc::new(crate::latency::KeyStamps::new(false)),
         waits,
     )
-    .expect("router")
+    .expect("router");
+    (r, tx)
 }
 
 #[cfg(test)]

@@ -14,9 +14,11 @@
 //! instead of leaving it to end-of-file. This covers every exit path,
 //! including the natural one where the last window closed in the turn that
 //! decided to exit. A handshake that had not sent `Welcome` by the stop
-//! sends none: its client sees end-of-file before `Welcome` and starts a new
-//! server, which is how a connection mid-handshake at the no-client
-//! deadline (below) ends.
+//! sends none: its client, already connected, sees end-of-file before
+//! `Welcome` and its window shows that the server stopped, with Reconnect.
+//! That is how a connection mid-handshake at the no-client deadline (below)
+//! ends; the window between its connect and the stop is milliseconds
+//! wide.
 //!
 //! A server is started for a client. One that no client reaches within its
 //! wait (`ExitWaits::no_client`; its launch gave up or died) and that holds
@@ -36,14 +38,11 @@ use jetty_protocol::ServerMsg;
 use super::panics::contained;
 use super::{Router, RouterMsg};
 use crate::client::ClientLink;
-use crate::listener::{HANDSHAKE_TIMEOUT, Listening};
+use crate::listener::Listening;
 
 /// How long a closing client gets to read its last message before the
 /// connection is cut.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-/// How long the router waits, after the stop, for handshakes welcomed before
-/// it: each gives up by its own deadline, at most this long after it began.
-const WELCOMED_WAIT: Duration = HANDSHAKE_TIMEOUT;
 
 /// Starts a named thread running `f`: [`spawn_thread`] in production; a
 /// test injects its failure.
@@ -88,8 +87,10 @@ impl Router {
     /// panicked.
     pub(super) fn finish_exit(&mut self) -> bool {
         // Already done on the Quit All, shutdown and panic paths;
-        // idempotent. A panic leaves only the listener half-stopped; the
-        // steps below read nothing of it but its welcomed receiver.
+        // idempotent. A panic in it keeps the listener open (see
+        // `Listening::stop`); the steps below read nothing of it but its
+        // welcomed receiver, which `close` has let go of before the call
+        // that can panic.
         let mut clean = contained("stopping listening", || self.stop_listening()).is_some();
         // A panic leaves a window welcomed before the stop unclosed (it gets
         // end-of-file) and the inbox unread: nothing reads it after this.
@@ -133,15 +134,21 @@ impl Router {
     }
 
     /// After the stop, closes with `WindowClosed` every window whose
-    /// handshake sent `Welcome` before it: waits, at most
-    /// [`WELCOMED_WAIT`], until each such handshake has sent its `Attach`
-    /// or given up (`Listening::welcomed`), then closes each `Attach` in the
-    /// inbox. Every other message is dropped: the router handles none after
-    /// its exit decision.
+    /// handshake sent `Welcome` before it: waits, at most its handshake
+    /// wait (each such handshake gives up by then), until each has sent its
+    /// `Attach` or given up (`Listening::welcomed`), then closes each
+    /// `Attach` in the inbox. Every other message is dropped: the router
+    /// handles none after its exit decision.
     pub(super) fn close_welcomed(&mut self) {
         if let Some(welcomed) = self.listening.as_ref().map(Listening::welcomed) {
-            let deadline = Instant::now() + WELCOMED_WAIT;
+            let deadline = Instant::now() + self.welcomed_wait;
             loop {
+                // `default` fires only while nothing is ready: a busy inbox
+                // would hold the router past the wait without this check.
+                if Instant::now() >= deadline {
+                    tracing::warn!("a welcomed handshake did not finish in time; going on");
+                    break;
+                }
                 select! {
                     recv(self.rx) -> m => match m {
                         Ok(m) => self.close_attach(m),
@@ -151,10 +158,8 @@ impl Router {
                     // Disconnected (nothing is ever sent): every welcomed
                     // handshake is done, its `Attach` sent first.
                     recv(welcomed) -> _ => break,
-                    default(deadline.saturating_duration_since(Instant::now())) => {
-                        tracing::warn!("a welcomed handshake did not finish in time; going on");
-                        break;
-                    }
+                    // Checked at the top of the loop.
+                    default(deadline.saturating_duration_since(Instant::now())) => {}
                 }
             }
         }
@@ -355,6 +360,7 @@ mod tests {
                 crate::QueueBudget::default(),
                 Arc::new(crate::latency::KeyStamps::new(false)),
                 jetty_platform::shutdown_listener,
+                crate::HANDSHAKE_TIMEOUT,
             )
             .expect("listening"),
         );
@@ -419,6 +425,7 @@ mod tests {
                     crate::QueueBudget::default(),
                     Arc::new(crate::latency::KeyStamps::new(false)),
                     jetty_platform::shutdown_listener,
+                    crate::HANDSHAKE_TIMEOUT,
                 )
                 .expect("listening"),
             );
@@ -474,6 +481,7 @@ mod tests {
             crate::QueueBudget::default(),
             Arc::new(crate::latency::KeyStamps::new(false)),
             panicking_shutdown,
+            crate::HANDSHAKE_TIMEOUT,
         )
         .expect("listening");
 
@@ -490,6 +498,71 @@ mod tests {
             .collect();
         assert_eq!(killed, [1, 1], "every terminal was told to end once");
         assert!(reported, "the router returned, reporting the panic");
+    }
+
+    /// A handshake that was welcomed and never sends `Attach` holds the
+    /// exit's wait open, and the inbox never empties: the router still goes
+    /// on once its wait is over.
+    #[test]
+    fn a_busy_inbox_does_not_hold_the_exit_past_its_wait() {
+        let waits = crate::ExitWaits {
+            handshake: Duration::ZERO,
+            ..crate::ExitWaits::default()
+        };
+        let (mut r, inbox) = test_support::router_and_inbox(test_support::config(), waits);
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("s.sock");
+        r.listening = Some(
+            crate::listener::Listening::start(
+                jetty_platform::listen_at(&path).expect("listen"),
+                crossbeam_channel::unbounded().0,
+                Instant::now(),
+                crate::QueueBudget::default(),
+                Arc::new(crate::latency::KeyStamps::new(false)),
+                jetty_platform::shutdown_listener,
+                // Its handshakes outlast the test.
+                LIVENESS * 30,
+            )
+            .expect("listening"),
+        );
+        // Welcomed, and never sends `Attach`.
+        let late = jetty_platform::connect_at(&path).expect("connect");
+        jetty_protocol::write_msg(
+            &mut &late,
+            &jetty_protocol::ClientMsg::Hello {
+                proto: jetty_protocol::PROTO_VERSION,
+                client_version: "test".into(),
+            },
+        )
+        .expect("send Hello");
+        assert!(
+            matches!(
+                jetty_protocol::FrameReader::new(&late).read_msg::<ServerMsg>(),
+                Ok(Some(ServerMsg::Welcome { .. }))
+            ),
+            "welcomed"
+        );
+        r.stop_listening();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spam = thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = inbox.send(RouterMsg::ClientGone(WindowId::from(9)));
+                    thread::yield_now();
+                }
+            }
+        });
+
+        let (tx, rx) = bounded(1);
+        thread::spawn(move || {
+            r.close_welcomed();
+            let _ = tx.send(());
+        });
+        let returned = rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = spam.join();
+        assert!(returned, "a busy inbox held the router past its wait");
     }
 
     fn no_thread(_name: String, _f: Box<dyn FnOnce() + Send>) -> io::Result<()> {

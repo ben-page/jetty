@@ -213,7 +213,10 @@ impl Router {
         if contained("containing a panic", || self.contain(blame, panic)) == Some(true) {
             return true;
         }
-        self.stop_listening();
+        // Before anything is closed (see `exit`). A panic in it keeps the
+        // listener open (see `Listening::stop`) and touches nothing else, so
+        // ending everything still runs on what the first panic left.
+        contained("stopping listening after a panic", || self.stop_listening());
         self.end_after_panic();
         false
     }
@@ -535,6 +538,45 @@ mod tests {
             !r.model.recently_closed().is_empty(),
             "the session was recorded"
         );
+    }
+
+    fn panicking_shutdown(_listener: &jetty_platform::Listener) -> std::io::Result<()> {
+        panic!("injected: stopping the accept loop panicked")
+    }
+
+    /// Stopping the listener after a panic panics too: the router still
+    /// ends everything and closes every window, rather than the panic
+    /// escaping past the exit's kills.
+    #[test]
+    fn a_panic_while_stopping_listening_after_a_panic_still_ends_everything() {
+        let mut r = test_support::router_with(
+            Arc::new(test_support::IdleSpawner),
+            crate::ExitWaits::default(),
+        );
+        let dir = tempfile::tempdir().expect("dir");
+        r.listening = Some(
+            crate::listener::Listening::start(
+                jetty_platform::listen_at(&dir.path().join("s.sock")).expect("listen"),
+                crossbeam_channel::unbounded().0,
+                std::time::Instant::now(),
+                crate::QueueBudget::default(),
+                Arc::new(crate::latency::KeyStamps::new(false)),
+                panicking_shutdown,
+                crate::HANDSHAKE_TIMEOUT,
+            )
+            .expect("listening"),
+        );
+        let (link, _guard) = test_support::link(WindowId::from(1), AttachTo::Default);
+        r.attach(link);
+        let first: Box<dyn Any + Send> = Box::new("the first panic");
+
+        let went_on = panic::catch_unwind(AssertUnwindSafe(|| r.after_panic(None, &*first)));
+
+        assert!(
+            matches!(went_on, Ok(false)),
+            "the panic escaped, or the router went on"
+        );
+        assert!(r.clients.is_empty(), "every window was closed");
     }
 
     /// Loads `recent`, and records every list saved.
