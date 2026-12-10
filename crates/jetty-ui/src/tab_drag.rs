@@ -26,8 +26,8 @@ pub const ENTER_SLACK: Duration = Duration::from_millis(500);
 /// What releasing a dragged tab means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Release {
-    /// Released on the tab bar: a move within the bar (egui's drag and drop
-    /// does it).
+    /// Released on the tab bar: a move within the bar (the tab bar does it,
+    /// by [`insert_index`]).
     Reorder,
     /// Released outside the window: offer the tab to the other windows.
     Outside,

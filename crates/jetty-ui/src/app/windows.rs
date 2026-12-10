@@ -264,10 +264,12 @@ impl ClientApp {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    /// From `chrome`, after the tab bar (whose reorder has taken the drag
-    /// payload if the tab was dropped on another tab): in the frame a
-    /// dragged tab is released, a release outside the window offers it to
-    /// the other windows. `tab_bar` is where the bar was drawn.
+    /// From `chrome`, after the tab bar (which has taken the drag payload if
+    /// the tab was dropped on it, and placed the tab by
+    /// [`insert_index`], as [`Self::claim_dropped_tab`] places a tab from
+    /// another window): in the frame a dragged tab is released, a release
+    /// outside the window offers it to the other windows. `tab_bar` is where
+    /// the bar was drawn.
     pub(super) fn tab_bar_drawn(&self, tab_bar: Rect) {
         let Some(drag) = DragAndDrop::payload::<TabDrag>(&self.ctx) else {
             return;

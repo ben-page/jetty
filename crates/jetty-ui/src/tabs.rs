@@ -1,8 +1,10 @@
 //! The tab bar: row layout (pure, tested) and the egui widget.
 //!
-//! Click selects a tab, middle-click closes it, dragging one onto another
-//! moves it there, right-click opens the tab menu, "+ New" opens a new tab with
-//! the default profile, and "▾" beside it lists the profiles (see
+//! Click selects a tab, middle-click closes it, a tab dropped on the bar
+//! goes before or after the tab under the pointer by the half hit, or last
+//! when dropped beside every row (see [`crate::tab_drag::insert_index`]),
+//! right-click opens the tab menu, "+ New" opens a new tab with the default
+//! profile, and "▾" beside it lists the profiles (see
 //! [`crate::new_button`]).
 //! A tab dragged out of the window carries a [`TabDrag`] payload; the app
 //! decides what its release means (see [`crate::tab_drag`]).
@@ -20,6 +22,7 @@ use crate::menus::{Command, PanelItem, tab_menu};
 use crate::new_button::{NewShortcuts, button_width, new_button};
 use crate::profiles::ProfileLabel;
 use crate::status::{Marker, marker};
+use crate::tab_drag::insert_index;
 use crate::workspaces::SwitcherEntry;
 
 /// Tab height, in points.
@@ -281,7 +284,37 @@ pub fn tab_bar(
     } else {
         draw_rows(ui);
     }
+    // The bar: its full width, the height its rows took.
+    let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.min_rect().y_range());
+    if let Some(c) = released_drop(ui.ctx(), tabs, tab_rects, area) {
+        picked = Some(c);
+    }
     TabBarResponse { picked }
+}
+
+/// In the frame a dragged tab is released on the tab bar (`area`), takes
+/// the drag payload and says where the tab goes: by
+/// [`insert_index`] among this frame's `tab_rects`, the rule a tab dropped
+/// from another window follows (see [`drop_command`]). A release elsewhere
+/// leaves the payload to the app (see [`crate::tab_drag`]).
+fn released_drop(
+    ctx: &egui::Context,
+    tabs: &[TabView],
+    tab_rects: &[Rect],
+    area: Rect,
+) -> Option<Command> {
+    let pos = ctx.input(|i| {
+        i.pointer
+            .any_released()
+            .then(|| i.pointer.latest_pos())
+            .flatten()
+    })?;
+    if !area.contains(pos) {
+        return None;
+    }
+    let drag = egui::DragAndDrop::payload::<TabDrag>(ctx)?;
+    egui::DragAndDrop::clear_payload(ctx);
+    drop_command(tabs, drag.tab, insert_index(tab_rects, pos))
 }
 
 /// Forgets a tab drag whose release was lost. egui ends a drag only on a
@@ -448,11 +481,20 @@ fn tab_widget_id(tab: TabId) -> egui::Id {
     egui::Id::unique(("jetty-tab", tab))
 }
 
-/// What dropping the dragged tab `dragged` on the tab at index `to` does:
-/// it moves the dragged tab from its index in `tabs`, this frame's list. A
-/// tab dropped on itself, or one no longer in the list, moves nothing.
-fn drop_command(tabs: &[TabView], dragged: TabId, to: usize) -> Option<Command> {
+/// What dropping the dragged tab `dragged` in the gap `gap` of `tabs`
+/// (this frame's list, counted before the tab leaves it, as
+/// [`insert_index`] counts) does: it moves the tab from its index in
+/// `tabs`. The server's `MoveTab` removes the tab at `from`, then inserts it
+/// at `to`, so a gap past the tab is one less; no gap (beside every row)
+/// is the end. A drop in either gap beside the tab, or of a tab no longer in
+/// the list, moves nothing.
+fn drop_command(tabs: &[TabView], dragged: TabId, gap: Option<usize>) -> Option<Command> {
     let from = tabs.iter().position(|t| t.id == dragged)?;
+    let to = match gap {
+        Some(g) if g > from => g - 1,
+        Some(g) => g,
+        None => tabs.len() - 1,
+    };
     (from != to).then_some(Command::MoveTab { from, to })
 }
 
@@ -492,11 +534,6 @@ fn draw_tab(
         picked = Some(Command::CloseTab(tab.index));
     }
     resp.dnd_set_drag_payload(TabDrag { tab: tab.id });
-    if let Some(drag) = resp.dnd_release_payload::<TabDrag>()
-        && let Some(c) = drop_command(tab.tabs, drag.tab, tab.index)
-    {
-        picked = Some(c);
-    }
     if resp
         .dnd_hover_payload::<TabDrag>()
         .is_some_and(|d| d.tab != tab.id)
@@ -916,11 +953,29 @@ mod tests {
         picked.into_iter().flatten().collect()
     }
 
+    /// A point on the left half of `tab`, a quarter of its width in.
+    fn front(tab: Rect) -> egui::Pos2 {
+        tab.left_center() + vec2(tab.width() / 4.0, 0.0)
+    }
+
+    /// A point on the right half of `tab`, a quarter of its width in.
+    fn back(tab: Rect) -> egui::Pos2 {
+        tab.right_center() - vec2(tab.width() / 4.0, 0.0)
+    }
+
+    /// Drags tab `from` of `list` and drops it at `at`; returns the
+    /// commands given.
+    fn drop_at(bar: &mut Bar, list: &[TabView], from: usize, at: egui::Pos2) -> Vec<Command> {
+        let mut picked = start_drag(bar, list, from, at);
+        picked.extend(release(bar, list, at));
+        commands(picked)
+    }
+
     #[test]
     fn a_drop_moves_the_dragged_tab_after_an_earlier_tab_closes() {
         let all = five_tabs();
         let mut bar = bar_of(&all);
-        let first = bar.rects[0].center();
+        let first = front(bar.rects[0]);
         let mut picked = start_drag(&mut bar, &all, 3, first);
         // Tab 1's shell exits before the release: the dragged tab (id 3)
         // is now at index 2, and the other "zsh" (id 4) at index 3.
@@ -935,7 +990,7 @@ mod tests {
     fn a_drop_moves_the_dragged_tab_after_a_tab_is_inserted_before_it() {
         let all = five_tabs();
         let mut bar = bar_of(&all);
-        let first = bar.rects[0].center();
+        let first = front(bar.rects[0]);
         let mut picked = start_drag(&mut bar, &all, 3, first);
         // Promote Pane to Tab inserts a "zsh" tab (id 9) first: the dragged
         // tab is now at index 4, and the drop lands on the new tab.
@@ -943,7 +998,7 @@ mod tests {
         inserted.insert(0, tabs(&["zsh"]).remove(0));
         inserted[0].id = TabId::from(9);
         picked.push(bar.step(&inserted, Vec::new()));
-        let onto = bar.rects[0].center();
+        let onto = front(bar.rects[0]);
         picked.extend(release(&mut bar, &inserted, onto));
         assert_eq!(commands(picked), vec![Command::MoveTab { from: 4, to: 0 }]);
     }
@@ -994,16 +1049,81 @@ mod tests {
         // A release that does arrive, with the next press in the same frame,
         // is still a drop.
         let mut bar = bar_of(&all);
-        let front = bar.rects[0].left_center() + vec2(bar.rects[0].width() / 4.0, 0.0);
-        let mut picked = start_drag(&mut bar, &all, 3, front);
+        let at = front(bar.rects[0]);
+        let mut picked = start_drag(&mut bar, &all, 3, at);
         picked.push(bar.step(
             &all,
             vec![
-                button(front, egui::PointerButton::Primary, false),
-                button(front, egui::PointerButton::Primary, true),
+                button(at, egui::PointerButton::Primary, false),
+                button(at, egui::PointerButton::Primary, true),
             ],
         ));
         assert_eq!(commands(picked), vec![Command::MoveTab { from: 3, to: 0 }]);
+    }
+
+    #[test]
+    fn a_same_window_drop_lands_by_the_half_hit() {
+        // The server's MoveTab removes the tab at `from`, then inserts it at
+        // `to`: the gap a drop hits counts one less past the dragged tab.
+        let all = five_tabs();
+        let mut bar = bar_of(&all);
+        assert_eq!(bar.rows().len(), 1, "five tabs fit one row");
+        let r = bar.rects.clone();
+        let mv = |from, to| vec![Command::MoveTab { from, to }];
+        let none = Vec::<Command>::new();
+        // Before or after a tab by the half hit.
+        assert_eq!(drop_at(&mut bar, &all, 3, back(r[0])), mv(3, 1));
+        assert_eq!(drop_at(&mut bar, &all, 3, front(r[0])), mv(3, 0));
+        assert_eq!(drop_at(&mut bar, &all, 1, front(r[3])), mv(1, 2));
+        assert_eq!(drop_at(&mut bar, &all, 1, back(r[3])), mv(1, 3));
+        // On the dragged tab itself, either half: no move.
+        assert_eq!(drop_at(&mut bar, &all, 2, front(r[2])), none, "own front");
+        assert_eq!(drop_at(&mut bar, &all, 2, back(r[2])), none, "own back");
+        // On a neighbour's near half: the gap beside the dragged tab.
+        assert_eq!(drop_at(&mut bar, &all, 2, back(r[1])), none, "left near");
+        assert_eq!(drop_at(&mut bar, &all, 2, front(r[3])), none, "right near");
+        // The bar's empty space, past the last tab: to the end.
+        let past = pos2(r[4].right() + 150.0, r[4].center().y);
+        assert_eq!(drop_at(&mut bar, &all, 1, past), mv(1, 4), "past the end");
+        assert_eq!(drop_at(&mut bar, &all, 4, past), none, "already last");
+        // Off the bar, the release is the app's (a drag out, or a cancel):
+        // beside the window at a row's height, and over the panes.
+        let beside = pos2(-5.0, r[0].center().y);
+        assert_eq!(drop_at(&mut bar, &all, 3, beside), none, "outside");
+        let below = pos2(r[0].center().x, 300.0);
+        assert_eq!(drop_at(&mut bar, &all, 3, below), none, "over the panes");
+
+        // Wrapped rows (Wrap style): the ten titles take more than one row.
+        let ten = tabs(&TITLES);
+        let mut bar = bar_of(&ten);
+        let rows = bar.rows();
+        assert!(
+            rows.len() > 1,
+            "the bar must wrap for this to mean anything"
+        );
+        let r = bar.rects.clone();
+        let (end0, start1) = (rows[0][rows[0].len() - 1], rows[1][0]);
+        assert_eq!(start1, end0 + 1);
+        // The second row's first tab, front half: before it.
+        assert_eq!(
+            drop_at(&mut bar, &ten, 0, front(r[start1])),
+            mv(0, start1 - 1)
+        );
+        assert_eq!(drop_at(&mut bar, &ten, 9, front(r[start1])), mv(9, start1));
+        // The first row's last tab, back half: the same gap.
+        assert_eq!(drop_at(&mut bar, &ten, 0, back(r[end0])), mv(0, end0));
+        // Between the rows, on no row of tabs: to the end.
+        let (above, below) = (r[end0].bottom(), r[start1].top());
+        assert!(
+            above < below,
+            "the rows must have a gap for this to mean anything"
+        );
+        let between = pos2(r[start1].center().x, f32::midpoint(above, below));
+        assert_eq!(
+            drop_at(&mut bar, &ten, 0, between),
+            mv(0, 9),
+            "between rows"
+        );
     }
 
     /// Right-clicks tab `index` of `list` and draws its menu; returns what
