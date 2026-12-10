@@ -59,7 +59,7 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
 
     for root in a.file_roots() {
         assert!(
-            root.starts_with('/'),
+            std::path::Path::new(&root).is_absolute(),
             "file_roots must be absolute folders: {root:?}"
         );
     }
@@ -131,7 +131,8 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
 }
 
 /// Asserts that an adapter's integration meets its contract: `global_integration` answers the
-/// same on every call, `apply_integration` refuses unparsable bytes, what it returns has the
+/// same on every call, `apply_integration` refuses unparsable bytes, and (while a global
+/// integration is offered) accepts an absent file and its own output, and what it returns has the
 /// integration (`integration_present`), and `reduce_hook` answers empty, garbage, non-object and
 /// largest payloads with nothing or one JSON object on one line.
 fn integration_conformance(i: &dyn AgentIntegration) {
@@ -148,11 +149,12 @@ fn integration_conformance(i: &dyn AgentIntegration) {
         "apply_integration must refuse unparsable input"
     );
     let mut current: Option<Vec<u8>> = None;
-    for _ in 0..2 {
+    // An adapter with no global integration to offer may refuse to apply it.
+    for _ in 0..(if first.is_some() { 2 } else { 0 }) {
         // Absent, then the integration's own output applied again.
-        let Ok(applied) = i.apply_integration(current.as_deref()) else {
-            break;
-        };
+        let applied = i.apply_integration(current.as_deref()).unwrap_or_else(|e| {
+            panic!("apply_integration must accept an absent file and its own output: {e}")
+        });
         assert!(
             i.integration_present(Some(&applied)),
             "the output of apply_integration must satisfy integration_present"
@@ -398,6 +400,8 @@ mod tests {
         UnsteadyIntegration,
         /// `apply_integration` returns contents `integration_present` does not accept.
         AppliesWithoutPresence,
+        /// `apply_integration` always fails, though a global integration is offered.
+        AppliesNothing,
         /// `reduce_hook` returns its input as is, which need not be one JSON object.
         ReducesToNonObject,
         /// `file_roots` names a relative folder.
@@ -488,6 +492,9 @@ mod tests {
             current.is_some_and(|c| c.split(|&b| b == b'\n').any(|line| line == MARK))
         }
         fn apply_integration(&self, current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
+            if self.flaw == Flaw::AppliesNothing {
+                return Err(IntegrationError::Unparsable("never applies".into()));
+            }
             let current = current.unwrap_or_default();
             if self.flaw != Flaw::AcceptsGarbageIntegration && current.contains(&b' ') {
                 return Err(IntegrationError::Unparsable("not one word per line".into()));
@@ -542,6 +549,12 @@ mod tests {
     #[should_panic(expected = "integration_present")]
     fn applying_without_presence_fails_conformance() {
         adapter_conformance(&flawed(Flaw::AppliesWithoutPresence), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "must accept an absent file")]
+    fn an_apply_that_always_fails_fails_conformance() {
+        adapter_conformance(&flawed(Flaw::AppliesNothing), &[]);
     }
 
     #[test]

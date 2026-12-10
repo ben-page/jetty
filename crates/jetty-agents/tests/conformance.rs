@@ -58,3 +58,12 @@ fn claude_code_adapter_conforms() {
     });
     adapter_conformance(&adapter, &samples());
 }
+
+#[test]
+fn claude_code_adapter_without_a_hook_command_conforms() {
+    let adapter = ClaudeCodeAdapter::new(ClaudeConfig {
+        config_dir: PathBuf::from("/no/such/.claude"),
+        hook_command: Vec::new(),
+    });
+    adapter_conformance(&adapter, &samples());
+}
