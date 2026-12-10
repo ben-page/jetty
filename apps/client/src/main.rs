@@ -43,6 +43,10 @@
 //!   bar, padding and the font's cell size. Afterwards the window resizes
 //!   freely.
 //!
+//! The process exits non-zero when the window closed because its GPU device was lost (the
+//! terminals stay on the server; a new window shows them), or when a `--screenshot` run saved no
+//! screenshot.
+//!
 //! Log level: `JETTY_LOG` (`error`, `warn`, `info`, `debug`, `trace`; default
 //! `warn`). Terminal content is never logged.
 //!
@@ -68,7 +72,7 @@ use jetty_persist::JsonClientStateStore;
 use jetty_protocol::{AttachTo, ClientEnv, OverviewRequest};
 use jetty_ui::{
     AppOptions, ClientApp, Handoff, OpenWindow, PreConnected, ProfileSource, Screenshot,
-    StartServer, WindowLaunch, WindowTarget, WorkspaceSource, native_options,
+    StartServer, WindowFailure, WindowLaunch, WindowTarget, WorkspaceSource, native_options,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -415,6 +419,16 @@ fn screenshot_exit(asked: bool, taken: &AtomicBool) -> ExitCode {
     }
 }
 
+/// The exit code once the window has closed: a failure when the window failed (its GPU device was
+/// lost, see `WindowFailure`), else the `--screenshot` result.
+fn window_exit(window_failed: bool, screenshot: ExitCode) -> ExitCode {
+    if window_failed {
+        ExitCode::FAILURE
+    } else {
+        screenshot
+    }
+}
+
 fn main() -> anyhow::Result<ExitCode> {
     let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
     init_tracing(latency_trace);
@@ -450,6 +464,7 @@ fn main() -> anyhow::Result<ExitCode> {
         after,
         save: screenshot_saver(path, screenshot_taken.clone()),
     });
+    let failure = WindowFailure::default();
     let options = AppOptions {
         settings_path,
         settings,
@@ -470,6 +485,7 @@ fn main() -> anyhow::Result<ExitCode> {
         latency_trace,
         connection,
         env,
+        failure: failure.clone(),
     };
     let mut native = native_options(transparent);
     if args.maximized {
@@ -481,7 +497,10 @@ fn main() -> anyhow::Result<ExitCode> {
         Box::new(move |cc| Ok(Box::new(ClientApp::new(cc, options)?))),
     )
     .map_err(|e| anyhow!("window: {e}"))?;
-    Ok(screenshot_exit(screenshot_asked, &screenshot_taken))
+    Ok(window_exit(
+        failure.failed(),
+        screenshot_exit(screenshot_asked, &screenshot_taken),
+    ))
 }
 
 #[cfg(test)]
@@ -839,6 +858,14 @@ mod tests {
         assert_eq!(screenshot_exit(true, &never), ExitCode::FAILURE);
         // No --screenshot at all.
         assert_eq!(screenshot_exit(false, &never), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_window_that_failed_exits_non_zero_whatever_the_screenshot() {
+        assert_eq!(window_exit(true, ExitCode::SUCCESS), ExitCode::FAILURE);
+        assert_eq!(window_exit(true, ExitCode::FAILURE), ExitCode::FAILURE);
+        assert_eq!(window_exit(false, ExitCode::SUCCESS), ExitCode::SUCCESS);
+        assert_eq!(window_exit(false, ExitCode::FAILURE), ExitCode::FAILURE);
     }
 
     #[test]

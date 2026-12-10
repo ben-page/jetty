@@ -337,6 +337,7 @@ impl ClientApp {
             detached: false,
             restart_later: false,
             shot: ShotState::new(None),
+            device_loss: crate::device_loss::DeviceLoss::new(crate::WindowFailure::default()),
             debug_actions: Vec::new(),
             palette_sources: Vec::new(),
             grid_fit: None,

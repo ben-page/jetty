@@ -113,6 +113,7 @@ use jetty_render::{PaintStamp, RenderResources, RenderShared, ViewKey};
 use crate::activity::{ActivityPanel, PanelOpen};
 use crate::chrome;
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
+use crate::device_loss::{DeviceLoss, WindowFailure};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::latency::{FrameStamps, FrameTrace};
@@ -232,6 +233,9 @@ pub struct AppOptions {
     /// This client's session variables, sent with every attach (this window's connect and its restarts). The
     /// composition root reads them from the process environment; this crate does not.
     pub env: ClientEnv,
+    /// Set when the window closes because it failed (its GPU device was lost); the composition
+    /// root keeps a clone and exits non-zero when it is set.
+    pub failure: WindowFailure,
 }
 
 /// The launch for a window's first workspace: the profile named
@@ -674,6 +678,8 @@ pub struct ClientApp {
     restart_later: bool,
 
     shot: ShotState,
+    /// A lost GPU device, handed over by wgpu's callback; it closes the window.
+    device_loss: DeviceLoss,
     debug_actions: Vec<Action>,
     palette_sources: Vec<Box<dyn PaletteSource>>,
     grid_fit: Option<GridFit>,
@@ -724,6 +730,16 @@ impl ClientApp {
         let rs = cc.wgpu_render_state.as_ref().ok_or(AppError::NoWgpu)?;
         let gpu = rs.adapter.get_info();
         tracing::info!(adapter = %gpu.name, device_type = ?gpu.device_type, "gpu adapter");
+        // What the window does with wgpu's errors (#309): a validation error is logged and panics
+        // a debug build only; a lost device closes the window with a failure.
+        let validation = jetty_render::ValidationPolicy::for_build(cfg!(debug_assertions));
+        rs.device
+            .on_uncaptured_error(Arc::new(jetty_render::uncaptured_error_handler(validation)));
+        let device_loss = DeviceLoss::new(opts.failure);
+        rs.device
+            .set_device_lost_callback(jetty_render::device_lost_callback(
+                device_loss.on_lost(&ctx),
+            ));
         let ppp = ctx.pixels_per_point();
         let s = &opts.settings;
         let mut shared = RenderShared::new(
@@ -855,6 +871,7 @@ impl ClientApp {
             detached: false,
             restart_later: false,
             shot: ShotState::new(opts.screenshot),
+            device_loss,
             debug_actions: opts.debug_actions,
             palette_sources: opts.palette_sources,
             grid_fit: opts.grid.map(|target| GridFit {
@@ -1097,6 +1114,8 @@ impl eframe::App for ClientApp {
         if self.quitting && self.conn_state() != Some(ConnState::Ready) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // Here rather than in `ui`: a hidden window closes too.
+        self.device_loss.close_if_lost(ctx);
         if self.shot.plan.is_some() || self.shot.in_flight {
             // A screenshot run must draw even if the window is not on screen
             // (eframe skips the ui of hidden windows).
