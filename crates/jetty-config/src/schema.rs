@@ -8,6 +8,7 @@
 mod catalogue;
 mod edit;
 mod keys;
+mod links;
 mod notifications;
 mod panes;
 mod profiles;
@@ -22,6 +23,7 @@ pub(crate) use edit::COMMENTED;
 pub(crate) use edit::test_support;
 pub use edit::{SettingChange, SettingEdit, SettingValue, edit_text};
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
+pub use links::LinksSettings;
 pub use notifications::{NotificationSettings, NotifyWhen, TraySettings};
 pub use panes::{DEFAULT_UNFOCUSED_DIM, PaneSettings};
 pub use profiles::{

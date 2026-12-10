@@ -243,6 +243,24 @@ without an agent they show or hide that terminal's panel in this window only.
 |---|---|---|
 | `rows` | `"auto"` | `auto`, `one-line` or `two-line`; auto gives each row one line when the list is about 520 pt wide or more, else two |
 
+## `[links]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `editor` | `"auto"` | `auto`, or a command template; how a Ctrl+clicked text file opens; applies at once |
+
+With `auto`, Jetty tries these in order: `$VISUAL`, then `$EDITOR`, then the desktop's default text editor (found
+with `xdg-mime`, and used only if Jetty knows how to open that editor at a line), then the desktop opener with the
+file only, which loses the line. It never falls back to vi. Jetty reads `$VISUAL` and `$EDITOR` from its own
+environment, which in a desktop session often lacks the variables your shell sets; this differs from Open config.toml
+above, which asks your login shell.
+
+A template is a command line such as `"nvim +{line} {file}"` or `"code -g {file}:{line}:{col}"`. `{file}` is the
+path, `{line}` the line number and `{col}` the column; each is 1 when the link gives none. The template must hold
+`{file}`, and the program (the first word) can't be a placeholder. A terminal editor opens in a new tab, in the
+folder of the terminal you clicked. A GUI editor starts on its own. A template whose program Jetty doesn't know runs
+as a GUI editor.
+
 ## `[notifications]` and `[tray]`
 
 | Setting | Default | Range |

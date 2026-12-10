@@ -228,6 +228,7 @@ impl<'a> Loader<'a> {
             "gpu" => take!(gpu),
             "selection" => take!(selection),
             "panes" => take!(panes),
+            "links" => take!(links),
             unknown => {
                 let path = self.path.to_owned();
                 let key = Some(unknown.to_owned());

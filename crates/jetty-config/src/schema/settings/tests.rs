@@ -755,6 +755,8 @@ power_preference = \"high\"
 word_chars = \"_\"
 [panes]
 unfocused_dim = 0.4
+[links]
+editor = \"nvim +{line} {file}\"
 ";
 
 #[test]
@@ -790,6 +792,7 @@ fn every_top_level_key_loads_into_its_field() {
         gpu,
         selection,
         panes,
+        links,
     } = &l.settings;
     for (key, differs) in [
         ("font", *font != d.font),
@@ -819,6 +822,7 @@ fn every_top_level_key_loads_into_its_field() {
         ("gpu", *gpu != d.gpu),
         ("selection", *selection != d.selection),
         ("panes", *panes != d.panes),
+        ("links", *links != d.links),
     ] {
         assert!(differs, "{key} kept its default");
     }

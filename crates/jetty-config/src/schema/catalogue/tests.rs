@@ -445,6 +445,8 @@ fn every_documented_key_has_an_entry() {
         "profiles.agent",
         "profiles.split",
         "profiles.split",
+        // Free text that must parse as a command template; the dialog does not edit it yet.
+        "links.editor",
     ];
     let mut covered: BTreeSet<String> = entries().iter().map(|e| e.key.to_owned()).collect();
     covered.extend(excluded.iter().map(|k| (*k).to_owned()));
