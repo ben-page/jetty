@@ -1,6 +1,7 @@
 //! The real service on the real D-Bus adapters (`Notifications`, `StatusNotifier` behind `SniTray`), against a
 //! fake notification server and a fake `StatusNotifierWatcher` on the in-process bus. Never the user's bus. The
-//! identity is not Jetty's: whatever reaches the desktop comes from the identity given.
+//! identity is not Jetty's, so a string that reaches the desktop comes from the identity given: a notification's
+//! app name and the item's `Id` are checked end to end.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -11,7 +12,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, never, unbounded};
 use jetty_config::NotificationSettings;
 use jetty_dbus::testing::{FakeBus, FakePeer};
-use jetty_dbus::{AppIdentity, Message, Notifications, Reply, Signature, Value};
+use jetty_dbus::{
+    AppIdentity, Message, Notifications, PROPERTIES_INTERFACE, Reply, Signature, Value,
+};
 use jetty_protocol::{
     ClientMsg, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
     ServerMsg, StatusView, TerminalId, WorkspaceId,
@@ -227,6 +230,11 @@ fn overview_notifies_and_a_click_reveals_through_the_bus() {
         .send(ServerMsg::Overview(view(StatusView::NeedsYou)))
         .unwrap();
     let notify = next_member(&server_calls, "Notify");
+    assert_eq!(
+        notify.body[0],
+        Value::Str("Example App".into()),
+        "the app name is the identity's"
+    );
     assert_eq!(notify.body[3], Value::Str("agent".into()), "the summary");
     assert_eq!(
         notify.body[4],
@@ -243,6 +251,20 @@ fn overview_notifies_and_a_click_reveals_through_the_bus() {
             term: TerminalId::from(7),
             activation_token: Some("tok-1".into()),
         }
+    );
+
+    // The item's `Id` is the identity's.
+    let mut get = Message::method_call("/StatusNotifierItem", "Get");
+    get.destination = Some(item_name.clone());
+    get.interface = Some(PROPERTIES_INTERFACE.into());
+    get.signature = sig("ss");
+    get.body = vec![
+        Value::Str("org.kde.StatusNotifierItem".into()),
+        Value::Str("Id".into()),
+    ];
+    assert_eq!(
+        watcher.connection().call(get, WAIT).unwrap().body,
+        [Value::Variant(Box::new(Value::Str("example-app".into())))]
     );
 
     // The panel activates the tray item: the Overview is asked for.

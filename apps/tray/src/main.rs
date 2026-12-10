@@ -399,6 +399,23 @@ mod tests {
     }
 
     #[test]
+    fn the_identity_is_jettys() {
+        assert_eq!(
+            identity(),
+            AppIdentity {
+                name: "Jetty".into(),
+                notification_icon: "jetty".into(),
+                tray_icon: "jetty-symbolic".into(),
+                desktop_entry: "jetty".into(),
+                item_id: "jetty".into(),
+                item_title: "Jetty".into(),
+                click_label: "Show".into(),
+            },
+            "the names the installed icons, desktop entry and earlier releases use"
+        );
+    }
+
+    #[test]
     fn exit_code_follows_why_the_helper_ended() {
         let reads = [None, Some(ReadEnd::Closed), Some(ReadEnd::Refused)];
         for read in reads {
