@@ -56,7 +56,7 @@ COMPILED_DOCS=(
 # Docs only: every path (renames split into a delete and an add) is under docs/ or ends in .md, and is not compiled in.
 # An empty list is docs only: there is nothing to gate. The list is captured, then read: `grep -q` on a pipe exits at
 # the first match and kills a long `git diff`.
-changed="$(git -c core.quotepath=off diff --no-renames --name-only "$base"..HEAD)" || fail 2 "git diff failed"
+changed="$(git -c core.quotepath=off -c diff.relative=false diff --no-renames --name-only "$base"..HEAD)" || fail 2 "git diff failed"
 needs_gate=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue

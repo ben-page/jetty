@@ -28,7 +28,9 @@ PY
 off_pin() { [ -n "$(pin_status "$1")" ]; }
 
 mkdir -p "$BENCH_TOOLS"
-# Cargo reads the working directory's .cargo/config.toml; run from where no repository's settings apply.
+# Cargo and rustup read the working directory's settings. The default BENCH_TOOLS is inside this repository, so they
+# find its rust-toolchain.toml there: the pinned tools build with the repository's toolchain, the
+# same on every run. A BENCH_TOOLS outside the repository uses the default toolchain instead.
 cd "$BENCH_TOOLS"
 
 for tool in alacritty hyperfine; do

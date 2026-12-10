@@ -141,6 +141,14 @@ t_large_code_branch_runs_the_gate() {
   [ "$size" -gt 262144 ] && [ $rc -eq 4 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "list=$size bytes rc=$rc out=$(tail -3 <<<"$out")"
 }
+# diff.relative=true limits `git diff --name-only` to the current directory: a landing started from docs/ must still see
+# the code change outside it.
+t_diff_relative_does_not_hide_a_code_change() {
+  setup m3; branch_with_change rel src/a.rs; mkdir -p "$W/docs"; echo doc > "$W/docs/x.md"
+  git -C "$W" add docs/x.md; git -C "$W" commit -qm "add docs/x.md"; git -C "$R" config diff.relative true; inside "$W"
+  out="$(cd "$W/docs" && JETTY_GATE='exit 1' bash ../scripts/land.sh 2>&1)"; rc=$?
+  [ $rc -eq 4 ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$(tail -3 <<<"$out")"
+}
 t_large_docs_branch_skips_the_gate() {
   setup m2; branch_with_many_files bigdocs docs md 3000; inside "$W"
   size="$(git -C "$W" diff --name-only main..HEAD | wc -c)"
@@ -237,7 +245,8 @@ t_lock_wait_gives_up() {
   setup lk2; branch_with_change feat; inside "$W"
   local lock="$R/.git/jetty-land.lock" fifo="$TMP/lk2/ready" before out rc holder fails=""
   before="$(git -C "$R" rev-parse main)"; mkfifo "$fifo"
-  flock "$lock" bash -c 'echo ready > "$1"; exec sleep 300' _ "$fifo" >/dev/null 2>&1 </dev/null & holder=$!
+  # The recorded pid is the holder itself: the subshell takes the lock on fd 8, then becomes the sleep that keeps it.
+  ( exec 8>"$lock"; flock 8; echo ready > "$fifo"; exec sleep 300 ) >/dev/null 2>&1 </dev/null & holder=$!
   STARTED+=("$holder")
   [ "$(timeout 10 cat "$fifo")" = ready ] || { bad "${FUNCNAME[0]}" "lock holder did not start"; return; }
   out="$(cd "$W" && JETTY_LAND_WAIT=1 timeout 15 bash scripts/land.sh 2>&1)"; rc=$?

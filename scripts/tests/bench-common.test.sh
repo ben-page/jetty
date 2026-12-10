@@ -27,12 +27,19 @@ PAD="$(head -c 100000 /dev/zero | tr '\0' 'x')" # one variable may hold at most 
 N=0
 
 # start_tagged ENV...: starts a bash that starts a sleep, both carrying exactly ENV... as their environment, and
-# waits until the sleep is forked. Sets WRAP (the bash pid) and SLEEP (the sleep pid); both are recorded for cleanup.
+# waits (at most 10 s) until the sleep is forked. Sets WRAP (the bash pid) and SLEEP (the sleep pid); both are recorded for cleanup.
 start_tagged() {
   N=$((N+1)); local fifo="$TMP/ready$N"; inside "$fifo"; mkfifo "$fifo"
-  env -i "$@" "$(command -v bash)" -c 'sleep 300 & echo $! >"$1"; wait' _ "$fifo" &
+  env -i "$@" "$(command -v bash)" -c 'sleep 300 & echo $! >"$1"; wait' _ "$fifo" >/dev/null 2>&1 </dev/null &
   WRAP=$!; STARTED+=("$WRAP")
-  read -r SLEEP <"$fifo"; STARTED+=("$SLEEP")
+  # Open the fifo read-write first: that never blocks, so a writer that never starts times out instead of hanging.
+  local fd
+  exec {fd}<>"$fifo"
+  if ! read -t 10 -r -u "$fd" SLEEP; then
+    exec {fd}<&-
+    bad "start_tagged" "no sleep pid within 10 s for: $*"; echo "Passed: $PASS, Failed: $FAIL"; exit 1
+  fi
+  exec {fd}<&-; STARTED+=("$SLEEP")
 }
 # scan TAG [COMM]: own_pids as bench-common.sh runs it for a benchmark tagged TAG; the first output line is the
 # scanning subshell's own pid.
@@ -53,7 +60,8 @@ t_own_pids_finds_a_tag_after_the_padding() {
   local tag="t-late-$$-$RANDOM" out
   start_tagged "P1=$PAD" "P2=$PAD" "P3=$PAD" "BENCH_TAG=$tag"
   out="$(scan "$tag")"
-  has "$SLEEP" "$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "want $SLEEP in: $(echo $out)"
+  # The wrapper holds the environment in the order the test built (the tag last); bash reorders the sleep's.
+  has "$WRAP" "$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "want $WRAP in: $(echo $out)"
 }
 t_own_pids_ignores_look_alike_tags() {
   local tag="t-like-$$-$RANDOM" out
@@ -133,7 +141,7 @@ t_missing_requirement_leaves_no_temp_dir() {
   mkdir -p "$d/repo" "$d/tmp" "$d/tools" "$d/bin"; inside "$d/repo"
   git -C "$d/repo" init -q -b main; cp -r "$HERE/scripts" "$d/repo/"; rm -rf "$d/repo/scripts/tests"
   # A missing reference tool names bench-setup.sh; a missing Jetty binary names the build.
-  for s in "bench-idle-mem.sh|bench-setup.sh" "profile-windowed.sh cat|cargo build"; do
+  for s in "bench-idle-mem.sh|bench-setup.sh" "profile-windowed.sh cat|build_release_apps"; do
     want="${s#*|}"; s="${s%%|*}"
     # shellcheck disable=SC2086 # the entry is a script and its arguments
     out="$(cd "$d/repo" && env -i PATH="/usr/bin:/bin" HOME="$d" TMPDIR="$d/tmp" BENCH_TOOLS="$d/tools" SPIKE_BIN="$d/bin" \

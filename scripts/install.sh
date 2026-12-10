@@ -11,7 +11,7 @@ apps() {
   echo "server jetty-server-app"
   echo "tray jetty-tray-app"
 }
-# Sourced (by scripts/check.sh), this file only defines `apps`.
+# Sourced (by scripts/check.sh and scripts/bench-common.sh), this file only defines `apps`.
 [[ "${BASH_SOURCE[0]}" != "$0" ]] && return 0
 usage() { echo "usage: $0 [--uninstall]" >&2; exit 2; }
 [ $# -le 1 ] || usage

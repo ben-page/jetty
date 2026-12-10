@@ -50,7 +50,7 @@ JETTY_GRID="--grid ${COLS}x${ROWS}"
 require() {
   local f
   for f in "$@"; do
-    [ -e "$f" ] || { echo "missing: $f (build jetty with 'cargo build --release --workspace')" >&2; exit 1; }
+    [ -e "$f" ] || { echo "missing: $f (build each app alone with scripts/release-gate.sh, or build_release_apps in scripts/bench-common.sh)" >&2; exit 1; }
   done
 }
 # require_tools FILE...: the same for the reference tools, which bench-setup.sh installs.
