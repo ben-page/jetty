@@ -571,6 +571,17 @@ fn server_stdio_with(
     }
 }
 
+/// The command line `daemonize` starts the server with: `--foreground --log <log>`, or plain
+/// `--foreground` when `log` is not UTF-8 (`main` reads its arguments as UTF-8). That server
+/// then logs to its stderr, which is the log all the same, only not size-capped within the run.
+fn child_args(log: &Path) -> Vec<OsString> {
+    let mut args = vec![OsString::from("--foreground")];
+    if let Some(log) = log.to_str() {
+        args.extend([OsString::from(LOG_ARG), OsString::from(log)]);
+    }
+    args
+}
+
 /// Starts `jetty-server --foreground` detached from this process and the
 /// caller's terminal job control, with its output going to the log file.
 fn daemonize() -> anyhow::Result<()> {
@@ -580,9 +591,7 @@ fn daemonize() -> anyhow::Result<()> {
     let (out, err) = server_stdio(&log);
     let exe = std::env::current_exe().context("locate own executable")?;
     Command::new(exe)
-        .arg("--foreground")
-        .arg(LOG_ARG)
-        .arg(&log)
+        .args(child_args(&log))
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(out)
@@ -1432,6 +1441,26 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_daemonized_command_line_parses_as_a_foreground_run() {
+        use std::os::unix::ffi::OsStrExt as _;
+        // What `main` sees: `std::env::args` would panic on an argument that is not UTF-8.
+        let strings = |args: Vec<OsString>| {
+            args.into_iter()
+                .map(|a| a.into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let log = Path::new("/state/jetty/server.log");
+        let args = strings(child_args(log));
+        assert_eq!(parse_foreground(&args), Some(ForegroundLog::File(log)));
+        // A log path that is not UTF-8 is not passed: the child logs to its stderr, the log.
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/state/\xff/server.log"));
+        let args = strings(child_args(odd));
+        assert_eq!(parse_foreground(&args), Some(ForegroundLog::Stderr));
+        // The argument is hidden.
+        assert!(!USAGE.contains(LOG_ARG));
     }
 
     #[test]
