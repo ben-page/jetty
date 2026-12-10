@@ -71,7 +71,7 @@ use jetty_core::{ClientState, ClientStateStore};
 use jetty_persist::JsonClientStateStore;
 use jetty_protocol::{AttachTo, ClientEnv, OverviewRequest};
 use jetty_ui::{
-    AppOptions, ClientApp, Handoff, OpenWindow, PreConnected, ProfileSource, Screenshot,
+    AppOptions, ClientApp, GpuPower, Handoff, OpenWindow, PreConnected, ProfileSource, Screenshot,
     StartServer, WindowFailure, WindowLaunch, WindowTarget, WorkspaceSource, native_options,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -259,6 +259,22 @@ fn hand_off(
             Start::Window(None)
         }
     }
+}
+
+/// The power preference this launch's window asks for: `WGPU_POWER_PREF` when wgpu's own parser
+/// accepts its value, else `[gpu] power_preference` ([`GpuPower::resolve`]). A value wgpu does
+/// not accept is logged and ignored.
+fn gpu_power(settings: &jetty_config::Settings) -> GpuPower {
+    let env = eframe::wgpu::PowerPreference::from_env();
+    if env.is_none()
+        && let Some(value) = std::env::var_os("WGPU_POWER_PREF")
+    {
+        tracing::warn!(
+            ?value,
+            "WGPU_POWER_PREF is not low, high or none; using gpu.power_preference"
+        );
+    }
+    GpuPower::resolve(env, settings.gpu.power_preference)
 }
 
 /// Whether `JETTY_LATENCY_TRACE` turns the latency split trace on: only `1`.
@@ -490,6 +506,7 @@ fn main() -> anyhow::Result<ExitCode> {
         save: screenshot_saver(path, screenshot_taken.clone()),
     });
     let failure = WindowFailure::default();
+    let gpu_power = gpu_power(&settings);
     let options = AppOptions {
         settings_path,
         settings,
@@ -511,8 +528,9 @@ fn main() -> anyhow::Result<ExitCode> {
         connection,
         env,
         failure: failure.clone(),
+        gpu_power,
     };
-    let mut native = native_options(transparent);
+    let mut native = native_options(transparent, gpu_power);
     if args.maximized {
         native.viewport = native.viewport.with_maximized(true);
     }

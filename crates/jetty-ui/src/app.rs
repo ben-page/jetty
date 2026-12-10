@@ -115,6 +115,7 @@ use crate::chrome;
 use crate::conn::{ConnState, Connection, SocketTransport, UiError};
 use crate::device_loss::{DeviceLoss, WindowFailure};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
+use crate::gpu::GpuPower;
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
 use crate::latency::{FrameStamps, FrameTrace};
 use crate::menu_keys::MenuNav;
@@ -236,6 +237,9 @@ pub struct AppOptions {
     /// Set when the window closes because it failed (its GPU device was lost); the composition
     /// root keeps a clone and exits non-zero when it is set.
     pub failure: WindowFailure,
+    /// The power preference this window's adapter was requested with (the one given to
+    /// [`native_options`]), logged with the adapter it got.
+    pub gpu_power: GpuPower,
 }
 
 /// The launch for a window's first workspace: the profile named
@@ -254,8 +258,10 @@ pub fn first_launch(settings: &Settings, first_profile: Option<&str>) -> Option<
 ///
 /// `transparent` creates the window with an alpha surface (D12): pass `true` only when
 /// `[window] opacity` is below 1.0 at start, as an opaque surface is cheaper for the compositor.
+/// `gpu` is the power preference the window's adapter is requested with (see [`GpuPower`]);
+/// the rest of the wgpu setup is egui-wgpu's default.
 #[must_use]
-pub fn native_options(transparent: bool) -> eframe::NativeOptions {
+pub fn native_options(transparent: bool, gpu: GpuPower) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([240.0, 160.0])
@@ -269,6 +275,10 @@ pub fn native_options(transparent: bool) -> eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport,
         clipboard_shortcuts: false,
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            wgpu_setup: crate::gpu::wgpu_setup(gpu),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -734,7 +744,13 @@ impl ClientApp {
         chrome::apply_style(&ctx, &chrome);
         let rs = cc.wgpu_render_state.as_ref().ok_or(AppError::NoWgpu)?;
         let gpu = rs.adapter.get_info();
-        tracing::info!(adapter = %gpu.name, device_type = ?gpu.device_type, "gpu adapter");
+        tracing::info!(
+            adapter = %gpu.name,
+            device_type = ?gpu.device_type,
+            power_preference = ?opts.gpu_power.preference,
+            power_source = opts.gpu_power.source.name(),
+            "gpu adapter"
+        );
         // What the window does with wgpu's errors (#309): a validation error is logged and panics
         // a debug build only; a lost device closes the window with a failure.
         let validation = jetty_render::ValidationPolicy::for_build(cfg!(debug_assertions));
@@ -1255,16 +1271,38 @@ impl ProfileState {
 mod tests {
     use super::*;
 
+    /// A power preference from the setting, for tests that need one.
+    fn low_power() -> GpuPower {
+        GpuPower::resolve(None, jetty_config::PowerPreference::Low)
+    }
+
     #[test]
     fn native_options_open_at_1280_by_800() {
         assert_eq!(
-            native_options(false).viewport.inner_size,
+            native_options(false, low_power()).viewport.inner_size,
             Some(egui::vec2(1280.0, 800.0))
         );
         assert_eq!(
-            native_options(true).viewport.inner_size,
+            native_options(true, low_power()).viewport.inner_size,
             Some(egui::vec2(1280.0, 800.0))
         );
+    }
+
+    #[test]
+    fn native_options_request_the_adapter_with_the_chosen_preference() {
+        use egui_wgpu::wgpu::PowerPreference as Wgpu;
+        for preference in [Wgpu::LowPower, Wgpu::HighPerformance, Wgpu::None] {
+            let gpu = GpuPower {
+                preference,
+                source: crate::PowerSource::Env,
+            };
+            let native = native_options(false, gpu);
+            let egui_wgpu::WgpuSetup::CreateNew(setup) = native.wgpu_options.wgpu_setup else {
+                panic!("a new wgpu setup");
+            };
+            assert_eq!(setup.power_preference, preference);
+            assert_eq!(native.renderer, eframe::Renderer::Wgpu);
+        }
     }
 
     #[test]

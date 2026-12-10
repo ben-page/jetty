@@ -16,8 +16,9 @@
 //! cursor and selection (`select_mode`), the latency trace's update
 //! stamps (`latency`), the window title (`window_title`), and a launch's
 //! handoff to the window used most recently in single window mode
-//! (`handoff`, which connects before the window opens), and a lost GPU
-//! device closing the window with a failure (`device_loss`).
+//! (`handoff`, which connects before the window opens), a lost GPU
+//! device closing the window with a failure (`device_loss`), and the GPU
+//! power preference a window asks for (`gpu`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -33,6 +34,7 @@ pub mod context;
 mod device_loss;
 pub mod end_workspace;
 pub mod focus_report;
+mod gpu;
 pub mod handoff;
 pub mod help;
 mod icon;
@@ -71,6 +73,7 @@ pub use conn::{
     ConnState, Connection, SocketTransport, StopError, Transport, UiError, connect_or_start_server,
 };
 pub use device_loss::WindowFailure;
+pub use gpu::{GpuPower, PowerSource};
 pub use handoff::{Handoff, PreConnected, hand_off, handoff_request};
 pub use input::{PasteError, check_paste, key_event};
 pub use profiles::{ProfileSource, launch_spec, reopen_launch};
