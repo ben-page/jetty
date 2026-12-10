@@ -206,25 +206,21 @@ fn start_tray(bus: &Connection, events: Sender<TrayEvent>) -> Option<SniTray> {
 
 /// The notifier a client shows through: the bus's, or the bus's keeping the record of what is on screen (none
 /// when the record could not be placed).
-type Notifier = MaybeRecording<Notifications>;
+type TrayNotifier = MaybeRecording<Notifications>;
 
 /// A notification client on `bus` with its own events channel; `None` (logged) when it cannot start. Its shows
 /// are kept in `record`, if there is one.
 fn notification_client(
     bus: &Connection,
     record: Option<&ShownRecord>,
-) -> Option<NotificationClient<Notifier>> {
+) -> Option<NotificationClient<TrayNotifier>> {
     let (events_tx, events) = bounded(EVENT_QUEUE);
     Notifications::new(bus, &identity(), events_tx)
         .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
         .ok()
         .map(|notifier| {
-            let client = NotificationClient::new(notifier, events);
-            NotificationClient {
-                notifier: MaybeRecording::new(client.notifier, record),
-                events: client.events,
-                owner: client.owner,
-            }
+            NotificationClient::new(notifier, events)
+                .map_notifier(|notifier| MaybeRecording::new(notifier, record))
         })
 }
 
@@ -249,8 +245,8 @@ struct NotifierStarter {
     record: Option<ShownRecord>,
 }
 
-impl Starter<NotificationClient<Notifier>> for NotifierStarter {
-    fn start(&self) -> Option<NotificationClient<Notifier>> {
+impl Starter<NotificationClient<TrayNotifier>> for NotifierStarter {
+    fn start(&self) -> Option<NotificationClient<TrayNotifier>> {
         notification_client(&self.bus, self.record.as_ref())
     }
 }

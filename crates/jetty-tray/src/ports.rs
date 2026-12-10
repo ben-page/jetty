@@ -49,6 +49,17 @@ pub struct NotificationClient<N> {
     pub owner: Option<String>,
 }
 
+impl<N> NotificationClient<N> {
+    /// The same client with its notifier replaced by `f(notifier)`; the events and the owner are kept.
+    pub fn map_notifier<M>(self, f: impl FnOnce(N) -> M) -> NotificationClient<M> {
+        NotificationClient {
+            notifier: f(self.notifier),
+            events: self.events,
+            owner: self.owner,
+        }
+    }
+}
+
 /// The tray icon.
 ///
 /// Contract: as [`Notifier`]: each call may block, and the service makes them on its own worker thread in order.
@@ -114,4 +125,28 @@ pub trait ShownStore: Send {
 pub trait Starter<T> {
     /// A new `T`, or `None` if it could not start.
     fn start(&self) -> Option<T>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotificationClient;
+
+    #[test]
+    fn map_notifier_replaces_the_notifier_and_keeps_the_rest() {
+        let (tx, events) = crossbeam_channel::bounded(1);
+        let client = NotificationClient {
+            notifier: 2,
+            events,
+            owner: Some(":1.4".to_string()),
+        };
+        let mapped = client.map_notifier(|n| n * 10);
+        assert_eq!(mapped.notifier, 20);
+        assert_eq!(mapped.owner.as_deref(), Some(":1.4"));
+        tx.send(crate::model::NotificationEvent::ServerChanged { owner: None })
+            .unwrap();
+        assert!(
+            mapped.events.try_recv().is_ok(),
+            "the events channel is the same"
+        );
+    }
 }

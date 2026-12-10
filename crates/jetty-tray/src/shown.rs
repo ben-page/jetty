@@ -3,7 +3,7 @@
 //! A helper that ends abnormally (a crash, a lost bus connection) leaves its notifications on screen, and the helper
 //! the server starts next does not know their ids: a click on one does nothing and nothing withdraws it. So every
 //! notification shown is recorded, with the server that gave its id, and forgotten when it is closed; the next
-//! helper's first notification call closes whatever the record still names, each at its own server, and clears it.
+//! helper's first call (at its start) closes whatever the record still names, each at its own server, and clears it.
 //!
 //! [`RecordingNotifier`] wraps the real [`Notifier`] and keeps the [`ShownRecord`]; [`FileShown`] keeps the record in
 //! the file the binary names: one `<server> <id>` per line, oldest first.
@@ -196,8 +196,8 @@ impl RecordState {
 }
 
 /// A `Notifier` that keeps a [`ShownRecord`] of what `inner` shows: a show is recorded, a close forgets it. Its
-/// first `notify` or `close` (the first through any notifier on the record) first closes what the record held at
-/// the start, each at its own server. `body_markup` passes through.
+/// first call (the first through any notifier on the record; the worker's first is `body_markup`, at every client
+/// start) first closes what the record held at the start, each at its own server.
 ///
 /// The record's lock is never held across a call to `inner`, which may block for seconds.
 #[derive(Debug)]
@@ -225,6 +225,7 @@ impl<N: Notifier> RecordingNotifier<N> {
 
 impl<N: Notifier> Notifier for RecordingNotifier<N> {
     fn body_markup(&self) -> Result<bool, TrayError> {
+        self.close_left_over();
         self.inner.body_markup()
     }
 
@@ -423,16 +424,21 @@ mod tests {
     }
 
     #[test]
-    fn the_first_call_closes_the_recorded_notifications_first() {
+    fn body_markup_closes_the_recorded_notifications_first() {
         let store = MemStore::with(&[(3, ":1.5")]);
         let fake = FakeNotifier::new(":1.5");
         let log = fake.sibling(":1.5");
         let n = RecordingNotifier::new(fake, ShownRecord::new(Box::new(store.clone())));
         assert!(n.body_markup().unwrap(), "body_markup passes through");
-        assert_eq!(log.calls(), [], "body_markup does not clean up");
+        assert_eq!(log.calls(), [close(3, ":1.5")], "the start cleans up");
+        assert_eq!(store.entries(), [], "the record is cleared");
         let shown = n.notify(&note()).unwrap();
         assert_eq!(shown.id, 101);
-        assert_eq!(log.calls(), [close(3, ":1.5"), Call::Notify]);
+        assert_eq!(
+            log.calls(),
+            [close(3, ":1.5"), Call::Notify],
+            "once per record"
+        );
         assert_eq!(
             store.entries(),
             [entry(101, ":1.5")],
