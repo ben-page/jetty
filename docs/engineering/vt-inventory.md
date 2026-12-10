@@ -405,7 +405,7 @@ intermediates, and drop a sequence that overflows (engine behaviors table).
 | `OSC 4 ; -1` · `-2` | iTerm2 fg/bg through OSC 4 | N | N | rare | v3 | |
 | `OSC 5` · `OSC 6` · `OSC 105` · `OSC 106` | Special colors | N | N | rare | v3 | iTerm2's tab-color OSC 6: won't. |
 | `OSC 7` | Working directory | P | N | yes | v1 | rio refuses remote hosts; Jetty passes the host on and the server takes only a local one. Typed event (workaround 1). |
-| `OSC 8` | Hyperlink | Y | Y | yes | v2 | #61. rio drops a payload over 2047 bytes. Constraint: no 16-bit cap. Implemented in jetty-vt (a URI or `id` over 4096 bytes is dropped); vt-reference can't compare links yet (#255). |
+| `OSC 8` | Hyperlink | Y | Y | yes | v2 | #61. rio drops a payload over 2047 bytes. Constraint: no 16-bit cap. Implemented in jetty-vt (a URI or `id` over 4096 bytes is dropped); vt-diff can't compare links yet (#255). |
 | `OSC 9 ; text` | Notification | Y | N | yes | v1 | Jetty's scanner parses it today. |
 | `OSC 9 ; 4 ; st ; pr` | Progress | Y | N | yes | v1 | Decision 6. |
 | `OSC 9 ; 9 ; path` | ConEmu working directory | Y | N | rare | v3 | With the Windows port. |
@@ -599,7 +599,7 @@ paste text, focus changes and mouse events.
 | RIS contents | What a full reset resets | P | P | — | v1 | Both keep palette overrides; xterm resets them. rio also keeps the cwd and the OSC 133 timer. |
 | DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |
 | DECSC contents | Position, SGR, hyperlink, charsets, pending wrap, origin mode | P | P | — | v1 | Origin mode missing in both. |
-| Hyperlink storage | Id and URI per cell span | Y | Y | — | v2 | No 16-bit cap (constraint). Implemented in jetty-vt: in the interned style, collected as rows leave, capped in bytes (#255 for vt-reference). |
+| Hyperlink storage | Id and URI per cell span | Y | Y | — | v2 | No 16-bit cap (constraint). Implemented in jetty-vt: in the interned style, collected as rows leave, capped in bytes (#255 for vt-diff). |
 | Prompt row marks | OSC 133 marks kept with rows in scrollback | Y | N | — | v1 | For jumping between prompts and the command feed (design spec §7.5). They move with their rows through reflow. |
 | Typed events | Title, bell, cwd, shell marks, status, notifications, progress, clipboard, colors | P | P | — | v1 | rio mixes in Rio-app events. Workaround 1. |
 | Reply order | Replies in query byte order | P | P | — | v1 | Workaround 2. |
