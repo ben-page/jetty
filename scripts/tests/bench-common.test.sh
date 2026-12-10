@@ -97,6 +97,10 @@ write_probe() {
 set -euo pipefail
 OUT="$TMP/probe-out"
 source "$HERE/scripts/bench-common.sh"
+# The test waits on this marker: it is written when the EXIT trap starts, so a slow cleanup is told from one that never runs.
+eval "orig_\$(declare -f cleanup_common)"
+MARK="\$1.trap"
+cleanup_common() { echo started >"\$MARK"; sleep "\${PROBE_TRAP_DELAY:-0}"; orig_cleanup_common; }
 echo "\$JROOT" >"\$1.jroot"
 sleep 300 &
 echo \$! >"\$1.sleep"
@@ -105,7 +109,7 @@ wait
 PROBE
 }
 # probe_signal NAME SIG: starts the probe under a private TMPDIR, sends SIG once it is ready, and waits (bounded) for it
-# to exit. Sets PRC (its exit code), PJROOT (its temp dir), PSLEEP (the tagged sleep's pid). A real INT needs a process
+# to exit. Sets PRC (its exit code, or no-trap / killed when its trap never started / it never exited), PJROOT (its temp dir), PSLEEP (the tagged sleep's pid). A real INT needs a process
 # whose SIGINT is not ignored (a background job of a non-interactive shell ignores it): python resets it.
 probe_signal() {
   local name=$1 sig=$2 d="$TMP/$1" i
@@ -119,7 +123,11 @@ os.execvp("bash", ["bash", sys.argv[1], sys.argv[1]])' "$d/probe.sh" >"$d/stdout
   PJROOT="$(cat "$d/probe.sh.jroot" 2>/dev/null)"; PSLEEP="$(cat "$d/probe.sh.sleep" 2>/dev/null)"
   [ -n "$PSLEEP" ] && STARTED+=("$PSLEEP")
   kill "-$sig" "$pid" 2>/dev/null
-  for i in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  # Decide on what the probe does, not on how busy the machine is: wait for its trap to start (60 s), then for it to
+  # exit (120 s). Both bounds are far past any load, and only a hung probe reaches them, so it fails instead of hanging.
+  for i in $(seq 600); do [ -e "$d/probe.sh.trap" ] && break; sleep 0.1; done
+  if [ ! -e "$d/probe.sh.trap" ]; then kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null; PRC=no-trap; return; fi
+  for i in $(seq 1200); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; PRC=killed; return; fi
   wait "$pid"; PRC=$?
 }
