@@ -456,7 +456,8 @@ fn a_folder_is_where_the_shell_starts() {
 #[test]
 fn no_folder_starts_in_the_home_folder() {
     let Some(home) = jetty_platform::home_dir().and_then(|h| std::fs::canonicalize(h).ok()) else {
-        return; // no usable home in this environment
+        eprintln!("skipped: no usable home folder in this environment");
+        return;
     };
     let h = common::start_spec(spec_in(
         &["sh", "-c", "printf 'at=%s;' \"$(pwd -P)\""],
