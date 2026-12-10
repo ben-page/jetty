@@ -278,3 +278,11 @@ fn the_largest_wire_literal_still_compiles() {
     assert!(Search::new(&literal, Lit, Insensitive).is_ok());
     assert!(Search::new(r"\w+\s+\pL+", Re, Sensitive).is_ok());
 }
+
+#[test]
+fn a_match_does_not_cross_a_line_a_row_move_ended() {
+    // Row 0 wraps into row 1 until a reverse index at the top moves the rows down and ends that line.
+    let t = fed(5, 3, 0, "x\r\nabcdefg\x1b[H\x1bM\x1b[3;1H\nZZ");
+    assert_eq!(find(&t, "eZ", Lit, (0, 0), F), None);
+    assert!(find(&t, "ZZ", Lit, (0, 0), F).is_some());
+}

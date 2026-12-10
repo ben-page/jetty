@@ -1,12 +1,12 @@
 //! Full and soft reset.
 
-use jetty_vt::CursorShape;
 use jetty_vt::{
     AnsiMode, DecMode, Event, Keypad, KittyFlags, Modes, ModifyOtherKeys, MouseTracking, Point,
     ScreenKind, Size, StyleId, Terminal,
 };
+use jetty_vt::{Config, CursorShape};
 
-use crate::support::{feed, screen_row_text, take, terminal};
+use crate::support::{feed, screen_row_text, take, terminal, terminal_with};
 
 #[test]
 fn ris_restores_the_power_on_state() {
@@ -233,4 +233,17 @@ fn ris_keeps_the_synchronized_update_cap() {
         t0 + Duration::from_millis(1800),
     );
     assert_eq!(t.sync_deadline(), Some(t0 + Duration::from_secs(2)));
+}
+
+#[test]
+fn ris_returns_a_scrolled_viewport_to_live() {
+    let mut config = Config::new(Size::new(5, 2));
+    config.scrollback = 10;
+    let mut t = terminal_with(config);
+    feed(&mut t, b"1\r\n2\r\n3\r\n4\r\n5");
+    t.scroll_viewport(2);
+    assert_eq!(t.viewport_offset(), 2, "the setup scrolled the viewport");
+    feed(&mut t, b"\x1bc");
+    feed(&mut t, b"a\r\nb\r\nc\r\nd\r\ne");
+    assert_eq!(t.viewport_offset(), 0);
 }

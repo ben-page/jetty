@@ -9,17 +9,10 @@ use crate::config::{Config, Size};
 use crate::event::Discard;
 use crate::grid::{ScreenKind, testing};
 
-const SEEDS: [u64; 8] = [
-    0x6a65_7474_7900_0001,
-    0x6a65_7474_7900_0002,
-    0x6a65_7474_7900_0003,
-    0x6a65_7474_7900_0004,
-    0x6a65_7474_7900_0005,
-    0x6a65_7474_7900_0006,
-    0x6a65_7474_7900_0007,
-    0x6a65_7474_7900_0008,
-];
-const STEPS: usize = 1_500;
+const SEEDS: u64 = 32;
+/// Seed `n` of the run: the base plus its number.
+const SEED_BASE: u64 = 0x6a65_7474_7900_0000;
+const STEPS: usize = 3_000;
 const MAX_COLS: u16 = 40;
 const MAX_ROWS: u16 = 12;
 /// Small enough that a few screens of output evict the oldest rows.
@@ -27,8 +20,8 @@ const SCROLLBACK: usize = 24;
 
 #[test]
 fn random_feeds_and_resizes_keep_the_invariants() {
-    for seed in SEEDS {
-        run(seed);
+    for n in 1..=SEEDS {
+        run(SEED_BASE + n);
     }
 }
 
@@ -82,6 +75,10 @@ fn check_invariants(terminal: &Terminal) {
             );
         }
         testing::check_invariants(grid);
+        assert!(
+            !grid.rows().last().is_some_and(crate::grid::Row::wraps),
+            "{kind:?}: the last live row wraps"
+        );
         let cursor = screen.cursor;
         assert!(
             cursor.row < size.rows() && cursor.col < size.cols(),
