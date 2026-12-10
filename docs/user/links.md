@@ -32,7 +32,9 @@ A file path is a link only if it names an existing file or folder when you point
 is not a link. Jetty checks again when you click; a file deleted in between shows a notice instead of opening.
 
 Paths may carry a line and column: `src/main.rs:42`, `src/main.rs:42:7`, `src/main.rs(42)` and
-`src/main.rs(42,7)` all work, as do `~/…`, `./…`, `../…` and bare names such as `README.md`.
+`src/main.rs(42,7)` all work, as do `~/…`, `./…`, `../…` and bare names such as `README.md`. Jetty reads at most
+16 rows or 4 KiB of a line around the pointer, so a plain-text URL or path longer than that is not a link (an OSC 8
+link is, however long its text).
 
 If the opener fails to start, a notice says "Couldn't open …" with the reason.
 

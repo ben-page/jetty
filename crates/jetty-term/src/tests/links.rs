@@ -122,3 +122,50 @@ fn an_osc8_link_ending_in_a_wide_character_ends_on_its_spacer_column() {
         (pos(&t, 0, 0), pos(&t, 0, 3))
     );
 }
+
+/// The live row of absolute line `line` after `lines` lines were fed into a five-row terminal and the cursor sits
+/// on the next one.
+fn live_row(line: i32, lines: i32) -> i32 {
+    line - (lines + 1 - 5)
+}
+
+#[test]
+fn a_url_longer_than_the_detection_window_is_not_a_link() {
+    // Twenty columns: the 800-byte URL takes 40 rows, more than the 16 the detector reads.
+    let url = format!("https://example.com/{}", "a".repeat(780));
+    let mut t = term();
+    feed(&mut t, &format!("{url}\r\n"));
+    let mut scratch = LineText::default();
+    // Near its start the window's end cuts it; near its end the window's start does.
+    assert_eq!(
+        t.link_at(pos(&t, live_row(0, 40), 2), &mut scratch)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        t.link_at(pos(&t, live_row(1, 40), 2), &mut scratch)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        t.link_at(pos(&t, live_row(39, 40), 5), &mut scratch)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_short_url_inside_a_long_cut_line_still_links() {
+    let pad = "word ".repeat(100);
+    let mut t = term();
+    // 500 bytes, the URL (20 bytes, one row), 500 bytes: 51 rows, cut at both ends around the URL.
+    feed(&mut t, &format!("{pad}https://a.test/xyz {pad}\r\n"));
+    let hit = t
+        .link_at(pos(&t, live_row(25, 51), 3), &mut LineText::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hit.raw,
+        RawLink::Text(DetectedKind::Url("https://a.test/xyz".into()))
+    );
+}

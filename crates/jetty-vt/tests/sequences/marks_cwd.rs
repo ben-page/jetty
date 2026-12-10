@@ -232,6 +232,33 @@ fn line_text_is_bounded_in_bytes() {
 }
 
 #[test]
+fn line_text_says_where_it_cut_the_line() {
+    let mut t = terminal(4, 120);
+    feed(&mut t, "abcd".repeat(100).as_bytes());
+    // Rows: cut at both ends in the middle, at only one end near each end of the line.
+    let (out, _) = line(&t, 50, 0, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (true, true));
+    let (out, _) = line(&t, 0, 1, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (false, true));
+    let (out, _) = line(&t, 99, 3, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (true, false));
+    // Bytes.
+    let mut t = terminal(100, 5);
+    feed(&mut t, "x".repeat(300).as_bytes());
+    let (out, _) = line(&t, 1, 0, 16, 40);
+    assert_eq!((out.cut_start, out.cut_end), (true, true));
+    let (out, _) = line(&t, 0, 3, 16, 40);
+    assert_eq!((out.cut_start, out.cut_end), (false, true));
+    // A whole line is not cut.
+    let mut t = terminal(4, 5);
+    feed(&mut t, b"abcdefgh\r\nxyz");
+    let (out, _) = line(&t, 1, 1, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (false, false));
+    let (out, _) = line(&t, 2, 1, 16, 4096);
+    assert_eq!((out.cut_start, out.cut_end), (false, false));
+}
+
+#[test]
 fn line_text_maps_wide_cells() {
     let mut t = terminal(10, 3);
     feed(&mut t, "日x".as_bytes());

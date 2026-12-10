@@ -25,7 +25,9 @@ The forces:
   carrying the same id: nothing, or the link's cell ranges and its target. One request is in flight per window; a
   newer one supersedes it; a stale answer is dropped. Nothing is sent while the pointer is still, off the grid, or
   dragging. The server answers from the cell's OSC 8 link first, else runs the pure detector (`jetty-core`) on at
-  most 16 rows or 4 KiB of the logical line around the pointer. `PROTO_VERSION` is 22; the pair is appended.
+  most 16 rows or 4 KiB of the logical line around the pointer; a detected token that runs to an end where that
+  window cut the line is not a link, since its cut part could name another target. `PROTO_VERSION` is 22; the pair
+  is appended.
 - **OSC 8 links live in the engine's interned style.** The link is part of the pen. Interned links are collected as
   rows leave the scrollback, with no count cap and a byte ceiling on held link text; past it a new link prints
   unlinked. Wire runs group by the wire style, so links add nothing to the frame stream.

@@ -2,7 +2,7 @@
 
 use super::lines::{Lines, head};
 use super::{QueryError, active_point, to_position};
-use crate::grid::{Point, Position};
+use crate::grid::{Point, Position, Row};
 use crate::state::Screens;
 
 /// The text of a window of a logical line and where each of its characters sits.
@@ -15,13 +15,18 @@ pub struct LineText {
     /// The byte offset in `text` at which each cell's text starts, with the cell's position, ascending. A wide
     /// character has one entry, at its first cell; its spacer has none.
     pub starts: Vec<(usize, Position)>,
+    /// Whether the logical line goes on before the window's first character.
+    pub cut_start: bool,
+    /// Whether the logical line goes on after the window's last character.
+    pub cut_end: bool,
 }
 
 /// Fills `out` with the window of `at`'s logical line that is at most `max_rows` rows and `max_bytes` bytes and
 /// centred on `at`, and returns the byte offset of `at` in `out.text` (a spacer answers for its wide character).
 ///
 /// `out` is cleared and refilled, so a buffer that has grown is reused. When `at` is past the line's last text (in
-/// the trimmed blanks) the offset is the end of the text. The window is cut at cell boundaries.
+/// the trimmed blanks) the offset is the end of the text. The window is cut at cell boundaries, and
+/// [`LineText::cut_start`] and [`LineText::cut_end`] say whether the line goes on past either end.
 pub(crate) fn line_text(
     screens: &Screens,
     at: Position,
@@ -33,6 +38,8 @@ pub(crate) fn line_text(
     let lines = Lines::new(&screens.active().grid);
     out.text.clear();
     out.starts.clear();
+    out.cut_start = false;
+    out.cut_end = false;
     let Some(row) = lines.row(at.row) else {
         return Ok(0);
     };
@@ -42,6 +49,9 @@ pub(crate) fn line_text(
     };
     let logical = lines.logical_within(at.row, max_rows);
     let (first, last) = row_window(*logical.start(), *logical.end(), at.row, max_rows);
+    let wraps = |row: i64| lines.row(row).is_some_and(Row::wraps);
+    out.cut_start = wraps(first - 1);
+    out.cut_end = wraps(last) && lines.row(last + 1).is_some();
     let mut offset = None;
     let cols = lines.cols().saturating_sub(1);
     for cell in lines.text_cells(
@@ -83,7 +93,8 @@ fn row_window(lo: i64, hi: i64, row: i64, max_rows: usize) -> (i64, i64) {
     (first.max(lo), last)
 }
 
-/// Cuts `out` to at most `max_bytes` bytes of whole cells, centred on `offset`; returns the offset's new value.
+/// Cuts `out` to at most `max_bytes` bytes of whole cells, centred on `offset`, and marks the ends it cut; returns the
+/// offset's new value.
 fn cut(out: &mut LineText, offset: usize, max_bytes: usize) -> usize {
     let len = out.text.len();
     if len <= max_bytes {
@@ -104,6 +115,8 @@ fn cut(out: &mut LineText, offset: usize, max_bytes: usize) -> usize {
     } else {
         low
     };
+    out.cut_start |= low > 0;
+    out.cut_end |= high < len;
     out.text.truncate(high);
     out.text.drain(..low);
     out.starts.truncate(to);

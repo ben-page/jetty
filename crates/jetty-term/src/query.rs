@@ -108,7 +108,8 @@ pub struct RawHit {
 
 impl TermState {
     /// The link at `at`: the OSC 8 link when the cell carries one, else the URL or path the detector finds in
-    /// the logical line around `at` (at most 16 rows or 4 KiB). `scratch` is reused between calls.
+    /// the logical line around `at` (at most 16 rows or 4 KiB). A detected token that touches an end where that
+    /// window cut the line is not a link. `scratch` is reused between calls.
     ///
     /// # Errors
     ///
@@ -127,6 +128,13 @@ impl TermState {
         let Some(found) = links::detect(&scratch.text, offset) else {
             return Ok(None);
         };
+        // A token that runs to a cut end of the window may go on past it: its prefix or suffix could name
+        // something else (a relative path, a parent folder), so it is not a link.
+        if (found.range.start == 0 && scratch.cut_start)
+            || (found.range.end == scratch.text.len() && scratch.cut_end)
+        {
+            return Ok(None);
+        }
         // The first cell is the entry at the range's start; the last is the last entry before its end. A wide
         // character has one entry, at its head, so a range ending on one is extended to its spacer column, as
         // `span` ends a wide glyph. An unmapped start or end answers `Ok(None)`.
