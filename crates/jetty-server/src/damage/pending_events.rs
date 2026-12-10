@@ -5,12 +5,20 @@
 //!
 //! What a slot keeps, whatever arrives: one bell, the newest title (a
 //! `ResetTitle` counts as a title), the newest folder, the newest 256 shell
-//! marks, 64 status reports (the status engine's own record limit; a report
-//! replaces only its own id, so they are kept in order, not newest-only),
-//! 64 notifications, and 256 of any other kind. Of a kind over its cap the
-//! newest survive, each where it arrived, so a single-value kind sits at its
-//! newest place (`[Cwd a, mark, Cwd b]` leaves `[mark, Cwd b]`). When no
-//! kind is over its cap nothing is dropped or reordered.
+//! marks, 64 notifications, 256 of any other kind, and status reports
+//! coalesced by id. Of a kind over its cap the newest survive, each where it
+//! arrived, so a single-value kind sits at its newest place (`[Cwd a, mark,
+//! Cwd b]` leaves `[mark, Cwd b]`). When no kind repeats and none is over its
+//! cap, nothing is dropped or reordered.
+//!
+//! Status reports follow the status engine, which keeps one record per id
+//! (at most `MAX_RECORDS`, 64) and replaces a record wholesale with a newer
+//! report for its id. So a report supersedes an older pending report with
+//! the same id and the same clear-or-not, and takes its own arrival place. A
+//! clear is never superseded by a later report for its id: it removes the
+//! id's whole subtree. A repeated clear supersedes the older one. The
+//! newest 64 such distinct reports are kept, which is what applying every
+//! report would leave, up to the engine's own limit of 64 records.
 //!
 //! No event is lost or applied twice. A merge and a take each hold the
 //! slot's lock for their whole change, so a merge lands either before a take
@@ -23,14 +31,18 @@
 use std::collections::HashMap;
 use std::mem;
 
-use jetty_core::{MAX_RECORDS, TerminalId};
+use jetty_core::{MAX_RECORDS, ReportState, StatusReport, TerminalId};
 use jetty_term::TermEvent;
 use parking_lot::Mutex;
 
 /// How many kinds a slot caps separately.
 const KINDS: usize = 7;
 
-/// Each kind's cap, indexed by [`kind`].
+/// The index of status reports in [`CAPS`].
+const REPORT: usize = 4;
+
+/// Each kind's cap, indexed by [`kind`]. Status reports count distinct
+/// reports (see the module doc).
 const CAPS: [usize; KINDS] = [
     1,           // bell
     1,           // title
@@ -48,7 +60,7 @@ fn kind(ev: &TermEvent) -> usize {
         TermEvent::Title(_) | TermEvent::ResetTitle => 1,
         TermEvent::Cwd(_) => 2,
         TermEvent::Shell(_) => 3,
-        TermEvent::ProgramStatus(_) => 4,
+        TermEvent::ProgramStatus(_) => REPORT,
         TermEvent::Notification(_) => 5,
         // `PtyWrite` (never delivered to the sink) and kinds newer than
         // this match: kept in order under their own cap.
@@ -56,19 +68,64 @@ fn kind(ev: &TermEvent) -> usize {
     }
 }
 
-/// Removes the first (oldest) `skip[k]` events of each kind `k` from
-/// `events`, keeping the order of the rest. Returns how many it removed.
-fn drop_oldest(events: &mut Vec<TermEvent>, mut skip: [usize; KINDS]) -> usize {
-    let total: usize = skip.iter().sum();
-    if total > 0 {
-        events.retain(|ev| {
-            let left = &mut skip[kind(ev)];
-            let keep = *left == 0;
-            *left = left.saturating_sub(1);
-            keep
-        });
+/// Whether a newer report `newer` supersedes an older `older`: the same id,
+/// and both clears or neither.
+fn supersedes(newer: &StatusReport, older: &StatusReport) -> bool {
+    let clear = |r: &StatusReport| r.state == ReportState::Clear;
+    clear(newer) == clear(older) && newer.id == older.id
+}
+
+/// Whether some report in `events` supersedes `older`.
+fn superseded_by(events: &[TermEvent], older: &StatusReport) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, TermEvent::ProgramStatus(r) if supersedes(r, older)))
+}
+
+/// The indices of `events`' reports that no later report there supersedes,
+/// the newest [`MAX_RECORDS`] of them. Allocates only for a batch with
+/// reports, and at most `MAX_RECORDS` entries.
+fn surviving_reports(events: &[TermEvent]) -> Vec<usize> {
+    let mut kept: Vec<usize> = Vec::new();
+    for (i, e) in events.iter().enumerate().rev() {
+        if kept.len() == CAPS[REPORT] {
+            break;
+        }
+        if let TermEvent::ProgramStatus(r) = e
+            && !kept
+                .iter()
+                .any(|&j| matches!(&events[j], TermEvent::ProgramStatus(n) if supersedes(n, r)))
+        {
+            kept.push(i);
+        }
     }
-    total
+    kept
+}
+
+/// Removes from `events` the reports `gone` names (by index and report),
+/// then the first (oldest) `skip[k]` remaining events of each kind `k`,
+/// keeping the order of the rest. Returns how many it removed.
+fn cut(
+    events: &mut Vec<TermEvent>,
+    mut skip: [usize; KINDS],
+    mut gone: impl FnMut(usize, &StatusReport) -> bool,
+) -> usize {
+    let before = events.len();
+    let mut at = 0;
+    events.retain(|ev| {
+        let i = at;
+        at += 1;
+        if let TermEvent::ProgramStatus(r) = ev
+            && gone(i, r)
+        {
+            return false;
+        }
+        let left = &mut skip[kind(ev)];
+        let keep = *left == 0;
+        *left = left.saturating_sub(1);
+        keep
+    });
+    before - events.len()
 }
 
 /// One terminal's events not yet taken.
@@ -97,28 +154,50 @@ impl PendingEvents {
         if ev.is_empty() {
             return false;
         }
-        // Outside the lock, the batch is cut to each kind's cap on its own,
-        // so the merge below is bounded however large the batch is.
+        // Outside the lock, the batch is cut to each kind's cap on its own
+        // (reports: coalesced by id), so the merge below is bounded however
+        // large the batch is.
         let mut counts = [0_usize; KINDS];
         for e in &ev {
             counts[kind(e)] += 1;
         }
         let mut over = [0_usize; KINDS];
         for k in 0..KINDS {
-            over[k] = counts[k].saturating_sub(CAPS[k]);
-            counts[k] -= over[k];
+            if k != REPORT {
+                over[k] = counts[k].saturating_sub(CAPS[k]);
+                counts[k] -= over[k];
+            }
         }
-        let mut dropped = drop_oldest(&mut ev, over);
+        let kept = if counts[REPORT] > 0 {
+            surviving_reports(&ev)
+        } else {
+            Vec::new()
+        };
+        counts[REPORT] = kept.len();
+        let mut dropped = cut(&mut ev, over, |i, _| !kept.contains(&i));
 
         let mut slots = self.slots.lock();
         let slot = slots.entry(t).or_default();
         let was_empty = slot.events.is_empty();
         // What the slot holds is older than the batch: it gives way first.
+        // A pending report the batch supersedes goes; then the oldest of
+        // each kind over its cap.
+        let superseded = if counts[REPORT] > 0 {
+            slot.events
+                .iter()
+                .filter(|e| matches!(e, TermEvent::ProgramStatus(r) if superseded_by(&ev, r)))
+                .count()
+        } else {
+            0
+        };
+        slot.counts[REPORT] -= superseded;
         for k in 0..KINDS {
             over[k] = (slot.counts[k] + counts[k]).saturating_sub(CAPS[k]);
             slot.counts[k] += counts[k] - over[k];
         }
-        dropped += drop_oldest(&mut slot.events, over);
+        dropped += cut(&mut slot.events, over, |_, r| {
+            superseded > 0 && superseded_by(&ev, r)
+        });
         slot.events.append(&mut ev);
         slot.dropped += dropped;
         was_empty
@@ -201,6 +280,19 @@ mod tests {
         })
     }
 
+    /// A report for `id` in `state`, told apart by `progress`.
+    fn rep(id: Option<&str>, state: ReportState, progress: u8) -> TermEvent {
+        TermEvent::ProgramStatus(StatusReport {
+            state,
+            id: id.map(str::to_owned),
+            kind: None,
+            progress: Some(progress),
+            app: None,
+            title: None,
+            msg: None,
+        })
+    }
+
     fn cwd(s: &str) -> TermEvent {
         TermEvent::Cwd(s.to_owned())
     }
@@ -253,6 +345,57 @@ mod tests {
         assert!(p.merge(t, vec![cwd("a")]));
         assert!(!p.merge(t, vec![mark(1), cwd("b")]));
         assert_eq!(taken(&p, t), (vec![mark(1), cwd("b")], 1));
+    }
+
+    /// The status engine keeps a record per id, and a newer report replaces
+    /// only its own id's record: a flood on one id must not evict another's.
+    #[test]
+    fn a_report_flood_on_one_id_keeps_the_other_ids() {
+        use ReportState::{Clear, Working};
+        let p = PendingEvents::default();
+        let t = TerminalId::from(1);
+        let mut flood = vec![rep(Some("a"), Working, 0)];
+        flood.extend((0..100).map(|i| rep(Some("b"), Working, i)));
+        assert!(p.merge(t, flood));
+        assert_eq!(
+            taken(&p, t),
+            (
+                vec![rep(Some("a"), Working, 0), rep(Some("b"), Working, 99)],
+                99
+            )
+        );
+
+        // The same across batches, and for reports with no id.
+        assert!(p.merge(t, vec![rep(None, Working, 1), rep(Some("a"), Working, 0)]));
+        for i in 2..100 {
+            assert!(!p.merge(t, vec![rep(None, Working, i)]));
+        }
+        assert_eq!(
+            taken(&p, t),
+            (vec![rep(Some("a"), Working, 0), rep(None, Working, 99)], 98)
+        );
+
+        // A clear is never superseded by a later report for its id: it
+        // removes a whole subtree. A repeated clear is.
+        assert!(p.merge(
+            t,
+            vec![
+                rep(Some("x"), Working, 0),
+                rep(Some("x"), Clear, 0),
+                rep(Some("x"), Working, 1),
+            ]
+        ));
+        assert!(!p.merge(
+            t,
+            vec![rep(Some("x"), Clear, 1), rep(Some("x"), Working, 2)]
+        ));
+        assert_eq!(
+            taken(&p, t),
+            (
+                vec![rep(Some("x"), Clear, 1), rep(Some("x"), Working, 2)],
+                3
+            )
+        );
     }
 
     #[test]
