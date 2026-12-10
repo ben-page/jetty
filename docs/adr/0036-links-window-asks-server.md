@@ -46,10 +46,11 @@ The forces:
   `$VISUAL`, `$EDITOR`, the desktop's text app when the editor table knows it, then the desktop opener. A template's
   program word is never filled from output, and the config refuses a template whose program is a placeholder.
 - **The desktop opener is guarded in layers.** A text file goes to it only with no execute bit, no `#!` start, no
-  `.desktop` name, no `[Desktop Entry]` line, and an `xdg-mime query filetype` answer that is a `text/` type other
-  than `text/html` and not a script or desktop type. A media file goes to it only when `xdg-mime`'s type has the
+  `.desktop` name, no `[Desktop Entry]` line, and an `xdg-mime query filetype` answer whose default app
+  (`xdg-mime query default`, asked afresh) is the default `text/plain` app, whatever its top type: the desktop
+  would open it as text anyway. `text/html` and desktop types refuse even then. A media file goes to it only when `xdg-mime`'s type has the
   sniffed kind's top type (`image/`, `audio/`, `video/`), isn't `image/svg+xml`, and the name isn't `.desktop`. An
-  unknown type (no `xdg-mime`, a failure, a timeout) refuses. Only `http`, `https` and `file` links open; editors
+  unknown type or default app (no `xdg-mime`, a failure, a timeout) refuses. Only `http`, `https` and `file` links open; editors
   still open scripts, as text.
 - **Ctrl+click is Jetty's only over an armed link.** Over one, neither the press nor the release reaches a program
   with mouse reporting on; elsewhere the click is reported as before. Shift wins over Ctrl.
@@ -68,7 +69,9 @@ The forces:
 - **`stat` and sniff on the server.** Lost: the router must not touch the filesystem for this, and a remote window
   must check its own machine's files.
 - **A deny-list for the desktop opener** (refuse script and executable types). Lost: a file whose name gives it
-  another type (a polyglot named `.jar`) passed; the allow-list fails closed.
+  another type (a polyglot named `.jar`) passed; the allow-list fails closed. A `text/` allow-list let
+  `text/x-python` and `text/tcl` through to an interpreter on some desktops, and refused TOML and JSON files the
+  desktop opens as text; comparing the type's default app with the text app's does neither.
 - **Setting `FORCE_HYPERLINK=1` for children.** Lost: children inherit it and write link escapes into pipes and
   files. Programs get `TERM_PROGRAM=jetty` instead (ADR-0030).
 

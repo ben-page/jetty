@@ -759,11 +759,13 @@ fn ctrl_click_on_a_gui_editor_or_no_editor_goes_through_the_worker() {
     );
     assert_eq!(launches(&app.take_sent()), []);
 
-    // No editor at all (auto, no $VISUAL or $EDITOR, no desktop text app): the desktop opener,
-    // as the pill says.
+    // No editor at all (auto, no $VISUAL or $EDITOR, a desktop text app the table doesn't know): the
+    // desktop opener, as the pill says.
     let text = facts(FileKind::Text, "text/plain");
     let (mut app, _, desktop) = app_with(&[("/r/a.rs", Some(text))]);
     file_type(&desktop, "/r/a.rs", "text/rust");
+    default_app(&desktop, "text/plain", NOTES);
+    default_app(&desktop, "text/rust", NOTES);
     hovering(&mut app, file_target("/r/a.rs", Some(3)));
     ctrl_click(&mut app, 5, 2);
     assert_eq!(opened(&desktop), [DesktopCall::Path("/r/a.rs".into())]);
@@ -1003,12 +1005,30 @@ fn desktop_click(
     let text = facts(FileKind::Text, "text/plain");
     let (mut app, files, desktop) = app_with(&[(path, Some(text))]);
     app.home = Some("/home/u".into());
-    // Plain text to xdg-mime, unless the case says otherwise.
+    // Plain text to xdg-mime, opening in a text app the editor table doesn't know, unless the case says
+    // otherwise.
     file_type(&desktop, path, "text/plain");
+    default_app(&desktop, "text/plain", NOTES);
     setup(&files, &desktop);
     hovering(&mut app, file_target(path, None));
     ctrl_click(&mut app, 5, 2);
     (opened(&desktop), app.notice.map(|(text, _)| text))
+}
+
+/// A desktop text app the editor table doesn't know.
+const NOTES: &str = "org.example.notes.desktop";
+
+/// `desktop`'s default app for `mime` is the one with id `id`.
+fn default_app(desktop: &FakeDesktop, mime: &str, id: &str) {
+    let mut apps = desktop.apps.lock().expect("apps lock");
+    apps.retain(|(m, _)| m != mime);
+    apps.push((
+        mime.into(),
+        DesktopApp {
+            id: id.into(),
+            name: id.into(),
+        },
+    ));
 }
 
 /// `desktop`'s type for `path` is `file_type`.
@@ -1034,6 +1054,22 @@ fn a_plain_text_file_still_opens_with_the_desktop() {
         notice.as_deref(),
         Some("Jetty won't hand ~/notes.txt to the desktop; set [links] editor to open it")
     );
+}
+
+#[test]
+fn a_text_file_whose_type_opens_in_the_text_app_goes_to_the_desktop() {
+    for (path, filetype) in [
+        ("/home/u/Cargo.toml", "application/toml"),
+        ("/home/u/a.json", "application/json"),
+        ("/home/u/a.py", "text/x-python"),
+    ] {
+        let (opened, notice) = desktop_click(path, |_, d| {
+            file_type(d, path, filetype);
+            default_app(d, filetype, NOTES);
+        });
+        assert_eq!(opened, [DesktopCall::Path(path.into())], "{filetype}");
+        assert_eq!(notice, None, "{filetype}");
+    }
 }
 
 /// Sets a case's files and desktop up.
@@ -1071,9 +1107,22 @@ fn the_desktop_never_gets_a_script_or_a_desktop_file() {
             }),
         ),
         (
-            "a script type",
+            "a type whose default app is another app",
             "/home/u/a.py",
-            Box::new(|_, d| file_type(d, "/home/u/a.py", "text/x-python-script")),
+            Box::new(|_, d| {
+                file_type(d, "/home/u/a.py", "text/x-python");
+                default_app(d, "text/x-python", "org.python.idle.desktop");
+            }),
+        ),
+        (
+            "a type with no default app",
+            "/home/u/a.tcl",
+            Box::new(|_, d| file_type(d, "/home/u/a.tcl", "text/tcl")),
+        ),
+        (
+            "no default text app",
+            "/home/u/notes.txt",
+            Box::new(|_, d| d.apps.lock().expect("apps lock").clear()),
         ),
         (
             "html",
@@ -1179,7 +1228,7 @@ fn a_tab_for_a_terminal_closed_meanwhile_is_not_launched() {
     app.editor_env.visual = Some("nvim".into());
     hovering(&mut app, file_target("/r/src/pty.rs", Some(42)));
     let here = at(&app, 5, 2);
-    app.press_with(here, PointerButton::Primary, Modifiers::CTRL);
+    app.press_button_with(here, PointerButton::Primary, Modifiers::CTRL);
     app.release_with(here, PointerButton::Primary, Modifiers::CTRL);
     // The worker's answer waits; meanwhile the terminal closes (its workspace no longer shows it).
     let mut other = one_pane();

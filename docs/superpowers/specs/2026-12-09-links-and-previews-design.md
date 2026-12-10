@@ -15,8 +15,10 @@ previews); spec §8 "Ctrl/Cmd+click file paths … URLs are clickable too".
 - §5: a template whose first word holds a placeholder is refused when the config loads and never runs the file.
 - §5 and §6: when the desktop opener opens a text file, the pill reads "Open · {path}" with no line.
 - §5: the desktop opener gets a text file only with no execute bit, no `#!`, no `.desktop` name or `[Desktop Entry]`
-  line, and a `text/` type from `xdg-mime` (not `text/html`, a script or a desktop type); a media file only when
-  `xdg-mime`'s type matches its sniffed kind and isn't `image/svg+xml`; an unknown type refuses.
+  line, and an `xdg-mime` type whose default app is the default `text/plain` app (not `text/html` or a desktop
+  type; R38); a media file only when `xdg-mime`'s type matches its sniffed kind and isn't `image/svg+xml`; an
+  unknown type or default app refuses.
+- §4: a detected token that runs to an end where the 16-row / 4 KiB window cut the line is not a link.
 - §2: `TERM_PROGRAM` is `jetty`, lowercase, and comes with `TERM_PROGRAM_VERSION` from the terminal child
   environment ([ADR-0030](../../adr/0030-terminal-child-environment.md)), not from this plan.
 - Constraints: `PROTO_VERSION` is 22.

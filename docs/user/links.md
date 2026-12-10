@@ -57,11 +57,14 @@ The desktop opener (`xdg-open`) may run what it's given, so Jetty hands it a fil
 document:
 
 - a text file goes to it only when it has no execute bit (user, group or other), doesn't start with `#!`, isn't named
-  `….desktop`, has no `[Desktop Entry]` line, and the desktop's own type for it (`xdg-mime query filetype`) is a
-  `text/` type other than `text/html` and not a script or desktop type;
+  `….desktop`, has no `[Desktop Entry]` line, and the desktop's default app for its type (`xdg-mime query
+  filetype`, then `xdg-mime query default`) is the desktop's default app for plain text, so the desktop would open
+  it in the text editor anyway. A Python file whose type opens in an interpreter or an IDE is refused; a TOML or
+  JSON file whose type opens in the text editor goes. HTML and desktop types are always refused;
 - an image, audio or video file goes to it only when the desktop's type for it matches what its bytes are (an
   `image/` type for an image, and so on) and isn't `image/svg+xml`, and it isn't named `….desktop`;
-- when `xdg-mime` is missing, fails or takes over 2 seconds, nothing goes to the desktop opener.
+- when `xdg-mime` is missing, fails or takes over 2 seconds, or a type has no default app, nothing goes to the
+  desktop opener.
 
 A text file refused this way shows "Jetty won't hand … to the desktop; set [links] editor to open it": an editor
 still opens scripts and other text files. Text files on FAT or NTFS mounts have every execute bit set, so they open

@@ -8,7 +8,7 @@
 //! is a [`Job::Open`], and its outcome comes back as a [`Reply::Opened`]. Before a file opens the
 //! worker checks it again ([`Open`]), so a file deleted or changed since its hover fails with an error
 //! instead of opening; a text file reaches the desktop opener only if it is no script, `.desktop`
-//! file or executable ([`desktop_refusal`]). A terminal editor's tab is checked here too, and the
+//! file or executable, and its type's default app is the text app ([`desktop_refusal`]). A terminal editor's tab is checked here too, and the
 //! window sends its `Launch` on the reply.
 //!
 //! Tests build the worker [`inline`](LinkWorker::inline): a job runs when it is sent and its reply
@@ -283,19 +283,32 @@ impl WorkerCore {
     }
 
     /// Requires the text file `path` to be safe for the desktop opener: no execute bit, no `#!`,
-    /// no `.desktop` name or `[Desktop Entry]` line, and a plain text type by `xdg-mime`; no answer
-    /// from `xdg-mime` refuses ([`desktop_refusal`]).
-    fn check_for_desktop(&self, path: &str) -> Result<(), OpenFailure> {
+    /// no `.desktop` name or `[Desktop Entry]` line, and an `xdg-mime` type whose default app is the
+    /// default `text/plain` app (asked afresh for the file's type; `text/plain`'s is the cached one);
+    /// no answer from `xdg-mime` refuses ([`desktop_refusal`]).
+    fn check_for_desktop(&mut self, path: &str) -> Result<(), OpenFailure> {
         let head = self
             .files
             .head(Path::new(path))
             .map_err(|e| OpenFailure::Failed(e.to_string()))?
             .ok_or_else(|| OpenFailure::Failed("it is no longer there".to_owned()))?;
         let file_type = self.desktop.file_type(Path::new(path));
+        // Not cached: a stale answer for the file's type could hand it to an app that runs it.
+        let type_app = file_type
+            .as_deref()
+            .and_then(|t| self.desktop.default_app(t));
+        let text_app = self.default_app("text/plain");
         let name = Path::new(path)
             .file_name()
             .map_or_else(Default::default, |n| n.to_string_lossy());
-        match desktop_refusal(head.mode, &head.head, &name, file_type.as_deref()) {
+        match desktop_refusal(
+            head.mode,
+            &head.head,
+            &name,
+            file_type.as_deref(),
+            type_app.as_ref().map(|a| a.id.as_str()),
+            text_app.as_ref().map(|a| a.id.as_str()),
+        ) {
             None => Ok(()),
             Some(why) => {
                 tracing::debug!(?why, "a text file was not handed to the desktop");
@@ -380,6 +393,11 @@ impl WorkerCore {
             FileKind::Image | FileKind::Audio | FileKind::Video => facts.mime.as_deref()?,
             FileKind::Folder | FileKind::Other => return None,
         };
+        self.default_app(mime)
+    }
+
+    /// The desktop's default app for `mime`, asked once per type.
+    fn default_app(&mut self, mime: &str) -> Option<DesktopApp> {
         if let Some(app) = self.apps.get(mime) {
             return app.clone();
         }
