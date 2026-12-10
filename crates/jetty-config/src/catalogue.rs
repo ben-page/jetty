@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use crate::schemes;
 use crate::settings::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, DEFAULT_EMOJI_FONT, MAX_FONT_SIZE,
-    MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings,
+    MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings, spelling,
 };
 use crate::write::{SettingEdit, SettingValue};
 
@@ -188,17 +188,9 @@ fn set_bool(field: &mut bool, v: &SettingValue) {
     }
 }
 
-/// A choice field's file value: each choice enum serializes as it is written
-/// in the file.
+/// A choice field's file value: its [`spelling`].
 fn choice<T: Serialize>(field: T) -> SettingValue {
-    // A unit enum cannot fail to serialize to a string, so the fallback never
-    // runs; `choices_match_the_loader` reads every choice enum back to prove it.
-    SettingValue::Str(
-        toml::Value::try_from(field)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default(),
-    )
+    SettingValue::Str(spelling(field))
 }
 
 /// Sets a choice field from its file value, through the loader's own parsing.

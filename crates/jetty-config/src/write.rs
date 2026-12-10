@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::settings::{ConfigError, Settings, TabPosition, TabStyle, line_col, parse};
+use crate::settings::{ConfigError, Settings, TabPosition, TabStyle, line_col, parse, spelling};
 
 /// One setting the client saves.
 #[non_exhaustive]
@@ -33,8 +33,8 @@ impl SettingChange {
     #[must_use]
     pub fn edit(&self) -> SettingEdit {
         let (key, value) = match self {
-            Self::TabStyle(style) => ("tabs.style", SettingValue::Str(style.as_str().to_owned())),
-            Self::TabPosition(pos) => ("tabs.position", SettingValue::Str(pos.as_str().to_owned())),
+            Self::TabStyle(style) => ("tabs.style", SettingValue::Str(spelling(*style))),
+            Self::TabPosition(pos) => ("tabs.position", SettingValue::Str(spelling(*pos))),
             Self::FontSize(px) => ("font.size_px", SettingValue::from_f32(*px)),
             Self::TrayEnabled(on) => ("tray.enabled", SettingValue::Bool(*on)),
             Self::ActivityPanelWidth(px) => {
@@ -1186,5 +1186,45 @@ mod tests {
             (e.key, e.value),
             ("activity_panel.width_px", Some(SettingValue::Float(420.5)))
         );
+    }
+
+    #[test]
+    fn a_setting_change_writes_the_catalogue_spelling() {
+        use crate::catalogue::{Kind, entry};
+        // Every choice variant of `SettingChange`, with every value its enum has.
+        let changes = [
+            (
+                "tabs.style",
+                vec![
+                    SettingChange::TabStyle(TabStyle::Wrap),
+                    SettingChange::TabStyle(TabStyle::Scroll),
+                ],
+            ),
+            (
+                "tabs.position",
+                vec![
+                    SettingChange::TabPosition(TabPosition::Top),
+                    SettingChange::TabPosition(TabPosition::Bottom),
+                ],
+            ),
+        ];
+        for (key, changes) in changes {
+            let Kind::Choice(choices) = entry(key).unwrap().kind else {
+                panic!("{key} is a choice");
+            };
+            let written: Vec<SettingValue> = changes
+                .iter()
+                .map(|c| {
+                    let e = c.edit();
+                    assert_eq!(e.key, key, "{c:?}");
+                    e.value.unwrap()
+                })
+                .collect();
+            let listed: Vec<SettingValue> = choices
+                .iter()
+                .map(|(v, _)| SettingValue::Str((*v).to_owned()))
+                .collect();
+            assert_eq!(written, listed, "{key}");
+        }
     }
 }

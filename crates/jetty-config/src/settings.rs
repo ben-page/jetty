@@ -225,6 +225,17 @@ impl FontSettings {
     }
 }
 
+/// A choice value's spelling in the file: what serde writes for it (its
+/// `rename_all`), the one place a choice enum's file values are spelled.
+pub(crate) fn spelling<T: Serialize>(value: T) -> String {
+    // A unit enum always serializes to a string, so the fallback never runs;
+    // `choices_match_the_loader` reads every choice back to prove it.
+    toml::Value::try_from(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 /// How the tab bar behaves when tabs overflow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -237,17 +248,6 @@ pub enum TabStyle {
     Scroll,
 }
 
-impl TabStyle {
-    /// The value as written in the config file.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Wrap => "wrap",
-            Self::Scroll => "scroll",
-        }
-    }
-}
-
 /// Which edge of the window holds the tab bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -258,17 +258,6 @@ pub enum TabPosition {
     Top,
     /// Below the panes.
     Bottom,
-}
-
-impl TabPosition {
-    /// The value as written in the config file.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Top => "top",
-            Self::Bottom => "bottom",
-        }
-    }
 }
 
 /// Tab bar settings.
@@ -320,18 +309,6 @@ pub enum CursorStyle {
     Beam,
     /// A line along the cell's bottom.
     Underline,
-}
-
-impl CursorStyle {
-    /// The value as written in the config file.
-    #[cfg(test)]
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Block => "block",
-            Self::Beam => "beam",
-            Self::Underline => "underline",
-        }
-    }
 }
 
 /// Cursor settings.
@@ -434,17 +411,6 @@ pub enum NewTerminal {
     Window,
 }
 
-impl NewTerminal {
-    /// The value as written in the config file.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tab => "tab",
-            Self::Window => "window",
-        }
-    }
-}
-
 /// How a window shows workspaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -461,16 +427,6 @@ pub enum WindowMode {
 }
 
 impl WindowMode {
-    /// The value as written in the config file.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Window => "window",
-            Self::Switcher => "switcher",
-            Self::Single => "single",
-        }
-    }
-
     /// Whether a window switches between workspaces (it has the workspace
     /// switcher): [`Switcher`](Self::Switcher) and [`Single`](Self::Single).
     #[must_use]
@@ -1412,6 +1368,24 @@ mod tests {
         p
     }
 
+    /// `value`'s file spelling, after writing it as `key = "<spelling>"` and
+    /// checking the loader reads it back (through `field`) as `value`.
+    fn read_back<T: Serialize + PartialEq + fmt::Debug + Copy>(
+        dir: &tempfile::TempDir,
+        key: &str,
+        value: T,
+        field: impl Fn(&Settings) -> T,
+    ) -> String {
+        let spelled = spelling(value);
+        let p = write(dir, &format!("{key} = \"{spelled}\"\n"));
+        assert_eq!(
+            field(&load_strict(&p).unwrap()),
+            value,
+            "{key} = {spelled:?}"
+        );
+        spelled
+    }
+
     #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -1492,7 +1466,10 @@ mod tests {
         ] {
             let p = write(&dir, &format!("[cursor]\nstyle = \"{text}\"\n"));
             assert_eq!(load_strict(&p).unwrap().cursor.style, want);
-            assert_eq!(want.as_str(), text);
+            assert_eq!(
+                read_back(&dir, "[cursor]\nstyle", want, |s| s.cursor.style),
+                text
+            );
         }
         let p = write(&dir, "[cursor]\nstyle = \"blink\"\n");
         assert!(load_strict(&p).is_err(), "blinking is not offered");
@@ -1914,8 +1891,20 @@ mod tests {
         assert_eq!(s.new_terminal, NewTerminal::Window);
         assert_eq!(s.workspaces.window_mode, WindowMode::Switcher);
         assert!(s.workspaces.auto_per_repo);
-        assert_eq!(NewTerminal::Window.as_str(), "window");
-        assert_eq!(WindowMode::Switcher.as_str(), "switcher");
+        assert_eq!(
+            read_back(&dir, "new_terminal", NewTerminal::Window, |s| s
+                .new_terminal),
+            "window"
+        );
+        assert_eq!(
+            read_back(
+                &dir,
+                "[workspaces]\nwindow_mode",
+                WindowMode::Switcher,
+                |s| { s.workspaces.window_mode }
+            ),
+            "switcher"
+        );
     }
 
     #[test]
@@ -1924,7 +1913,12 @@ mod tests {
         let p = write(&dir, "[workspaces]\nwindow_mode = \"single\"\n");
         let s = load_strict(&p).unwrap();
         assert_eq!(s.workspaces.window_mode, WindowMode::Single);
-        assert_eq!(WindowMode::Single.as_str(), "single");
+        assert_eq!(
+            read_back(&dir, "[workspaces]\nwindow_mode", WindowMode::Single, |s| {
+                s.workspaces.window_mode
+            }),
+            "single"
+        );
         // Single acts as Switcher (spec §7); Window does not switch.
         assert!(WindowMode::Single.switches());
         assert!(WindowMode::Switcher.switches());
