@@ -107,6 +107,11 @@ impl NotifyPolicy {
         self.markup = markup;
     }
 
+    /// Whether bodies are escaped for a notification service that renders markup ([`NotifyPolicy::set_markup`]).
+    pub fn markup(&self) -> bool {
+        self.markup
+    }
+
     /// Takes a new view: the notifications its status changes call for, and the closes for terminals that are
     /// looked at (unless `when = Always`) or gone. The first view only primes.
     pub fn on_view(

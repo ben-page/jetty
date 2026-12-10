@@ -365,6 +365,7 @@ fn main() -> anyhow::Result<ExitCode> {
             enabled: enabled_rx,
             check,
             bus_closed,
+            settings_errors: never(),
         },
         &Instant::now,
         &next_midnight,

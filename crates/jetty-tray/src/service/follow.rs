@@ -25,6 +25,9 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         }
         let actions = self.policy.clear_all();
         self.apply(actions);
+        if let Some(id) = self.notice.withdraw() {
+            self.close_current(id);
+        }
         let results = self.notes.as_ref().map(NoteWorker::retire);
         for d in results.into_iter().flatten() {
             self.worker_done(d, now);
@@ -41,9 +44,9 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     if let Some(notes) = &self.notes {
                         notes.close(id, &server);
                     }
-                    self.show_failed(subject);
+                    self.settle_failed(subject);
                 }
-                Answer::Failed { subject } => self.show_failed(subject),
+                Answer::Failed { subject } => self.settle_failed(subject),
             }
         }
         // Notifications of servers no longer current: closed where they were shown, where nothing else has their id.
@@ -54,6 +57,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             }
         }
         self.policy.abandon_in_flight();
+        self.notice.forget_on_screen();
         self.early = Early::default();
         if let Some(worker) = self.notes.take() {
             // Those that have made their last calls need no wait.

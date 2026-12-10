@@ -8,7 +8,6 @@ use crate::policy::{MAX_MESSAGE, clean, escape};
 
 /// What the service does for a reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // used by the service from Task 3
 pub(crate) enum NoticeAction {
     /// Show this notification; its id arrives through [`SettingsNotice::shown`].
     Show(Notification),
@@ -18,7 +17,6 @@ pub(crate) enum NoticeAction {
 
 /// Which settings errors were announced, and the notice on screen or on its way. At most one is on screen.
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // used by the service from Task 3
 pub(crate) struct SettingsNotice {
     /// The errors already shown, or seen in a window.
     seen: Vec<String>,
@@ -28,7 +26,6 @@ pub(crate) struct SettingsNotice {
     in_flight: VecDeque<bool>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // used by the service from Task 3
 impl SettingsNotice {
     /// A decision that counts `seen` (the start's errors) as already shown.
     pub(crate) fn new(seen: Vec<String>) -> Self {
@@ -93,6 +90,29 @@ impl SettingsNotice {
         if self.in_flight.pop_front() == Some(true) {
             self.seen.clear();
         }
+    }
+
+    /// The newest show was never sent (the queue was full, or there is no client); unlike
+    /// [`SettingsNotice::show_failed`], it settles the newest. A wanted one is forgotten as seen.
+    pub(crate) fn show_not_sent(&mut self) {
+        if self.in_flight.pop_back() == Some(true) {
+            self.seen.clear();
+        }
+    }
+
+    /// The client is going away: returns the notice on screen, for the caller to close, and dooms those in flight
+    /// (closed when they arrive: [`SettingsNotice::shown`] returns false). The errors stay seen.
+    pub(crate) fn withdraw(&mut self) -> Option<u32> {
+        for live in &mut self.in_flight {
+            *live = false;
+        }
+        self.on_screen.take()
+    }
+
+    /// The notification server was replaced: forgets the notice on screen without closing it and returns its id
+    /// (the caller closes it at the old server later). Shows in flight are unaffected; the errors stay seen.
+    pub(crate) fn forget_shown(&mut self) -> Option<u32> {
+        self.on_screen.take()
     }
 
     /// Whether `id` is the notice on screen.
@@ -244,6 +264,73 @@ mod tests {
         assert!(!n.shown(1));
         assert!(n.shown(2));
         assert!(n.is_ours(2));
+    }
+
+    #[test]
+    fn three_replacements_in_flight_leave_only_the_last() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.on_reload(&[e("b")], false, false);
+        n.on_reload(&[e("c")], false, false);
+        assert!(!n.shown(1));
+        assert!(!n.shown(2));
+        assert!(n.shown(3));
+        assert!(n.is_ours(3));
+    }
+
+    #[test]
+    fn a_clean_load_then_a_new_set_while_in_flight() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        assert_eq!(n.on_reload(&[], false, false), vec![]);
+        n.on_reload(&[e("b")], false, false);
+        assert!(!n.shown(1));
+        assert!(n.shown(2));
+    }
+
+    #[test]
+    fn a_show_not_sent_settles_the_newest() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.on_reload(&[e("b")], false, false);
+        // `b`'s show never left: `a`'s answer is still the one withdrawn, and `b` is tried again.
+        n.show_not_sent();
+        assert!(!n.shown(1));
+        assert!(!n.is_ours(1));
+        assert_eq!(
+            n.on_reload(&[e("b")], false, false),
+            vec![note("config.toml has an error", "b")]
+        );
+    }
+
+    #[test]
+    fn withdraw_returns_the_notice_on_screen_and_dooms_those_in_flight() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        assert_eq!(n.withdraw(), Some(7));
+        assert_eq!(n.withdraw(), None);
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        assert_eq!(n.withdraw(), None);
+        assert!(!n.shown(8));
+        // The errors stay seen.
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+    }
+
+    #[test]
+    fn forget_shown_returns_the_notice_on_screen_and_keeps_those_in_flight() {
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        n.shown(7);
+        assert_eq!(n.forget_shown(), Some(7));
+        assert!(!n.is_ours(7));
+        assert_eq!(n.on_reload(&[e("a")], false, false), vec![]);
+        let mut n = SettingsNotice::new(vec![]);
+        n.on_reload(&[e("a")], false, false);
+        assert_eq!(n.forget_shown(), None);
+        assert!(n.shown(8));
+        assert!(n.is_ours(8));
     }
 
     #[test]

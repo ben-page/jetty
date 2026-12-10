@@ -15,16 +15,6 @@ mod follow;
 mod servers;
 mod worker;
 
-/// What a notification is about: the service tracks each by its subject.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Subject {
-    /// A terminal's notification.
-    Terminal(TerminalId),
-    /// The notice about the settings file.
-    #[allow(dead_code)] // constructed by the service from Task 3
-    Settings,
-}
-
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, never, select};
@@ -40,8 +30,18 @@ use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
+use crate::settings_notice::{NoticeAction, SettingsNotice};
 use servers::{Answer, Settled};
 use worker::{Early, IconWorker, NoteDone, NoteWorker, Retired};
+
+/// What a notification is about: the service tracks each by its subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Subject {
+    /// A terminal's notification.
+    Terminal(TerminalId),
+    /// The notice about the settings file ([`SettingsNotice`]).
+    Settings,
+}
 
 /// How long the activation token of a desktop event is kept for the window launch it may cause.
 const TOKEN_KEEP: Duration = Duration::from_secs(5);
@@ -82,6 +82,8 @@ pub struct Inputs {
     /// Disconnects when the desktop's bus connection ends; `never()` without a bus. The loop then ends at once,
     /// without a `Detach`.
     pub bus_closed: Receiver<()>,
+    /// Each reload's errors as the user reads them (empty when the file loaded cleanly).
+    pub settings_errors: Receiver<Vec<String>>,
 }
 
 /// The tray helper's service.
@@ -99,6 +101,8 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     /// Runs on every event `select!` returns, before the loop looks at the bus again (tests only).
     #[cfg(test)]
     after_select: Option<AfterSelect>,
+    /// The settings errors at start.
+    settings_errors: Vec<String>,
 }
 
 impl<N, T, L, W> TrayService<N, T, L, W>
@@ -132,6 +136,7 @@ where
             exit_wait: EXIT_WAIT,
             #[cfg(test)]
             after_select: None,
+            settings_errors: Vec::new(),
         }
     }
 
@@ -148,6 +153,13 @@ where
     #[must_use]
     pub fn with_exit_wait(mut self, wait: Duration) -> Self {
         self.exit_wait = wait;
+        self
+    }
+
+    /// The settings errors at start: they count as seen, since a window opening is what starts the tray.
+    #[must_use]
+    pub fn with_settings_errors(mut self, errors: Vec<String>) -> Self {
+        self.settings_errors = errors;
         self
     }
 
@@ -225,6 +237,7 @@ where
             notes,
             icon,
             policy,
+            notice: SettingsNotice::new(self.settings_errors),
             settings: self.settings,
             hints: self.hints,
             hint_store: self.hint_store,
@@ -273,6 +286,8 @@ struct Loop<'a, L, W> {
     notes: Option<NoteWorker>,
     icon: Option<IconWorker>,
     policy: NotifyPolicy,
+    /// The settings-error notice.
+    notice: SettingsNotice,
     settings: NotificationSettings,
     hints: Hints,
     hint_store: Box<dyn HintStore>,
@@ -315,6 +330,8 @@ enum Event {
     Tray(TrayEvent),
     Check(ServiceCheck),
     Done(NoteDone),
+    /// A settings reload left these errors.
+    SettingsErrors(Vec<String>),
     /// `([notifications] enabled, [tray] enabled)` changed.
     Enabled((bool, bool)),
 }
@@ -358,6 +375,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             mut enabled,
             mut check,
             bus_closed,
+            mut settings_errors,
         } = inputs;
         let (mut done, mut notes) = self.listening();
         loop {
@@ -389,6 +407,10 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 recv(done) -> d => {
                     let Ok(d) = d else { done = never(); continue; };
                     Event::Done(d)
+                },
+                recv(settings_errors) -> e => {
+                    let Ok(e) = e else { settings_errors = never(); continue; };
+                    Event::SettingsErrors(e)
                 },
                 recv(enabled) -> e => {
                     let Ok(e) = e else { enabled = never(); continue; };
@@ -466,6 +488,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             Event::Tray(TrayEvent::Menu { id, token }) => self.menu(id, token, now),
             Event::Check(c) => self.desktop_services(c),
             Event::Done(d) => self.worker_done(d, now),
+            Event::SettingsErrors(errors) => self.settings_reloaded(&errors),
             // Taken out of the event before it is handled (`serve_events`).
             Event::Enabled(_) => {}
         }
@@ -505,6 +528,9 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         match event {
             NotificationEvent::Clicked { id, token } => match self.policy.term_of(id) {
                 Some(term) => self.reveal(term, token, now),
+                None if self.notice.is_ours(id) => {
+                    self.launch(Launch::Overview(OverviewRequest::Show), token);
+                }
                 None => self
                     .early
                     .push(id, NotificationEvent::Clicked { id, token }, now),
@@ -512,6 +538,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             NotificationEvent::Closed { id } => {
                 if self.policy.term_of(id).is_some() {
                     self.policy.closed(id);
+                } else if self.notice.is_ours(id) {
+                    self.notice.closed(id);
                 } else {
                     self.early.push(id, NotificationEvent::Closed { id }, now);
                 }
@@ -521,14 +549,15 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     }
 
     /// The notification server's name has a new owner (`owner`, or none). Every id on screen was the old
-    /// server's, and a click or a look carrying one must reveal and close nothing: they are forgotten, and closed
-    /// only when the client goes away, at the old server. So are the clicks waiting for an id. As at start, the
-    /// new server is assumed to render markup until it says otherwise. Shows the new owner answered before this
-    /// event reached the loop are tracked now.
+    /// server's (the settings notice's too), and a click or a look carrying one must reveal and close nothing:
+    /// they are forgotten, and closed only when the client goes away, at the old server. So are the clicks
+    /// waiting for an id. As at start, the new server is assumed to render markup until it says otherwise. Shows
+    /// the new owner answered before this event reached the loop are tracked now.
     fn server_changed(&mut self, owner: Option<String>, now: Instant) {
         tracing::info!(owner = owner.as_deref(), "the notification server changed");
         self.generation += 1;
-        let forgotten = self.policy.forget_on_screen();
+        let mut forgotten = self.policy.forget_on_screen();
+        forgotten.extend(self.notice.forget_shown());
         // Every signal of the old server came before this event (one queue, in the bus's order), so what is
         // buffered here was meant for it. A click that arrives after this and waits for an id is the new
         // server's: ids are unique per server, so replaying it when a show gets that id is right.
@@ -576,7 +605,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         let Some(notes) = &mut self.notes else {
             // No client to trust an id from (unreachable: answers come from the current worker).
             let (Answer::Shown { subject, .. } | Answer::Failed { subject }) = a;
-            self.show_failed(subject);
+            self.settle_failed(subject);
             return;
         };
         for s in notes.servers.answer(a) {
@@ -592,7 +621,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 server,
             } => {
                 let events = self.early.take(id, now);
-                if self.shown(subject, id) {
+                if self.settle_shown(subject, id) {
                     for e in events {
                         self.note(e, now);
                     }
@@ -609,28 +638,53 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     id,
                     "a notification answered by a replaced server is not tracked"
                 );
-                self.show_failed(subject);
+                self.settle_failed(subject);
             }
-            Settled::Failed { subject } => self.show_failed(subject),
+            Settled::Failed { subject } => self.settle_failed(subject),
         }
     }
 
     /// Records that the notification for `subject` is on screen as `id`; false when it was withdrawn meanwhile.
-    fn shown(&mut self, subject: Subject, id: u32) -> bool {
+    fn settle_shown(&mut self, subject: Subject, id: u32) -> bool {
         match subject {
             Subject::Terminal(term) => self.policy.shown(term, id),
-            Subject::Settings => {
-                tracing::debug!(id, "a settings notice is not tracked yet");
-                false
-            }
+            Subject::Settings => self.notice.shown(id),
         }
     }
 
     /// Settles the show for `subject` as failed.
-    fn show_failed(&mut self, subject: Subject) {
+    fn settle_failed(&mut self, subject: Subject) {
         match subject {
             Subject::Terminal(term) => self.policy.show_failed(term),
-            Subject::Settings => tracing::debug!("a settings notice could not be shown"),
+            Subject::Settings => self.notice.show_failed(),
+        }
+    }
+
+    /// A settings reload left `errors`: the notice is shown, replaced or withdrawn when no window shows a workspace
+    /// ([`SettingsNotice::on_reload`]).
+    fn settings_reloaded(&mut self, errors: &[String]) {
+        let window_open = self.view.workspaces.iter().any(|w| w.window.is_some());
+        let actions = self
+            .notice
+            .on_reload(errors, window_open, self.policy.markup());
+        self.apply_notice(actions);
+    }
+
+    fn apply_notice(&mut self, actions: Vec<NoticeAction>) {
+        for a in actions {
+            match a {
+                NoticeAction::Show(note) => {
+                    let sent = self
+                        .notes
+                        .as_ref()
+                        .is_some_and(|notes| notes.show(Subject::Settings, note));
+                    if !sent {
+                        // No client, or the queue is full: settled now, never left in flight.
+                        self.notice.show_not_sent();
+                    }
+                }
+                NoticeAction::Close(id) => self.close_current(id),
+            }
         }
     }
 
@@ -740,15 +794,21 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                         self.policy.show_failed(term);
                     }
                 }
-                // Every id on screen is the current server's: the others are never tracked.
-                NotifyAction::Close(id) => {
-                    if let Some(server) = notes.servers.current() {
-                        notes.close(id, server);
-                    } else {
-                        tracing::debug!(id, "no notification server to close an id at");
-                    }
-                }
+                NotifyAction::Close(id) => self.close_current(id),
             }
+        }
+    }
+
+    /// Closes the tracked notification `id` at the current server: every id on screen is its own, the others are
+    /// never tracked.
+    fn close_current(&self, id: u32) {
+        let Some(notes) = &self.notes else {
+            return;
+        };
+        if let Some(server) = notes.servers.current() {
+            notes.close(id, server);
+        } else {
+            tracing::debug!(id, "no notification server to close an id at");
         }
     }
 

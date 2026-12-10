@@ -203,6 +203,8 @@ struct Options {
     /// The bus closes inside the loop, right after `select!` returns an enable change and before the loop
     /// checks the bus again ([`TrayService::with_after_select`]); [`Harness::bus_closed`] is `None`.
     close_bus_on_enabled: bool,
+    /// The settings errors at start ([`TrayService::with_settings_errors`]).
+    settings_errors: Vec<String>,
 }
 
 impl Default for Options {
@@ -220,6 +222,7 @@ impl Default for Options {
             hints: Hints::default(),
             exit_wait: None,
             close_bus_on_enabled: false,
+            settings_errors: Vec::new(),
         }
     }
 }
@@ -232,6 +235,9 @@ struct Harness {
     tray: Sender<TrayEvent>,
     settings: Sender<NotificationSettings>,
     enabled: Sender<(bool, bool)>,
+    /// Each reload's settings errors, through a rendezvous: [`Harness::reload`] returns once the loop has taken
+    /// them, so whatever the test sends next is handled after them.
+    settings_errors: Sender<Vec<String>>,
     note_starts: Arc<AtomicUsize>,
     tray_starts: Arc<AtomicUsize>,
     check: Sender<ServiceCheck>,
@@ -348,6 +354,7 @@ fn start(mut o: Options) -> Harness {
     let (settings_tx, settings) = unbounded();
     let (check_tx, check) = unbounded();
     let (enabled_tx, enabled) = unbounded();
+    let (errors_tx, settings_errors) = bounded(0);
     let (ic_tx, icon_calls) = unbounded();
     let (l_tx, launches) = unbounded();
     let (w_tx, writes) = unbounded();
@@ -375,7 +382,8 @@ fn start(mut o: Options) -> Harness {
         Box::new(FakeHintStore(Arc::clone(&saved_hints))),
     )
     .with_starters(note_starter, tray_starter)
-    .with_exit_wait(o.exit_wait.unwrap_or(EXIT_WAIT));
+    .with_exit_wait(o.exit_wait.unwrap_or(EXIT_WAIT))
+    .with_settings_errors(o.settings_errors);
     let (ended_tx, ended) = bounded(1);
     let (bus_tx, bus_closed) = bounded::<()>(0);
     let (service, bus_tx) = if o.close_bus_on_enabled {
@@ -403,6 +411,7 @@ fn start(mut o: Options) -> Harness {
                 enabled,
                 check,
                 bus_closed,
+                settings_errors,
             },
             &clock,
             &midnight,
@@ -415,6 +424,7 @@ fn start(mut o: Options) -> Harness {
         tray: tray_tx,
         settings: settings_tx,
         enabled: enabled_tx,
+        settings_errors: errors_tx,
         note_starts,
         tray_starts,
         check: check_tx,
@@ -466,6 +476,13 @@ impl Harness {
 
     fn view(&self, v: OverviewView) {
         self.send(ServerMsg::Overview(v));
+    }
+
+    /// A reload of the settings that left `errors`; returns once the loop has taken it.
+    fn reload(&self, errors: &[&str]) {
+        self.settings_errors
+            .send(errors.iter().map(|e| (*e).to_owned()).collect())
+            .unwrap();
     }
 
     fn advance(&self, d: Duration) {
@@ -1899,3 +1916,4 @@ fn two_shows_in_flight(h: &Harness) {
 }
 
 mod servers;
+mod settings;

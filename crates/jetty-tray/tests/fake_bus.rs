@@ -215,6 +215,7 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
                 enabled: never(),
                 check: never(),
                 bus_closed: never(),
+                settings_errors: never(),
             },
             &Instant::now,
             &|| None,
