@@ -100,7 +100,7 @@ impl ContextSpawner for HostSpawner {
             .spawn(move || {
                 // Dropped after the host (and its providers) on return and on unwind.
                 let _finished = Finished(finished_tx);
-                Host::new(providers, sink, cfg).run(&rx);
+                run_guarded(Host::new(providers, sink, cfg), &rx);
             });
         let thread = match spawned {
             Ok(handle) => Some((handle, finished)),
@@ -115,6 +115,21 @@ impl ContextSpawner for HostSpawner {
             thread,
             stop_wait,
         })
+    }
+}
+
+/// Runs the host; a panic that still ends the thread is logged, since nothing else would say terminals have
+/// lost their context updates.
+fn run_guarded(host: Host, rx: &Receiver<Msg>) {
+    if catch_unwind(AssertUnwindSafe(|| host.run(rx))).is_err() {
+        error!("context host thread panicked; terminals get no context until a restart");
+    }
+}
+
+/// Sends one answer to `sink`. A sink that panics loses this send, not the host.
+fn send(sink: &dyn ContextSink, key: ContextKey, ctx: TerminalContext) {
+    if catch_unwind(AssertUnwindSafe(|| sink.context(key, ctx))).is_err() {
+        error!(?key, "context sink panicked; this answer is lost");
     }
 }
 
@@ -373,7 +388,7 @@ impl Host {
                         Resolved::Known(ctx, _) => ctx,
                         Resolved::Unknown(_) => TerminalContext::default(),
                     };
-                    self.sink.context(ContextKey::Probe(id), ctx);
+                    send(&*self.sink, ContextKey::Probe(id), ctx);
                 }
                 Job::Terminal(t) => {
                     let Some(tracked) = self.terminals.get_mut(&t) else {
@@ -401,7 +416,7 @@ impl Host {
                                 continue;
                             }
                             tracked.sent = Some(empty.clone());
-                            self.sink.context(ContextKey::Terminal(t), empty);
+                            send(&*self.sink, ContextKey::Terminal(t), empty);
                             continue;
                         }
                     };
@@ -420,7 +435,7 @@ impl Host {
                         self.next_poll = Some(Instant::now() + self.cfg.watch_poll);
                     }
                     if changed {
-                        self.sink.context(ContextKey::Terminal(t), ctx);
+                        send(&*self.sink, ContextKey::Terminal(t), ctx);
                     }
                 }
             }
@@ -517,7 +532,7 @@ mod tests {
         ContextSink, ContextSpawner, GitContext, RepoId, TerminalContext, TerminalId,
     };
 
-    use super::{ContextHost, HostConfig, HostSpawner};
+    use super::{ContextHost, Finished, HostConfig, HostSpawner};
 
     /// Long enough that a missing message is a bug, not a slow machine.
     const WAIT: Duration = Duration::from_secs(5);
@@ -603,12 +618,19 @@ mod tests {
         }
     }
 
-    /// A sink whose first answer panics, which kills the host thread (the sink is called outside `catch_unwind`).
-    struct PanickingSink;
+    /// A sink whose first answer panics; the later ones reach the channel.
+    struct PanicOnceSink {
+        inner: ChannelSink,
+        panicked: AtomicUsize,
+    }
 
-    impl ContextSink for PanickingSink {
-        fn context(&self, _key: ContextKey, _ctx: TerminalContext) {
-            panic!("the sink panics");
+    impl ContextSink for PanicOnceSink {
+        fn context(&self, key: ContextKey, ctx: TerminalContext) {
+            assert!(
+                self.panicked.fetch_add(1, Ordering::SeqCst) > 0,
+                "the sink panics once"
+            );
+            self.inner.context(key, ctx);
         }
     }
 
@@ -669,7 +691,10 @@ mod tests {
             let (sent_tx, sent) = unbounded();
             let spawner = HostSpawner::new(vec![Box::new(fake)], self.cfg.unwrap_or_default());
             let sink: Arc<dyn ContextSink> = if self.panicking_sink {
-                Arc::new(PanickingSink)
+                Arc::new(PanicOnceSink {
+                    inner: ChannelSink(sent_tx),
+                    panicked: AtomicUsize::new(0),
+                })
             } else {
                 Arc::new(ChannelSink(sent_tx))
             };
@@ -1312,22 +1337,47 @@ mod tests {
     }
 
     #[test]
-    fn drop_returns_at_once_when_the_thread_died_of_a_panic() {
+    fn a_panicking_sink_loses_one_send_not_the_host() {
         let rig = Setup {
             folders: vec!["a"],
             panicking_sink: true,
-            cfg: Some(HostConfig::default().with_stop_wait(WAIT)),
             ..Setup::default()
         }
         .start();
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(|_| {})); // keep the expected panic out of the test output
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
-        // The sink's panic ends the thread, which drops the provider on unwind.
+        assert_eq!(rig.call(), "/f/a"); // resolved; its send panics and is lost
+        // The host still serves: a probe in the same drain order answers through the sink.
+        rig.host.locate(ContextKey::Probe(7), "/f/a".to_owned());
+        assert_eq!(rig.call(), "/f/a");
+        let second = rig.answer();
+        panic::set_hook(hook);
+        assert_eq!(second, (ContextKey::Probe(7), ctx("a")));
+    }
+
+    #[test]
+    fn drop_returns_at_once_when_the_thread_died_of_a_panic() {
+        // A thread that ends by a panic while holding the completion guard, as the host thread would.
+        let (tx, _rx) = unbounded();
+        let (finished_tx, finished) = crossbeam_channel::bounded::<()>(0);
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(|_| {})); // keep the expected panic out of the test output
+        let handle = thread::spawn(move || {
+            let _finished = Finished(finished_tx);
+            panic!("the thread dies");
+        });
         assert_eq!(
-            rig.alive.recv_timeout(WAIT),
+            finished.recv_timeout(WAIT),
             Err(RecvTimeoutError::Disconnected)
         );
-        let Rig { host, .. } = rig;
+        panic::set_hook(hook);
+        let host = ContextHost {
+            tx,
+            thread: Some((handle, finished)),
+            stop_wait: WAIT,
+        };
         let started = Instant::now();
         drop(host);
         assert!(
