@@ -24,7 +24,7 @@ modifier bits, on Wayland; every other platform keeps today's behaviour behind t
 xkbcommon-dl 0.4 (new direct dependency of `jetty-platform`, already locked).
 
 **Spec:** issue #331 (`gh issue view 331`) and its bullet in #229. ADR draft:
-`docs/adr/0033-a-key-tap-on-the-window-wayland-session.md` (number taken at landing). The issue wins where this plan
+`docs/adr/0033-a-key-tap-on-the-window-wayland-session.md`. The issue wins where this plan
 is silent.
 
 ## Owner decisions taken by this plan

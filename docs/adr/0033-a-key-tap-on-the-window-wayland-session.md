@@ -1,6 +1,6 @@
 # 0033. A key tap on the window's Wayland session, with xkbcommon loaded at run time
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-10
 - Deciders: owner, Claude session
 
