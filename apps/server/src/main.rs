@@ -29,7 +29,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -448,9 +448,12 @@ fn run_log(log: &ForegroundLog<'_>) -> Option<RotatingLog> {
 /// past `max` bytes, renames it to `<path>.1` (replacing an older one) and starts a new private
 /// log. The process's stderr (panic output, the tray helper's inherited stderr) keeps its
 /// original handle, which after a rotation points at `<path>.1`. A rotation that fails keeps
-/// appending to the current file, and tries again after another `max` bytes. If the rename
-/// succeeds but the new log cannot be opened, lines keep going to the old handle, now
-/// `<path>.1`, which stays uncapped until the next rotation attempt (after `max` more bytes).
+/// appending to the current file, and tries again after another `max` bytes. A rotation checks
+/// that `path` still names the file it holds: if `path` is gone or names another file (say
+/// another start rotated the log and made a new one), it renames nothing and reopens `path`, so
+/// it never moves a file it does not hold over `<path>.1`. So if the rename succeeds but the new
+/// log cannot be opened, lines keep going to the old handle, now `<path>.1`, until the next
+/// rotation attempt (after `max` more bytes) opens `path` again.
 struct RotatingLog {
     path: PathBuf,
     max: u64,
@@ -473,18 +476,39 @@ impl RotatingLog {
         })
     }
 
-    /// Moves the full log aside and opens a new one; on any failure the current file stays.
+    /// Moves the full log aside and opens a new one at `path`. When `path` no longer names the
+    /// held file (it is gone, or another start rotated it and made a new one), nothing is renamed,
+    /// so a file this writer does not hold is never moved over `<path>.1`: `path` is just
+    /// reopened. If the rename fails otherwise, or the reopen fails, the current file stays.
     fn rotate(&self, state: &mut LogState) {
-        let mut old = self.path.as_os_str().to_owned();
-        old.push(".1");
-        if std::fs::rename(&self.path, old).is_ok()
-            && let Ok(file) = open_append(&self.path)
-        {
+        let reopen = if self.path_names(&state.file) {
+            let mut old = self.path.as_os_str().to_owned();
+            old.push(".1");
+            match std::fs::rename(&self.path, old) {
+                Ok(()) => true,
+                // Gone since the check: there is nothing to move, but a new log can start.
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        } else {
+            true
+        };
+        if reopen && let Ok(file) = open_append(&self.path) {
             state.file = file;
         }
         // Either way the count restarts, so a failing rotation is retried once per `max` bytes,
         // not once per line.
         state.written = 0;
+    }
+
+    /// Whether `path` names `file` (the same device and inode). A missing `path` does not; a
+    /// `file` whose metadata cannot be read is taken to be `path`, as before any move.
+    fn path_names(&self, file: &File) -> bool {
+        let Ok(at_path) = std::fs::metadata(&self.path) else {
+            return false;
+        };
+        file.metadata().map_or(true, |held| {
+            held.dev() == at_path.dev() && held.ino() == at_path.ino()
+        })
     }
 }
 
@@ -1333,6 +1357,56 @@ mod tests {
         (&log).write_all(b"cc").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"aaaaaaaabbbbcc");
         assert!(old.join("f").exists());
+    }
+
+    #[test]
+    fn a_log_moved_away_is_not_replaced_and_a_new_one_is_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let moved = dir.path().join("moved.log");
+        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        std::fs::rename(&path, &moved).unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(std::fs::read(&moved).unwrap(), b"aaaaaaaa");
+        assert_eq!(std::fs::read(&path).unwrap(), b"bbbb");
+        assert_eq!(mode_of(&path), 0o600);
+        assert!(!dir.path().join("server.log.1").exists());
+    }
+
+    #[test]
+    fn a_rotation_whose_reopen_failed_reopens_at_the_next_one() {
+        // The state a rename that succeeded and a reopen that failed leave: the held file is
+        // `<path>.1` and `path` is gone.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let old = dir.path().join("server.log.1");
+        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        std::fs::rename(&path, &old).unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"aaaaaaaa");
+        assert_eq!(std::fs::read(&path).unwrap(), b"bbbb");
+        // Capped again from here: the next rotation moves the new log over `.1`.
+        (&log).write_all(b"cccccccc").unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"bbbb");
+        assert_eq!(std::fs::read(&path).unwrap(), b"cccccccc");
+    }
+
+    #[test]
+    fn a_log_another_start_rotated_is_not_replaced_by_the_new_one() {
+        // Another `jetty-server` start moved this run's log to `.1` and created a new one.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let old = dir.path().join("server.log.1");
+        let log = RotatingLog::open(path.clone(), 10).unwrap();
+        (&log).write_all(b"aaaaaaaa").unwrap();
+        std::fs::rename(&path, &old).unwrap();
+        drop(open_append(&path).unwrap());
+        std::fs::write(&path, b"new").unwrap();
+        (&log).write_all(b"bbbb").unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"aaaaaaaa");
+        assert_eq!(std::fs::read(&path).unwrap(), b"newbbbb");
     }
 
     #[test]
