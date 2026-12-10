@@ -724,6 +724,29 @@ mod tests {
         recv_delay: Duration,
         /// How many times `close` was called.
         closes: AtomicUsize,
+        /// Each send waits until the test opens this.
+        send_gate: Option<Gate>,
+    }
+
+    /// A gate sends wait on until the test opens it.
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        opened: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn wait(&self) {
+            let mut open = lock(&self.open);
+            while !*open {
+                open = self.opened.wait(open).expect("the gate's lock");
+            }
+        }
+
+        fn open(&self) {
+            *lock(&self.open) = true;
+            self.opened.notify_all();
+        }
     }
 
     impl Fake {
@@ -736,6 +759,7 @@ mod tests {
                 send_fails: false,
                 recv_delay: Duration::ZERO,
                 closes: AtomicUsize::new(0),
+                send_gate: None,
             };
             (fake, sent)
         }
@@ -744,6 +768,9 @@ mod tests {
     impl Transport for Fake {
         fn send(&self, m: &ClientMsg) -> io::Result<()> {
             thread::sleep(self.send_delay);
+            if let Some(gate) = &self.send_gate {
+                gate.wait();
+            }
             if self.send_fails {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
@@ -1168,9 +1195,12 @@ mod tests {
             ("decode error", decode_error()),
         ];
         for (what, ending) in cases {
-            // `Hello` and `Attach` are queued when the reader ends.
+            // `Hello` and `Attach` are queued when the reader ends. A send
+            // the writer starts before the reader ended waits until the
+            // transport is closed, so `Attach` meets an ended connection
+            // whatever the threads' timing.
             let (mut fake, _) = Fake::new(vec![ending]);
-            fake.send_delay = Duration::from_millis(100);
+            fake.send_gate = Some(Gate::default());
             let fake = Arc::new(fake);
             let c = Connection::new(
                 Shared2(Arc::clone(&fake)),
@@ -1188,6 +1218,7 @@ mod tests {
                 assert!(Instant::now() < deadline, "{what}: transport not closed");
                 thread::sleep(Duration::from_millis(2));
             }
+            fake.send_gate.as_ref().expect("the gate is set").open();
             // The reader and the writer each hold an `Arc` of the transport;
             // only the connection's own is left once both returned.
             while Arc::strong_count(&c.transport) > 1 {
