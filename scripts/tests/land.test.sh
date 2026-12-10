@@ -146,6 +146,79 @@ t_large_docs_branch_skips_the_gate() {
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "list=$size bytes rc=$rc out=$(tail -3 <<<"$out")"
 }
 
+# Prints the entries of COMPILED_DOCS as land.sh defines them (the test never keeps its own copy).
+compiled_docs() { (eval "$(sed -n '/^COMPILED_DOCS=(/,/^)/p' "$HERE/scripts/land.sh")"; printf '%s\n' "${COMPILED_DOCS[@]}"); }
+# Asserts a refused landing: exit $1, main unmoved ($2), the backup tag kept; $3 is the test name, $4 the output.
+refused() {
+  local want=$1 before=$2 name=$3 rc=$4 out=$5
+  [ "$rc" -eq "$want" ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] \
+    && git -C "$R" show-ref --verify --quiet refs/tags/pre-land-backup/plan/feat \
+    && grep -q "NOT LANDED" <<<"$out" && ok "$name" || bad "$name" "rc=$rc (want $want) out=$out"
+}
+
+t_commit_made_during_the_gate_is_not_landed() {
+  setup g1; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  out="$(cd "$W" && JETTY_GATE='git commit -q --amend --no-verify --allow-empty -m amended' bash scripts/land.sh 2>&1)"; rc=$?
+  refused 6 "$before" "${FUNCNAME[0]}" $rc "$out"
+}
+t_edit_made_during_the_gate_is_refused() {
+  setup g2; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  out="$(cd "$W" && JETTY_GATE='echo stray > stray.txt' bash scripts/land.sh 2>&1)"; rc=$?
+  refused 6 "$before" "${FUNCNAME[0]}" $rc "$out"
+}
+t_primary_leaving_main_during_the_gate_is_refused() {
+  setup g3; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  out="$(cd "$W" && JETTY_GATE="git -C '$R' checkout -q -b elsewhere" bash scripts/land.sh 2>&1)"; rc=$?
+  refused 5 "$before" "${FUNCNAME[0]}" $rc "$out"
+}
+t_missing_gate_is_refused() {
+  local name=${FUNCNAME[0]} before out rc fails=""
+  setup g4; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  git -C "$W" rm -q scripts/check.sh; git -C "$W" commit -q -m "drop the gate"
+  out="$(cd "$W" && env -u JETTY_GATE bash scripts/land.sh 2>&1)"; rc=$?
+  { [ $rc -eq 2 ] && grep -q "check.sh" <<<"$out" && [ "$(git -C "$R" rev-parse main)" = "$before" ] \
+    && git -C "$R" show-ref --verify --quiet refs/tags/pre-land-backup/plan/feat; } || fails+=" deleted(rc=$rc)"
+  out="$(cd "$W" && JETTY_GATE='' bash scripts/land.sh 2>&1)"; rc=$?
+  [ $rc -eq 2 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] || fails+=" empty(rc=$rc)"
+  out="$(cd "$W" && JETTY_GATE=true bash scripts/land.sh 2>&1)"; rc=$?
+  { [ $rc -eq 0 ] && [ "$(git -C "$R" rev-parse main)" = "$(git -C "$W" rev-parse HEAD)" ]; } || fails+=" explicit(rc=$rc)"
+  setup g5; branch_with_change feat; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  chmod -x "$W/scripts/check.sh"; git -C "$W" add scripts/check.sh; git -C "$W" commit -q -m "drop the mode bit"
+  out="$(cd "$W" && env -u JETTY_GATE bash scripts/land.sh 2>&1)"; rc=$?
+  { [ $rc -eq 2 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ]; } || fails+=" mode(rc=$rc)"
+  setup g6; git -C "$R" rm -q scripts/check.sh; git -C "$R" commit -q --no-verify -m "no gate on main"
+  branch_with_change docs docs/note.md; inside "$W"
+  out="$(cd "$W" && env -u JETTY_GATE bash scripts/land.sh 2>&1)"; rc=$?
+  { [ $rc -eq 0 ] && grep -q "docs only" <<<"$out"; } || fails+=" docsonly(rc=$rc)"
+  [ -z "$fails" ] && ok "$name" || bad "$name" "failed:$fails"
+}
+t_rename_into_docs_runs_the_gate() {
+  setup g8; mkdir -p "$R/src"; echo 'fn main() {}' > "$R/src/x.rs"
+  git -C "$R" add src/x.rs; git -C "$R" commit -q --no-verify -m "add a source file"
+  worktree feat; mkdir -p "$W/docs"; git -C "$W" mv src/x.rs docs/x.md
+  git -C "$W" commit -qm "move into docs"; before="$(git -C "$R" rev-parse main)"; inside "$W"
+  out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
+  refused 4 "$before" "${FUNCNAME[0]}" $rc "$out"
+}
+t_compiled_docs_run_the_gate() {
+  local name=${FUNCNAME[0]} doc n=0 fails="" before out rc
+  while IFS= read -r doc; do
+    [ -n "$doc" ] || continue; n=$((n+1))
+    setup "cd$n"; branch_with_change feat "$doc"; before="$(git -C "$R" rev-parse main)"; inside "$W"
+    out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
+    { [ $rc -eq 4 ] && [ "$(git -C "$R" rev-parse main)" = "$before" ] \
+      && git -C "$R" show-ref --verify --quiet refs/tags/pre-land-backup/plan/feat; } || fails+=" $doc(rc=$rc)"
+  done < <(compiled_docs)
+  [ $n -gt 0 ] && [ -z "$fails" ] && ok "$name" || bad "$name" "entries=$n failed:$fails"
+}
+t_empty_net_diff_counts_as_docs_only() {
+  setup g9; branch_with_change feat src/a.rs; inside "$W"
+  git -C "$W" rm -q src/a.rs; git -C "$W" commit -qm "revert"
+  [ -z "$(git -C "$W" diff --name-only main..HEAD)" ] || { bad "${FUNCNAME[0]}" "diff not empty"; return; }
+  out="$(cd "$W" && JETTY_GATE='exit 1' bash scripts/land.sh 2>&1)"; rc=$?
+  [ $rc -eq 0 ] && grep -q "docs only" <<<"$out" && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$out"
+}
+
 t_scripts_are_committed_executable() {
   local modes; modes="$(git -C "$HERE" ls-files -s -- scripts | awk '$1 != "100755" && ($4 ~ /\.sh$/ || $4 ~ /^scripts\/hooks\//) {print $4}')"
   [ -z "$modes" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "not 100755: $(echo $modes)"

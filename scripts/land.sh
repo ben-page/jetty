@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Land the current worktree's branch on main: one lander at a time, rebase onto main (never merge), run the gate
-# (skipped when only docs changed), then fast-forward main in the primary clone. Prints `land: LANDED <sha> on main`
+# (skipped when only docs changed; a docs file a test compiles counts as code), then fast-forward main in the primary clone. Prints `land: LANDED <sha> on main`
 # or `land: NOT LANDED (<reason>)`. Never pushes.
 # Usage: scripts/land.sh            (from the branch's worktree)
-# Env:   JETTY_GATE   override the gate command (default: scripts/check.sh when present)
-# Exit:  0 landed · 2 precondition · 3 rebase conflict (rebase aborted; rebase by hand, then re-run) · 4 gate red
-#        · 5 primary clone not ready for the fast-forward
+# Env:   JETTY_GATE   override the gate command (default: scripts/check.sh; a branch that needs a gate and has none is refused)
+# Exit:  0 landed · 2 precondition (including no gate) · 3 rebase conflict (rebase aborted; rebase by hand, then re-run)
+#        · 4 gate red · 5 primary clone not ready for the fast-forward · 6 the worktree changed while the gate ran
 set -uo pipefail
 ALLOWED_EMAIL="744035+ben-page@users.noreply.github.com"
 fail() { echo "land: NOT LANDED ($2)" >&2; exit "$1"; }
@@ -38,22 +38,41 @@ base="$(git merge-base main HEAD)"
 bad="$(git log --format='%h %ae %ce' "$base"..HEAD | awk -v ok="$ALLOWED_EMAIL" '$2 != ok || $3 != ok')"
 [ -z "$bad" ] || { echo "$bad" >&2; fail 2 "commits with a non-public email (must be $ALLOWED_EMAIL)"; }
 
-# The list is captured, then tested: `grep -q` on a pipe exits at the first code path and kills a long `git diff`.
-changed="$(git diff --name-only "$base"..HEAD)" || fail 2 "git diff failed"
-if grep -qvE '^docs/|\.md$' <<<"$changed"; then
+# Docs a Rust source compiles in (include_str! and friends): a change to one can fail a test, so it is code here.
+# scripts/tests/repo.test.sh fails until a newly compiled docs file is listed.
+COMPILED_DOCS=(
+  docs/user/settings.md
+  docs/superpowers/specs/2026-12-07-vt-engine-inventory.md
+)
+
+# Docs only: every path (renames split into a delete and an add) is under docs/ or ends in .md, and is not compiled in.
+# An empty list is docs only: there is nothing to gate. The list is captured, then read: `grep -q` on a pipe exits at
+# the first match and kills a long `git diff`.
+changed="$(git -c core.quotepath=off diff --no-renames --name-only "$base"..HEAD)" || fail 2 "git diff failed"
+needs_gate=0
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  case "$path" in docs/*|*.md) ;; *) needs_gate=1; break ;; esac
+  for compiled in "${COMPILED_DOCS[@]}"; do [ "$path" = "$compiled" ] && needs_gate=1; done
+done <<<"$changed"
+
+head="$(git rev-parse HEAD)"
+if [ "$needs_gate" -eq 1 ]; then
   gate="${JETTY_GATE:-}"
   if [ -z "$gate" ] && [ -x "$top/scripts/check.sh" ]; then gate="$top/scripts/check.sh"; fi
-  if [ -n "$gate" ]; then
-    echo "land: gate: $gate" >&2
-    (cd "$top" && bash -c "$gate") || fail 4 "gate failed"
-  else
-    echo "land: WARNING no gate (scripts/check.sh missing)" >&2
-  fi
+  [ -n "$gate" ] || fail 2 "no gate: JETTY_GATE is unset or empty and scripts/check.sh is missing or not executable"
+  echo "land: gate: $gate" >&2
+  (cd "$top" && bash -c "$gate") || fail 4 "gate failed"
+  # Land the commit the gate ran on: anything the gate changed is not what was tested.
+  [ "$(git rev-parse HEAD)" = "$head" ] && [ "$(git branch --show-current)" = "$branch" ] \
+    || fail 6 "the gate moved HEAD or the branch; commit nothing during the gate, then re-run"
+  [ -z "$(git status --porcelain)" ] || fail 6 "the gate left changes in this worktree; commit or remove them, then re-run"
+  [ "$(git -C "$primary" branch --show-current)" = "main" ] || fail 5 "primary clone $primary left main during the gate"
+  [ -z "$(git -C "$primary" status --porcelain --untracked-files=no)" ] || fail 5 "primary clone changed during the gate"
 else
   echo "land: docs only, no gate" >&2
 fi
 
-head="$(git rev-parse HEAD)"
 git -C "$primary" merge --ff-only -q "$head" >/dev/null 2>&1 || fail 5 "fast-forward of main refused (main moved or primary not clean)"
 git tag -d "pre-land-backup/$branch" >/dev/null  # landed: the recovery point is no longer needed (kept on any failure)
 echo "land: LANDED $head on main"

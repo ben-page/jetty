@@ -11,10 +11,14 @@ Read when: landing a branch on `main`, or a landing that came back. Worktrees an
   3. tags `pre-land-backup/<branch>` (deleted after a successful landing, kept on any failure) and rebases onto
      `main` with rerere off (a conflict aborts the rebase and exits 3);
   4. refuses an empty branch, a merge commit, and any commit not authored and committed as `744035+ben-page@users.noreply.github.com`;
-  5. runs the gate, `scripts/check.sh` (or `$JETTY_GATE`), unless every changed path is under `docs/` or ends in `.md`;
-  6. fast-forwards `main` in the primary clone and prints `land: LANDED <sha> on main`.
+  5. runs the gate, `scripts/check.sh` (or `$JETTY_GATE`), unless every changed path (a rename counts as a delete and
+     an add) is under `docs/` or ends in `.md` and none is listed in `COMPILED_DOCS` in `land.sh` (docs a test
+     compiles in); a branch that needs a gate and has none is refused;
+  6. refuses if the gate moved `HEAD` or left changes, or if the primary clone left a clean `main`;
+  7. fast-forwards `main` in the primary clone to the commit the gate ran on and prints `land: LANDED <sha> on main`.
 
-  Exit codes: 0 landed, 2 precondition, 3 rebase conflict, 4 gate red, 5 primary clone not ready.
+  Exit codes: 0 landed, 2 precondition (no gate included), 3 rebase conflict, 4 gate red, 5 primary clone not ready,
+  6 the worktree changed during the gate.
   Enforced by: `scripts/tests/land.test.sh`; `scripts/check.sh` runs every script suite (`scripts/tests/run-all.sh`).
 - **Call a branch landed only with the sha from `land: LANDED`, and check it with
   `git merge-base --is-ancestor <sha> main`.** Only then remove the worktree.

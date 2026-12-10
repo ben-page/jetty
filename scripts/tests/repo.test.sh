@@ -76,6 +76,42 @@ FIX
     || bad "t_early_exit_scanner_skips_files_without_pipefail" "flagged a file with no pipefail"
 }
 
+# compiled_docs_from_sources: prints the repo-relative path of every docs-or-.md file a Rust source compiles in with
+# include_str!/include_bytes!/include!. Each invocation is joined to one line first (it may span several); a plain
+# literal resolves against the source file's directory, concat!(env!("CARGO_MANIFEST_DIR"), "...") against the crate dir.
+compiled_docs_from_sources() {
+  local f dir crate inv rel lit
+  while IFS= read -r f; do
+    dir="$(dirname "$f")"; crate="$dir"
+    while [ "$crate" != "." ] && [ "$crate" != "/" ] && [ ! -f "$HERE/$crate/Cargo.toml" ]; do crate="$(dirname "$crate")"; done
+    while IFS= read -r inv; do
+      if grep -q 'CARGO_MANIFEST_DIR' <<<"$inv"; then
+        lit="$(grep -oE '"[^"]*"' <<<"$inv" | grep -v CARGO_MANIFEST_DIR | tr -d '"' | tr -d '\n')"; rel="$crate/$lit"
+      else
+        lit="$(grep -oE '"[^"]*"' <<<"$inv" | head -n1 | tr -d '"')"; rel="$dir/$lit"
+      fi
+      rel="$(realpath -m --relative-to="$HERE" "$HERE/$rel")"
+      case "$rel" in docs/*|*.md) echo "$rel" ;; esac
+    done < <(tr '\n' ' ' < "$HERE/$f" | grep -oE 'include(_str|_bytes)?!\([^)]*(\([^)]*\)[^)]*)*\)')
+  done < <(git -C "$HERE" ls-files '*.rs')
+}
+
+t_compiled_docs_list_matches_the_sources() {
+  local name=${FUNCNAME[0]} listed found d missing="" absent=""
+  listed="$(eval "$(sed -n '/^COMPILED_DOCS=(/,/^)/p' "$HERE/scripts/land.sh")"; printf '%s\n' "${COMPILED_DOCS[@]:-}")"
+  found="$(compiled_docs_from_sources | sort -u)"
+  for d in "$HERE/docs/user/settings.md" "$HERE/docs/superpowers/specs/2026-12-07-vt-engine-inventory.md"; do
+    grep -qxF "${d#"$HERE"/}" <<<"$found" || missing+=" scanner-missed:${d#"$HERE"/}"
+  done
+  while IFS= read -r d; do
+    [ -n "$d" ] && ! grep -qxF "$d" <<<"$listed" && missing+=" unlisted:$d"
+  done <<<"$found"
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ ! -f "$HERE/$d" ] && absent+=" $d"
+  done <<<"$listed"
+  [ -n "$listed" ] && [ -z "$missing" ] && [ -z "$absent" ] && ok "$name" || bad "$name" "listed=[$(echo $listed)] problems:$missing nonexistent:$absent"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
 echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }
