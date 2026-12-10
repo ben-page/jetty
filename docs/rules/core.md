@@ -36,9 +36,10 @@ Every session loads this file. For anything else, read the one file [the index](
 
 - Every change, however small and docs included, gets its own worktree before the first edit:
   `scripts/new-worktree.sh <name>` creates `~/Solutions/jetty-<name>` on branch `plan/<name>` from `main`.
-- **`main` takes no commits.** Land a branch with `scripts/land.sh` from its worktree: it lands one branch at a time,
+- **`main` takes no commits.** When your work is done and verified, land it yourself, without asking, with
+  `scripts/land.sh` from its worktree: it lands one branch at a time,
   rebases onto `main`, runs the gate (not for docs-only changes), fast-forwards `main` and prints
-  `land: LANDED <sha> on main`. Then remove your worktree and branch.
+  `land: LANDED <sha> on main`. Then remove your worktree and branch; never leave either for the owner.
 - Rebase onto `main`, never merge `main` into a branch. Never base work on another session's unlanded branch.
 - Long form: [branches and worktrees](process/branches-and-worktrees.md), [landing](process/landing.md).
 
