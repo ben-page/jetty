@@ -99,9 +99,10 @@ pub struct Notifications {
 impl Notifications {
     /// Subscribes to the server's `ActivationToken`, `ActionInvoked` and `NotificationClosed` signals (one rule
     /// for the server's interface, so they arrive in the order the server sent them) and starts the worker that
-    /// sends their [`NotificationEvent`]s to `events`, each converted to `E` on the worker. Only signals from the
-    /// current owner of `org.freedesktop.Notifications` count. No server needs to be running yet. Every
-    /// notification carries `identity`.
+    /// sends their [`NotificationEvent`]s to `events`, each converted to `E` on the worker. `E::from` must be
+    /// cheap and must not block: the events after it wait for it. Only signals from the current owner of
+    /// `org.freedesktop.Notifications` count. No server needs to be running yet. Every notification carries
+    /// `identity`.
     ///
     /// An `ActivationToken` is paired with the next click of the same id; one arriving up to 50 ms after the
     /// click still joins it, and after that the click is sent without a token.

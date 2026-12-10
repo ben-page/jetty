@@ -120,8 +120,9 @@ pub struct StatusNotifier {
 impl StatusNotifier {
     /// Starts the item as `identity`, showing `model`, and sends its [`TrayEvent`]s to `events`, each converted to
     /// `E` on the bus's dispatch thread (events that do not fit in a full channel are dropped with a warning: that
-    /// thread never waits). Registers with the watcher if one runs; if none does, the item registers when one
-    /// appears.
+    /// thread never waits). `E::from` runs on that thread, so it must be cheap and must not block: every bus
+    /// message waits behind it. Registers with the watcher if one runs; if none does, the item registers when
+    /// one appears.
     ///
     /// Blocks for its bus calls: the name requests (up to 10 s each) and the registration (up to 5 s).
     ///

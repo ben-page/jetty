@@ -29,6 +29,7 @@ mod message;
 #[cfg(unix)]
 mod notifications;
 mod object;
+#[cfg(unix)]
 mod proxy;
 mod rule;
 #[cfg(unix)]
@@ -56,9 +57,8 @@ pub use notifications::{
 };
 pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
 pub use rule::MatchRule;
-pub use sni::MAX_PIXMAP_SIZE;
 #[cfg(unix)]
-pub use sni::{StatusNotifier, TrayEvent, TrayModel, tray_host_present};
+pub use sni::{MAX_PIXMAP_SIZE, StatusNotifier, TrayEvent, TrayModel, tray_host_present};
 pub use value::{Signature, Value};
 pub use wire::{decode_body, encode_body};
 
