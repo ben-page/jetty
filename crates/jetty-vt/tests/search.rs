@@ -2,22 +2,19 @@
 
 use jetty_vt::{CaseMode, Direction, PatternKind, QueryError, Search, SearchStep, Terminal};
 
+#[path = "support/common.rs"]
+mod common;
 #[path = "support/query.rs"]
 mod support;
 
-use support::{at, feed, p, term};
+use common::{fed, feed, terminal_with_scrollback};
+use support::{at, p};
 
 use CaseMode::{Insensitive, Sensitive, Smart};
 use Direction::{Backward as Bk, Forward as F};
 use PatternKind::{Literal as Lit, Regex as Re};
 
 type Span = ((i64, u16), (i64, u16));
-
-fn fed(cols: u16, rows: u16, scrollback: usize, input: &str) -> Terminal {
-    let mut t = term(cols, rows, scrollback);
-    feed(&mut t, input.as_bytes());
-    t
-}
 
 /// The first match of a case-sensitive `pattern` from `from`.
 fn find(
@@ -228,7 +225,7 @@ fn not_found_at_the_ends() {
 
 #[test]
 fn a_stale_from_is_an_error() {
-    let mut t = term(10, 2, 2);
+    let mut t = terminal_with_scrollback(10, 2, 2);
     feed(&mut t, b"first");
     let stale = p(&t, 0, 0);
     feed(&mut t, "\r\nb\r\nc\r\nd\r\ne\r\nf".as_bytes());

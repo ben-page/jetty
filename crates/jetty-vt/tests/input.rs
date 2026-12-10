@@ -1,25 +1,14 @@
 //! Input encoding through the public `Terminal` API: the encoders follow the modes the program sets.
 
-use std::time::Instant;
-
 use jetty_vt::{
     Config, Key, KeyEvent, KeyKind, Modifiers, MouseButton, MouseEvent, MouseKind, NamedKey, Size,
     Terminal,
 };
 
-fn term() -> Terminal {
-    Terminal::new(Config::new(Size::new(10, 2)))
-}
+#[path = "support/common.rs"]
+mod common;
 
-fn feed(terminal: &mut Terminal, bytes: &[u8]) {
-    terminal.feed(bytes, Instant::now(), &mut Discard);
-}
-
-struct Discard;
-
-impl jetty_vt::Sink for Discard {
-    fn event(&mut self, _event: jetty_vt::Event) {}
-}
+use common::{feed, terminal};
 
 fn press(key: Key) -> KeyEvent {
     KeyEvent {
@@ -68,7 +57,7 @@ fn mouse(terminal: &Terminal, event: MouseEvent) -> Vec<u8> {
 
 #[test]
 fn encoders_read_the_live_modes() {
-    let mut t = term();
+    let mut t = terminal(10, 2);
     let up = press(Key::Named(NamedKey::Up));
     assert_eq!(key(&t, &up), b"\x1b[A");
     feed(&mut t, b"\x1b[?1h");
@@ -84,7 +73,7 @@ fn encoders_read_the_live_modes() {
 
 #[test]
 fn mouse_follows_the_mode_sequences() {
-    let mut t = term();
+    let mut t = terminal(10, 2);
     let event = left_press();
     assert_eq!(mouse(&t, event), b"");
     feed(&mut t, b"\x1b[?1000h");
@@ -97,7 +86,7 @@ fn mouse_follows_the_mode_sequences() {
 
 #[test]
 fn focus_follows_the_mode_sequence() {
-    let mut t = term();
+    let mut t = terminal(10, 2);
     assert_eq!(focus(&t, true), b"");
     assert_eq!(focus(&t, false), b"");
     feed(&mut t, b"\x1b[?1004h");
@@ -107,7 +96,7 @@ fn focus_follows_the_mode_sequence() {
 
 #[test]
 fn keypad_follows_deckpam() {
-    let mut t = term();
+    let mut t = terminal(10, 2);
     let five = press(Key::Named(NamedKey::Kp5));
     assert_eq!(key(&t, &five), b"5");
     feed(&mut t, b"\x1b=");
@@ -138,7 +127,7 @@ fn kitty_feature_off_sends_text_as_utf8() {
 
 #[test]
 fn every_encoder_appends() {
-    let mut t = term();
+    let mut t = terminal(10, 2);
     feed(&mut t, b"\x1b[?1004h\x1b[?2004h\x1b[?1000h");
     let mut out = b"x".to_vec();
     t.encode_focus(true, &mut out);

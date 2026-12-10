@@ -2,7 +2,7 @@
 
 use jetty_vt::{Config, Event, ReplyKind, ReplyKinds, Size};
 
-use crate::support::{feed, reply, row_text, terminal, terminal_with};
+use crate::support::{feed, reply, screen_row_text, terminal, terminal_with};
 
 fn title(text: &str) -> Event {
     Event::Title(text.to_string())
@@ -133,7 +133,7 @@ fn window_operations_are_consumed() {
         b"\x1b[1t\x1b[2t\x1b[3;5;5t\x1b[4;100;100t\x1b[8;30;100t\x1b[11t\x1b[13t\x1b[14t\x1b[16t\x1b[19t\x1b[20t\x1b[21t\x1b[24tx",
     );
     assert_eq!(events, []);
-    assert_eq!(row_text(&t, 0), "x");
+    assert_eq!(screen_row_text(&t, 0), "x");
     assert_eq!(t.size(), Size::new(10, 1));
 }
 

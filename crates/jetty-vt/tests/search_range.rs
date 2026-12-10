@@ -4,18 +4,15 @@ use jetty_vt::{
     CaseMode, PatternKind, Position, QueryError, RangeStep, Search, Terminal, TextRange,
 };
 
+#[path = "support/common.rs"]
+mod common;
 #[path = "support/query.rs"]
 mod support;
 
-use support::{at, feed, p, term};
+use common::{fed, feed, terminal_with_scrollback};
+use support::{at, p};
 
 type Span = ((i64, u16), (i64, u16));
-
-fn fed(cols: u16, rows: u16, scrollback: usize, input: &str) -> Terminal {
-    let mut t = term(cols, rows, scrollback);
-    feed(&mut t, input.as_bytes());
-    t
-}
 
 #[expect(
     clippy::unwrap_used,
@@ -191,7 +188,7 @@ fn a_long_line_with_many_matches_is_collected_in_one_call() {
 
 #[test]
 fn a_gone_or_other_screen_end_is_an_error() {
-    let mut t = term(10, 2, 2);
+    let mut t = terminal_with_scrollback(10, 2, 2);
     feed(&mut t, b"first");
     let stale = p(&t, 0, 0);
     feed(&mut t, "\r\nb\r\nc\r\nd\r\ne\r\nf".as_bytes());

@@ -3,32 +3,18 @@
 use std::time::Instant;
 
 use jetty_vt::{
-    AnsiMode, Config, CursorState, DamageReport, DecMode, Event, Grid, Keypad, Modes,
-    MouseEncoding, MouseTracking, Size, Terminal,
+    AnsiMode, CursorState, DamageReport, DecMode, Event, Keypad, Modes, MouseEncoding,
+    MouseTracking, Size, Terminal,
 };
 
-fn terminal(cols: u16, rows: u16) -> Terminal {
-    Terminal::new(Config::new(Size::new(cols, rows)))
-}
+#[path = "support/common.rs"]
+mod common;
 
-fn feed(terminal: &mut Terminal, bytes: &[u8]) -> Vec<Event> {
-    let mut events = Vec::new();
-    terminal.feed(bytes, Instant::now(), &mut events);
-    events
-}
-
-fn row_text(grid: &Grid, row: usize) -> String {
-    let text: String = grid.rows()[row]
-        .cells()
-        .iter()
-        .map(|cell| cell.ch())
-        .collect();
-    text.trim_end().to_owned()
-}
+use common::{feed, screen_row_text, terminal};
 
 fn screen_text(terminal: &Terminal) -> Vec<String> {
     (0..usize::from(terminal.size().rows()))
-        .map(|row| row_text(terminal.grid(), row))
+        .map(|row| screen_row_text(terminal, row))
         .collect()
 }
 

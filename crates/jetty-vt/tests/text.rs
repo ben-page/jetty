@@ -2,10 +2,13 @@
 
 use jetty_vt::{Position, QueryError, Size, Terminal, TextProgress, TextShape};
 
+#[path = "support/common.rs"]
+mod common;
 #[path = "support/query.rs"]
 mod support;
 
-use support::{at, feed, p, term, text_all};
+use common::{fed, feed, terminal_with_scrollback};
+use support::{at, p, text_all};
 
 const S: TextShape = TextShape::Stream;
 const B: TextShape = TextShape::Block;
@@ -18,12 +21,6 @@ fn extract(
     shape: TextShape,
 ) -> Result<String, QueryError> {
     text_all(t, p(t, a.0, a.1), p(t, b.0, b.1), shape)
-}
-
-fn fed(cols: u16, rows: u16, scrollback: usize, input: &str) -> jetty_vt::Terminal {
-    let mut t = term(cols, rows, scrollback);
-    feed(&mut t, input.as_bytes());
-    t
 }
 
 #[test]
@@ -273,7 +270,7 @@ fn positions_follow_reflow() {
 
 #[test]
 fn budget_chunks_and_resumes() {
-    let mut t = term(5, 10, 0);
+    let mut t = terminal_with_scrollback(5, 10, 0);
     feed(
         &mut t,
         b"r0\r\nr1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6\r\nr7\r\nr8\r\nr9",
@@ -416,7 +413,7 @@ fn a_stale_resume_position_is_an_error() {
 
 #[test]
 fn a_megabyte_line_is_chunked_linearly() {
-    let mut t = term(100, 10, 20_000);
+    let mut t = terminal_with_scrollback(100, 10, 20_000);
     feed(&mut t, "a".repeat(1_000_000).as_bytes());
     feed(&mut t, b"\r\nb");
     let (mut from, mut to) = (p(&t, -9991, 0), p(&t, 8, 99));

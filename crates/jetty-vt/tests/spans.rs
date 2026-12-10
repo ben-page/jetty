@@ -2,18 +2,15 @@
 
 use jetty_vt::{QueryError, SpanKind, Terminal};
 
+#[path = "support/common.rs"]
+mod common;
 #[path = "support/query.rs"]
 mod support;
 
-use support::{feed, p, range, term};
+use common::{fed, feed};
+use support::{p, range};
 
 const CHARS: &str = "_-./~:@";
-
-fn fed(cols: u16, rows: u16, scrollback: usize, input: &str) -> Terminal {
-    let mut t = term(cols, rows, scrollback);
-    feed(&mut t, input.as_bytes());
-    t
-}
 
 type Span = ((i64, u16), (i64, u16));
 

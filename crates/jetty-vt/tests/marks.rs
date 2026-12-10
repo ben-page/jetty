@@ -2,18 +2,15 @@
 
 use jetty_vt::{Direction, MarkKinds, QueryError, Size, Terminal, TextShape};
 
+#[path = "support/common.rs"]
+mod common;
 #[path = "support/query.rs"]
 mod support;
 
-use support::{at, feed, p, range, term, text_all};
+use common::{fed, feed};
+use support::{at, p, range, text_all};
 
 const CYCLE: &[u8] = b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07out1\r\nout2\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07";
-
-fn fed(cols: u16, rows: u16, scrollback: usize, input: &[u8]) -> Terminal {
-    let mut t = term(cols, rows, scrollback);
-    feed(&mut t, input);
-    t
-}
 
 fn marks(t: &Terminal, row: usize) -> MarkKinds {
     t.grid().rows()[row].marks()

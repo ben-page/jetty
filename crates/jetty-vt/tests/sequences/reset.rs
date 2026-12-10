@@ -5,7 +5,7 @@ use jetty_vt::{
     AnsiMode, DecMode, Event, Keypad, KittyFlags, Modes, ModifyOtherKeys, MouseTracking, Size,
 };
 
-use crate::support::{feed, row_text, take, terminal};
+use crate::support::{feed, screen_row_text, take, terminal};
 
 #[test]
 fn ris_restores_the_power_on_state() {
@@ -24,7 +24,7 @@ fn ris_restores_the_power_on_state() {
     );
     assert_eq!((cursor.shape, cursor.blink), (CursorShape::Unset, false));
     assert_eq!(t.kitty_flags(), KittyFlags::empty());
-    assert!((0..3).all(|row| row_text(&t, row).is_empty()));
+    assert!((0..3).all(|row| screen_row_text(&t, row).is_empty()));
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn decstr_keeps_text_position_and_other_modes() {
     assert!(t.modes().ansi(AnsiMode::Insert));
     assert_eq!(feed(&mut t, b"\x1b[!p"), []);
     assert!(!t.modes().ansi(AnsiMode::Insert), "DECSTR reset IRM");
-    assert_eq!(row_text(&t, 0), "ab");
+    assert_eq!(screen_row_text(&t, 0), "ab");
     let cursor = t.cursor();
     assert_eq!((cursor.row, cursor.col), (0, 2));
     assert!(t.modes().ansi(AnsiMode::Newline));

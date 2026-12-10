@@ -2,15 +2,12 @@
 
 use std::time::Instant;
 
-use jetty_vt::{Config, DamageReport, DecMode, Point, Position, Row, ScreenKind, Size, Terminal};
+use jetty_vt::{Config, DamageReport, DecMode, Point, Position, ScreenKind, Size, Terminal};
 
-fn terminal(cols: u16, rows: u16) -> Terminal {
-    Terminal::new(Config::new(Size::new(cols, rows)))
-}
+#[path = "support/common.rs"]
+mod common;
 
-fn feed(terminal: &mut Terminal, bytes: &[u8]) {
-    terminal.feed(bytes, Instant::now(), &mut Vec::new());
-}
+use common::{feed, row_text, terminal};
 
 fn point(row: i64, col: u16) -> Point {
     Point { row, col }
@@ -62,11 +59,6 @@ fn shown(terminal: &Terminal) -> Vec<Option<String>> {
 
 fn history_text(terminal: &Terminal) -> Vec<String> {
     terminal.grid().history().iter().map(row_text).collect()
-}
-
-fn row_text(row: &Row) -> String {
-    let text: String = row.cells().iter().map(|cell| cell.ch()).collect();
-    text.trim_end().to_owned()
 }
 
 fn text(rows: &[&str]) -> Vec<Option<String>> {

@@ -2,7 +2,7 @@
 
 use jetty_vt::{CursorShape, DecMode};
 
-use crate::support::{feed, reply, row_text, terminal};
+use crate::support::{feed, reply, screen_row_text, terminal};
 
 fn style(input: &str) -> (CursorShape, bool) {
     let mut t = terminal(10, 1);
@@ -54,10 +54,10 @@ fn mode_12_sets_blink_and_keeps_the_shape() {
 fn deccolm_changes_no_text_and_does_not_move_the_cursor() {
     let mut t = terminal(10, 2);
     feed(&mut t, b"abc\x1b[?3hX");
-    assert_eq!(row_text(&t, 0), "abcX");
+    assert_eq!(screen_row_text(&t, 0), "abcX");
     assert_eq!((t.cursor().row, t.cursor().col), (0, 4));
     feed(&mut t, b"\x1b[?3lY");
-    assert_eq!(row_text(&t, 0), "abcXY");
+    assert_eq!(screen_row_text(&t, 0), "abcXY");
     assert_eq!((t.cursor().row, t.cursor().col), (0, 5));
 }
 

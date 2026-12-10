@@ -1,4 +1,4 @@
-//! Helpers for the query tests: build a terminal, feed it, name positions and loop over resumable queries.
+//! Helpers for the query tests: name positions and loop over resumable queries (the terminal and feed helpers are in `common.rs`).
 //! Included with `#[path = "support/query.rs"] mod support;`.
 #![allow(
     dead_code,
@@ -6,24 +6,10 @@
     reason = "each query test file uses some of the helpers; the helpers fail the test on a bad fixture"
 )]
 
-use std::time::Instant;
-
 use jetty_vt::{
-    CaseMode, Config, Direction, PatternKind, Point, Position, QueryError, Search, SearchStep,
-    Size, Terminal, TextProgress, TextRange, TextShape,
+    CaseMode, Direction, PatternKind, Point, Position, QueryError, Search, SearchStep, Terminal,
+    TextProgress, TextRange, TextShape,
 };
-
-/// A terminal of `cols` by `rows` keeping `scrollback` rows of history.
-pub fn term(cols: u16, rows: u16, scrollback: usize) -> Terminal {
-    let mut config = Config::new(Size::new(cols, rows));
-    config.scrollback = scrollback;
-    Terminal::new(config)
-}
-
-/// Feeds `bytes`, discarding the events.
-pub fn feed(t: &mut Terminal, bytes: &[u8]) {
-    t.feed(bytes, Instant::now(), &mut Vec::new());
-}
 
 /// The position of the cell at (`row`, `col`).
 pub fn p(t: &Terminal, row: i64, col: u16) -> Position {

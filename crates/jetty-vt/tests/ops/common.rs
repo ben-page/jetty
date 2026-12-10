@@ -1,35 +1,19 @@
 //! Helpers shared by the operation tests.
 
-use std::time::Instant;
+use jetty_vt::{Cell, Style, Terminal};
 
-use jetty_vt::{Cell, Config, Discard, Row, Size, Style, Terminal};
+pub use crate::shared::{feed, row_text, terminal};
 
 /// A terminal of `cols` x `rows` that has been fed `bytes`.
 pub fn run(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
-    let mut terminal = Terminal::new(Config::new(Size::new(cols, rows)));
+    let mut terminal = terminal(cols, rows);
     feed(&mut terminal, bytes);
     terminal
-}
-
-/// Feeds `bytes` to `terminal`, dropping its events.
-pub fn feed(terminal: &mut Terminal, bytes: &[u8]) {
-    terminal.feed(bytes, Instant::now(), &mut Discard);
 }
 
 /// The text of screen row `row`: characters only, trailing spaces trimmed.
 pub fn text(terminal: &Terminal, row: usize) -> String {
     row_text(&terminal.grid().rows()[row])
-}
-
-/// The text of `row`: characters only, trailing spaces trimmed.
-pub fn row_text(row: &Row) -> String {
-    let text: String = row
-        .cells()
-        .iter()
-        .filter(|cell| !cell.is_spacer())
-        .map(|cell| cell.ch())
-        .collect();
-    text.trim_end().to_owned()
 }
 
 /// The cursor as `(row, column, pending wrap)`.
