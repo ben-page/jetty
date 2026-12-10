@@ -92,8 +92,8 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
 - **A third intermediate** makes the sequence ignored: `Intermediates` keeps two; once a third arrives the final
   byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
 - **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell
-  rings. This is a special case in the `Put` arm (`parser/mod.rs`), not a table entry, because the table packs an
-  action and a next state into one byte, 4 bits each, and its 15 actions leave one of the 16 values free.
+  rings. This is a special case in the `Put` arm (`parser/mod.rs`), not a table entry: it is one byte in
+  one state, and a special case keeps `Put` a single action.
 
 ## Contracts and stubs
 

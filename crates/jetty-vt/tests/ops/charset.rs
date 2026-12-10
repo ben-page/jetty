@@ -35,7 +35,12 @@ fn designating_g2_or_g3_changes_nothing() {
     let terminal = run(10, 1, b"\x1b*0\x1b+0q");
     assert_eq!(text(&terminal, 0), "q");
 
-    // DECSC then DECRC keeps G0 (graphics), G1 (ASCII) and GL (G0) through a G2 and G3 designation.
-    let terminal = run(10, 1, b"\x1b(0\x1b*0\x1b+0\x1b7\x1b(B\x1b8q\x0eq");
+    // DECSC then DECRC keeps G0 (ASCII), G1 (graphics) and GL (G1) through a G2 and G3 designation: save, change
+    // all three, restore, and q prints as graphics (GL, G1), then SI (G0) prints it as ASCII.
+    let terminal = run(
+        10,
+        1,
+        b"\x1b)0\x0e\x1b*0\x1b+0\x1b7\x0f\x1b)B\x1b(0\x1b8q\x0fq",
+    );
     assert_eq!(text(&terminal, 0), "─q");
 }
