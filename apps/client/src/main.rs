@@ -12,11 +12,13 @@
 //! exclude each other.
 //!
 //! In single window mode (`[workspaces] window_mode = "single"`) a launch
-//! other than `--overview` first hands its request to a running server
-//! (`jetty_ui::hand_off`): with a window open, that window carries it out and
-//! is raised with this process's `XDG_ACTIVATION_TOKEN`, and this process
-//! exits 0 without showing a window. With no window open, the same
-//! connection becomes this window's; with no server, it starts as usual.
+//! first hands its request to a running server (`jetty_ui::hand_off`): with
+//! a window open, that window carries it out and is raised with this
+//! process's `XDG_ACTIVATION_TOKEN`, and this process exits 0 without showing
+//! a window. With no window open, the same connection becomes this window's;
+//! with no server, it starts as usual. `--overview`, and the debugging
+//! options `--screenshot`, `--debug-action` and `--maximized`, open their own
+//! window instead.
 //!
 //! `--overview` opens a window with no workspace that shows only the
 //! Overview (the tray's Open Overview, and the server's `OpenOverview` when
@@ -201,9 +203,20 @@ enum Start {
     Window(Option<PreConnected>),
 }
 
+/// Whether this launch may be handed off in single window mode: a
+/// debugging or GUI-check launch (`--screenshot`, `--debug-action`,
+/// `--maximized`) opens its own window, as it means to show or drive one.
+fn may_hand_off(args: &Args) -> bool {
+    args.screenshot.is_none() && args.debug_actions.is_empty() && !args.maximized
+}
+
 /// Single window mode's launch handoff (see the module docs); in other
-/// modes, and for `--overview`, the window opens as before.
+/// modes, for `--overview`, and when [`may_hand_off`] says no, the window
+/// opens as before.
 fn hand_off(args: &Args, settings: &jetty_config::Settings, latency_trace: bool) -> Start {
+    if !may_hand_off(args) {
+        return Start::Window(None);
+    }
     let Some(request) = jetty_ui::handoff_request(settings.workspaces.window_mode, &args.attach)
     else {
         return Start::Window(None);
@@ -680,6 +693,21 @@ mod tests {
             parse_args(args.into_iter()).unwrap().profile.as_deref(),
             Some("Claude Code here")
         );
+    }
+
+    #[test]
+    fn debugging_launches_open_their_own_window() {
+        for plain in [&[][..], &["--new-workspace"], &["--attach-workspace", "3"]] {
+            assert!(may_hand_off(&parse(plain).unwrap()), "{plain:?}");
+        }
+        for debug in [
+            &["--screenshot", "shot.png", "500"][..],
+            &["--debug-action", "new_window"],
+            &["--maximized"],
+            &["--new-workspace", "--maximized"],
+        ] {
+            assert!(!may_hand_off(&parse(debug).unwrap()), "{debug:?}");
+        }
     }
 
     #[test]
