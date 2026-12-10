@@ -132,7 +132,10 @@ Font Bigger and Font Smaller change the size in this window only. Save Font Size
   **Esc** cancels.
 - **The close and end confirmations, Re-run and the Claude Code hooks question have no default button.** Until you
   Tab to a button, Enter presses nothing in them, so a stray Enter never ends a program, runs a command or changes
-  your agent settings.
+  your agent settings. The first Tab (or Shift+Tab) lands on the safe button (Cancel, Not now, Just Reopen; Cancel
+  in a restored terminal's held-command question), so Tab then Enter is harmless; Tab again to reach the others.
+- **The Claude Code hooks question and a restored terminal's held-command question ignore keys and clicks for half a
+  second after they appear**, and until the keys held then are released, since they can open while you are typing.
 - In a **Rename** dialog, Enter in the name field renames.
 
 ## Default shortcuts

@@ -95,7 +95,7 @@ impl ClientApp {
     /// Shows the open held-command dialog and sends its answer: Run or Don't Run; Cancel leaves the command held. After
     /// Run the terminal may be asked about again: the server keeps the command when a program started meanwhile, and
     /// the prompt comes back once the terminal is idle.
-    fn show_held_dialog(&mut self, armed: bool) {
+    fn show_held_dialog(&mut self, armed: bool, focus_safe: bool) {
         let Some(Dialog::Held {
             term,
             command,
@@ -105,7 +105,7 @@ impl ClientApp {
             return;
         };
         let term = *term;
-        match show_rerun(&self.ctx, command, label, HELD_BUTTONS, armed) {
+        match show_rerun(&self.ctx, command, label, HELD_BUTTONS, armed, focus_safe) {
             RerunPick::Open => {}
             RerunPick::Cancel => self.close_dialog(),
             RerunPick::Reopen { run } => {
@@ -126,11 +126,11 @@ impl ClientApp {
 
     /// Shows the open dialog if it draws its own frame and carries out its own outcome (the palette, the settings
     /// dialog, a held command's question); `false` for any other.
-    fn show_own_frame_dialog(&mut self, armed: bool) -> bool {
+    fn show_own_frame_dialog(&mut self, armed: bool, focus_safe: bool) -> bool {
         match self.dialog.as_ref() {
             Some(Dialog::Palette(_)) => self.show_palette(),
             Some(Dialog::Settings(_)) => self.show_settings_dialog(),
-            Some(Dialog::Held { .. }) => self.show_held_dialog(armed),
+            Some(Dialog::Held { .. }) => self.show_held_dialog(armed, focus_safe),
             _ => return false,
         }
         true
@@ -141,7 +141,9 @@ impl ClientApp {
         self.open_waiting_dialog();
         // False only for a dialog the user did not open, inside its arming.
         let armed = self.arm_dialog();
-        if self.show_own_frame_dialog(armed) {
+        // The first Tab goes to the safe button.
+        let focus_safe = self.dialog.is_open() && self.dialog_keyboard_start(armed);
+        if self.show_own_frame_dialog(armed, focus_safe) {
             return;
         }
         let Some(dialog) = self.dialog.as_mut() else {
@@ -165,7 +167,7 @@ impl ClientApp {
                 };
                 let (confirmed, cancel) = dialog_frame::dialog(&ctx, NARROW, body, |ui| {
                     let confirmed = ui.button(*ok).clicked();
-                    (confirmed, ui.button("Cancel").clicked())
+                    (confirmed, safe_button(ui, "Cancel", focus_safe).clicked())
                 });
                 if confirmed {
                     match then {
@@ -185,7 +187,7 @@ impl ClientApp {
                 close = help::show_about(&ctx, &mut self.about_icon);
             }
             Dialog::Consent(c) => {
-                let p = show_consent(&ctx, c, armed);
+                let p = show_consent(&ctx, c, armed, focus_safe);
                 send.extend(consent::reply(&c.view.adapter, p));
                 answered = p != ConsentPick::Open;
             }
@@ -195,7 +197,7 @@ impl ClientApp {
                 label,
                 launch,
                 missing,
-            } => match show_rerun(&ctx, command, label, REOPEN_BUTTONS, true) {
+            } => match show_rerun(&ctx, command, label, REOPEN_BUTTONS, true, focus_safe) {
                 RerunPick::Open => {}
                 RerunPick::Cancel => close = true,
                 RerunPick::Reopen { run } => {
@@ -243,6 +245,16 @@ impl ClientApp {
             self.restart_server();
         }
     }
+}
+
+/// A dialog's safe button, labelled `label`, taking the keyboard focus when
+/// `focus` (the dialog's first Tab, see `dialog_slot`).
+fn safe_button(ui: &mut Ui, label: &str, focus: bool) -> egui::Response {
+    let button = ui.button(label);
+    if focus {
+        button.request_focus();
+    }
+    button
 }
 
 /// A rename dialog for one frame: `prompt`, the text field (focused), then
@@ -351,7 +363,13 @@ impl ConsentDialog {
 /// Shows the consent dialog: the exact path and addition (monospace,
 /// selectable, scrolling), then Add, Not now and Never (Escape is Not now).
 /// Until `armed` the buttons are drawn disabled and Escape answers nothing.
-fn show_consent(ctx: &Context, c: &mut ConsentDialog, armed: bool) -> ConsentPick {
+/// Not now is the safe button, focused when `focus_safe`.
+fn show_consent(
+    ctx: &Context,
+    c: &mut ConsentDialog,
+    armed: bool,
+    focus_safe: bool,
+) -> ConsentPick {
     let body = |ui: &mut Ui| {
         ui.heading(c.heading.as_str());
         ui.add_space(6.0);
@@ -379,7 +397,8 @@ fn show_consent(ctx: &Context, c: &mut ConsentDialog, armed: bool) -> ConsentPic
             ("Not now", ConsentPick::NotNow),
             ("Never", ConsentPick::Never),
         ] {
-            if ui.button(label).clicked() {
+            let safe = focus_safe && p == ConsentPick::NotNow;
+            if safe_button(ui, label, safe).clicked() {
                 button = Some(p);
             }
         }
@@ -402,22 +421,51 @@ enum RerunPick {
     },
 }
 
-/// The re-run dialog's buttons for Reopen: run, then reopen without running.
-const REOPEN_BUTTONS: (&str, &str) = ("Reopen and Run", "Just Reopen");
-/// The re-run dialog's buttons for a restored terminal's held command: run it, or drop it.
-const HELD_BUTTONS: (&str, &str) = ("Run", "Don't Run");
+/// The re-run dialog's buttons besides Cancel: the one that runs, the other
+/// one, and which of them all is safe (takes the first Tab).
+#[derive(Clone, Copy)]
+struct RerunButtons {
+    run: &'static str,
+    other: &'static str,
+    safe: SafeButton,
+}
+
+/// The re-run dialog's safe button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SafeButton {
+    /// The other one: it runs nothing.
+    Other,
+    /// Cancel: the other one changes something too.
+    Cancel,
+}
+
+/// The re-run dialog's buttons for Reopen: run, then reopen without running
+/// (safe: it runs nothing).
+const REOPEN_BUTTONS: RerunButtons = RerunButtons {
+    run: "Reopen and Run",
+    other: "Just Reopen",
+    safe: SafeButton::Other,
+};
+/// The re-run dialog's buttons for a restored terminal's held command: run it, or drop it (Cancel, which leaves it
+/// held, is safe).
+const HELD_BUTTONS: RerunButtons = RerunButtons {
+    run: "Run",
+    other: "Don't Run",
+    safe: SafeButton::Cancel,
+};
 
 /// Shows the re-run dialog: the question, the whole command in a
 /// monospace, wrapped, scrollable box, and its buttons, `run` and `other`
 /// then Cancel (Escape is Cancel). Until it is `armed` (a dialog the user did
 /// not open, see `dialog_slot`) its buttons are disabled and Escape counts for
-/// nothing.
+/// nothing. The safe button takes the focus when `focus_safe`.
 fn show_rerun(
     ctx: &Context,
     command: &str,
     label: &str,
-    (run, other): (&str, &str),
+    buttons: RerunButtons,
     armed: bool,
+    focus_safe: bool,
 ) -> RerunPick {
     let body = |ui: &mut Ui| {
         ui.label(label);
@@ -435,9 +483,15 @@ fn show_rerun(
         if !armed {
             ui.disable();
         }
-        let run = ui.button(run).clicked();
-        let reopen = ui.button(other).clicked();
-        (run, reopen, ui.button("Cancel").clicked())
+        let run = ui.button(buttons.run).clicked();
+        let other_safe = focus_safe && buttons.safe == SafeButton::Other;
+        let reopen = safe_button(ui, buttons.other, other_safe).clicked();
+        let cancel_safe = focus_safe && buttons.safe == SafeButton::Cancel;
+        (
+            run,
+            reopen,
+            safe_button(ui, "Cancel", cancel_safe).clicked(),
+        )
     });
     if !armed {
         RerunPick::Open
@@ -763,6 +817,30 @@ mod tests {
     }
 
     #[test]
+    fn the_held_prompts_first_tab_lands_on_cancel() {
+        // Don't Run drops the command, so Cancel (which leaves it held) is
+        // the safe button: Tab then Space answers nothing.
+        let tab = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut app = ClientApp::for_test();
+        app.show(holding(
+            split(SplitDir::Right, term(1), term(2)),
+            &[(term(1), "npm run dev")],
+        ));
+        // Each frame a second after the last: armed by the second.
+        app.show_dialog(AREA, 3, Vec::new());
+        app.show_dialog(AREA, 1, vec![tab(egui::Key::Tab)]);
+        app.show_dialog(AREA, 1, vec![tab(egui::Key::Space)]);
+        assert_eq!(app.take_sent(), Vec::new());
+        assert!(!app.dialog.is_open(), "Cancel closed it");
+    }
+
+    #[test]
     fn cancel_leaves_the_command_held_unanswered() {
         let mut app = ClientApp::for_test();
         app.show(holding(
@@ -975,37 +1053,106 @@ mod tests {
         }
     }
 
+    /// A press of `key` with Shift held.
+    fn shift_press(key: Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }]
+    }
+
     #[test]
-    fn tab_then_space_picks_the_first_button_read_left_to_right() {
-        // Enter picks nothing, so Tab and Space are the keyboard's way to a
-        // button: the first Tab lands on the leftmost one. (A consent
-        // dialog is not the user's: it takes neither inside its arming
-        // time, below.)
-        let cases = [
-            (
-                "Confirm",
-                Dialog::Confirm {
-                    text: "Detach?".into(),
-                    ok: "Detach",
-                    then: Confirmed::Send(vec![ClientMsg::Detach]),
-                },
-                ClientMsg::Detach,
-            ),
-            (
-                "Re-run",
-                rerun_dialog(&closed(4, Some("make")), "make", None, None),
-                rerun_choice(SessionId::from(4), true, None),
-            ),
-        ];
-        for (name, d, picked) in cases {
-            let mut app = ClientApp::for_test();
-            assert!(app.open_dialog(d));
-            app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
-            app.show_dialog(super::super::test_support::AREA, 1, press(Key::Tab));
-            app.show_dialog(super::super::test_support::AREA, 1, press(Key::Space));
-            assert_eq!(app.take_sent(), vec![picked], "{name}");
-            assert!(!app.dialog.is_open(), "{name}: closed");
+    fn the_first_tab_lands_on_the_safe_button_not_the_leftmost() {
+        // Enter picks nothing, so Tab is the keyboard's way to a button: the
+        // first Tab (or Shift+Tab) focuses the safe one, so the habit Tab
+        // then Enter (or Space) cannot confirm. (A dialog the user did not
+        // open takes neither inside its arming time, below.)
+        let cases = || {
+            [
+                (
+                    "Confirm",
+                    Dialog::Confirm {
+                        text: "Detach?".into(),
+                        ok: "Detach",
+                        then: Confirmed::Send(vec![ClientMsg::Detach]),
+                    },
+                    Vec::new(),
+                ),
+                ("Quit and End Everything", quit_all_dialog(), Vec::new()),
+                (
+                    "Re-run",
+                    rerun_dialog(&closed(4, Some("make")), "make", None, None),
+                    vec![rerun_choice(SessionId::from(4), false, None)],
+                ),
+            ]
+        };
+        for first in [press(Key::Tab), shift_press(Key::Tab)] {
+            for then in [Key::Space, Key::Enter] {
+                for (name, d, picked) in cases() {
+                    let mut app = ClientApp::for_test();
+                    assert!(app.open_dialog(d));
+                    app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+                    app.show_dialog(super::super::test_support::AREA, 1, first.clone());
+                    app.show_dialog(super::super::test_support::AREA, 1, press(then));
+                    assert_eq!(app.take_sent(), picked, "{name} {then:?}");
+                    assert!(!app.dialog.is_open(), "{name} {then:?}: closed");
+                    assert!(!app.quitting, "{name}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_second_tab_moves_on_from_the_safe_button() {
+        // Past the safe button the keyboard reaches every button: from
+        // Cancel, the next Tab goes round to the confirming one.
+        let mut app = ClientApp::for_test();
+        assert!(app.open_dialog(Dialog::Confirm {
+            text: "Detach?".into(),
+            ok: "Detach",
+            then: Confirmed::Send(vec![ClientMsg::Detach]),
+        }));
+        app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+        for _ in 0..2 {
+            app.show_dialog(super::super::test_support::AREA, 1, press(Key::Tab));
+        }
+        app.show_dialog(super::super::test_support::AREA, 1, press(Key::Space));
+        assert_eq!(app.take_sent(), vec![ClientMsg::Detach]);
+    }
+
+    #[test]
+    fn a_dialog_takes_the_keyboard_from_the_terminal_area() {
+        // The terminal area holds egui's focus (and its Tab) while no dialog
+        // is open; a dialog the user opens takes it, so its first Tab still
+        // lands on the safe button.
+        let mut app = ClientApp::for_test();
+        let area = super::super::test_support::AREA;
+        // The window's order: the terminal area, then the dialogs.
+        let frame = |app: &mut ClientApp, time: f64, events| {
+            app.frame_in(area, time, events, |app, ui| {
+                app.hold_keyboard_focus(ui, area);
+                app.dialogs();
+            })
+        };
+        frame(&mut app, 1.0, Vec::new());
+        assert!(app.ctx.memory(egui::Memory::focused).is_some());
+        assert!(app.open_dialog(quit_all_dialog()));
+        for t in 2..5 {
+            frame(&mut app, f64::from(t), Vec::new());
+        }
+        frame(&mut app, 5.0, press(Key::Tab));
+        let out = frame(&mut app, 6.0, press(Key::Enter));
+        assert!(!app.dialog.is_open(), "Cancel closed it");
+        // Quit not started (the test app's failed link would close the window).
+        assert!(!app.quitting);
+        let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(
+            !commands.contains(&egui::ViewportCommand::Close),
+            "{commands:?}"
+        );
     }
 
     /// The clock when an arming test's dialog is first shown, in seconds.
@@ -1133,7 +1280,11 @@ mod tests {
         }
         dialog_and_toast_at(&mut app, T0 + 0.7, press(Key::Tab));
         dialog_and_toast_at(&mut app, T0 + 0.8, press(Key::Space));
-        assert_eq!(app.take_sent(), vec![add()], "Tab reached the dialog");
+        assert_eq!(
+            app.take_sent(),
+            vec![not_now("claude-code")],
+            "Tab reached the dialog"
+        );
         assert!(app.toasts.visible(std::time::Instant::now()).is_some());
         // Closed: the toast takes Tab focus again.
         assert!(!app.dialog.is_open());
@@ -1150,10 +1301,22 @@ mod tests {
         for t in [0.0, 0.1, 0.2, 0.5] {
             dialog_at(&mut app, T0 + t, Vec::new());
         }
+        // The first Tab lands on Not now, the safe answer; the next on Never,
+        // the one after goes round to Add.
         dialog_at(&mut app, T0 + 0.6, press(Key::Tab));
         dialog_at(&mut app, T0 + 0.7, press(Key::Space));
-        assert_eq!(app.take_sent(), vec![add()]);
+        assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
         assert!(!app.dialog.is_open(), "closed");
+        let mut app = ClientApp::for_test();
+        app.deliver(consent_request("claude-code"));
+        for t in [0.0, 0.1, 0.2, 0.5] {
+            dialog_at(&mut app, T0 + t, Vec::new());
+        }
+        for t in [0.6, 0.7, 0.8] {
+            dialog_at(&mut app, T0 + t, press(Key::Tab));
+        }
+        dialog_at(&mut app, T0 + 0.9, press(Key::Space));
+        assert_eq!(app.take_sent(), vec![add()]);
     }
 
     #[test]
@@ -1217,7 +1380,11 @@ mod tests {
         assert_eq!(app.take_sent(), Vec::new(), "armed by the release frame");
         dialog_at(&mut app, T0 + 1.1, tap(Key::Tab));
         dialog_at(&mut app, T0 + 1.2, tap(Key::Space));
-        assert_eq!(app.take_sent(), vec![add()]);
+        assert_eq!(
+            app.take_sent(),
+            vec![not_now("claude-code")],
+            "the safe button"
+        );
     }
 
     #[test]
@@ -1318,21 +1485,22 @@ mod tests {
                     ok: "Detach",
                     then: Confirmed::Send(vec![ClientMsg::Detach]),
                 },
-                ClientMsg::Detach,
+                Vec::new(),
             ),
             (
                 "Re-run",
                 rerun_dialog(&closed(4, Some("make")), "make", None, None),
-                rerun_choice(SessionId::from(4), true, None),
+                vec![rerun_choice(SessionId::from(4), false, None)],
             ),
         ];
+        // Tab then Space at once, on the safe button: Cancel, Just Reopen.
         for (name, d, picked) in cases {
             let mut app = ClientApp::for_test();
             assert!(app.open_dialog(d));
             dialog_at(&mut app, T0, Vec::new());
             dialog_at(&mut app, T0 + 0.01, tap(Key::Tab));
             dialog_at(&mut app, T0 + 0.02, tap(Key::Space));
-            assert_eq!(app.take_sent(), vec![picked], "{name}");
+            assert_eq!(app.take_sent(), picked, "{name}");
             assert!(!app.dialog.is_open(), "{name}: closed");
         }
         // Escape in its first frame closes it.
@@ -1786,7 +1954,7 @@ mod tests {
 
     /// A dialog's name, a way to build it, and the events that carry out
     /// its choice.
-    type Answered = (&'static str, fn() -> Dialog, [Vec<egui::Event>; 2]);
+    type Answered = (&'static str, fn() -> Dialog, Vec<Vec<egui::Event>>);
 
     #[test]
     fn a_carried_out_choice_closes_the_dialog_answered() {
@@ -1794,8 +1962,11 @@ mod tests {
         // not run when the dialog's own choice was carried out; Escape is
         // the control, closing each one unanswered.
         use super::super::test_support::AREA;
-        let tab_space = || [press(Key::Tab), press(Key::Space)];
-        let field_enter = || [Vec::new(), enter()];
+        // The first Tab lands on the safe button: Cancel for a confirmation
+        // (a second Tab reaches its OK), Just Reopen for Re-run (an answer).
+        let tab_tab_space = || vec![press(Key::Tab), press(Key::Tab), press(Key::Space)];
+        let tab_space = || vec![press(Key::Tab), press(Key::Space)];
+        let field_enter = || vec![Vec::new(), enter()];
         let cases: [Answered; 4] = [
             (
                 "Confirm",
@@ -1804,7 +1975,7 @@ mod tests {
                     ok: "Detach",
                     then: Confirmed::Send(vec![ClientMsg::Detach]),
                 },
-                tab_space(),
+                tab_tab_space(),
             ),
             (
                 "Re-run",
@@ -1837,7 +2008,7 @@ mod tests {
                 let events = if escape {
                     vec![press(Key::Escape)]
                 } else {
-                    answer.to_vec()
+                    answer.clone()
                 };
                 for e in events {
                     app.show_dialog(AREA, 1, e);

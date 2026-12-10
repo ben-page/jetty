@@ -61,6 +61,8 @@ fn confirm_sends_end_workspace() {
     let mut app = app();
     app.run(Command::EndWorkspace(WorkspaceId::from(5)));
     app.show_dialog(AREA, 3, Vec::new());
+    // The first Tab lands on Cancel, the second goes round to End Workspace.
+    app.show_dialog(AREA, 1, press(Key::Tab));
     app.show_dialog(AREA, 1, press(Key::Tab));
     app.show_dialog(AREA, 1, press(Key::Space));
     assert_eq!(

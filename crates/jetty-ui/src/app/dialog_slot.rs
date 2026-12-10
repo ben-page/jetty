@@ -26,6 +26,14 @@
 //! [`ARMING_TIME`] always applies. The frame that arms it still takes no
 //! answer. Until then its buttons are drawn disabled and no widget keeps
 //! egui's keyboard focus. A dialog the user opened is armed at once.
+//!
+//! A dialog that asks before doing something has no Enter default: Enter
+//! and Space press only a focused button. Its first Tab (or Shift+Tab)
+//! focuses its safe button (Cancel, Not now, Just Reopen), never the
+//! leftmost, confirming one, so the habit Tab then Enter cannot confirm;
+//! later Tabs move on in reading order ([`ClientApp::dialog_keyboard_start`]).
+//! A newly opened dialog takes egui's keyboard focus from whatever held it
+//! (the terminal area keeps Tab for itself).
 
 use std::time::Duration;
 
@@ -54,6 +62,15 @@ const BUTTONS: [PointerButton; NUM_POINTER_BUTTONS] = [
     PointerButton::Extra2,
 ];
 
+/// Whether `e` presses Tab or Shift+Tab, egui's focus keys.
+fn is_tab(e: &Event) -> bool {
+    matches!(
+        e,
+        Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
+            if !modifiers.any() || modifiers.shift_only()
+    )
+}
+
 /// Where egui's memory counts the dialogs opened so far.
 fn opening_id() -> egui::Id {
     egui::Id::unique("jetty-dialog-opening")
@@ -73,6 +90,8 @@ pub(super) fn opening(ctx: &egui::Context) -> u64 {
 pub(super) struct DialogSlot {
     dialog: Option<Dialog>,
     arming: Arming,
+    /// The opening ([`opening`]) whose keyboard start has run.
+    keyboard_opening: u64,
 }
 
 /// Whether the open dialog takes answers yet.
@@ -171,6 +190,7 @@ impl DialogSlot {
         Self {
             dialog: None,
             arming: Arming::Armed,
+            keyboard_opening: 0,
         }
     }
 
@@ -231,6 +251,31 @@ impl ClientApp {
                 false
             }
         }
+    }
+
+    /// Where the keyboard starts in the open dialog; called once a frame,
+    /// after [`Self::arm_dialog`], with its answer `armed`. On a dialog's
+    /// first frame whatever held egui's keyboard focus lets go. While no
+    /// widget has the focus, an armed dialog's first Tab or Shift+Tab is held
+    /// back from egui's focus order: returns `true`, and the dialog's safe
+    /// button takes the focus as it is drawn.
+    pub(super) fn dialog_keyboard_start(&mut self, armed: bool) -> bool {
+        let now = opening(&self.ctx);
+        if self.dialog.keyboard_opening != now {
+            self.dialog.keyboard_opening = now;
+            self.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        let tab = self.ctx.input(|i| i.events.iter().any(is_tab));
+        if armed && tab && self.ctx.memory(egui::Memory::focused).is_none() {
+            self.ctx
+                .memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            return true;
+        }
+        false
     }
 
     /// Closes the open dialog left without an answer, running its duty: a
