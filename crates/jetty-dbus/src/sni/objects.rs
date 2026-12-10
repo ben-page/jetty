@@ -96,10 +96,7 @@ fn pixmap(size: u32, bytes: &[u8]) -> Result<Value, DbusError> {
     Ok(Value::Struct(vec![
         px.clone(),
         px,
-        Value::Array(
-            Signature::fixed("y"),
-            bytes.iter().copied().map(Value::Byte).collect(),
-        ),
+        Value::Bytes(bytes.to_vec()),
     ]))
 }
 

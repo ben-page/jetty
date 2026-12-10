@@ -16,8 +16,8 @@ pub const MAX_ARRAY: usize = 1 << 16;
 ///
 /// Every value takes at least one byte on the wire but 72 bytes as a [`Value`], so without this a
 /// legal 1 MiB message of tiny values could expand to about 90 MB. At one value per 8 wire bytes the worst case is
-/// about 9 MB of values (plus the vectors' growth slack), and a dense legitimate body still fits: a full set of
-/// tray icon pixmaps (`a(iiay)`, 16 to 128 px ARGB32) is about 100k byte values.
+/// about 9 MB of values (plus the vectors' growth slack). A byte array (`ay`) is one value, so a full set of tray
+/// icon pixmaps (`a(iiay)`, 16 to 128 px ARGB32) is a few dozen values however many bytes it holds.
 pub const MAX_VALUES: usize = MAX_MESSAGE / 8;
 
 /// The fixed part of the header: everything before the header fields' contents.

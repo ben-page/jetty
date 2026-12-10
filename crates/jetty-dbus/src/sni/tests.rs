@@ -92,10 +92,7 @@ fn pixmap(size: i32, bytes: &[u8]) -> Value {
     Value::Struct(vec![
         Value::I32(size),
         Value::I32(size),
-        Value::Array(
-            Signature::fixed("y"),
-            bytes.iter().copied().map(Value::Byte).collect(),
-        ),
+        Value::Bytes(bytes.to_vec()),
     ])
 }
 

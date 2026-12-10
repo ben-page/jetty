@@ -92,7 +92,10 @@ pub enum Value {
     Path(String),
     /// `g`: a signature.
     Sig(String),
-    /// `a…`: the element signature (one complete type, not a dict entry) and the elements.
+    /// `ay`: a byte array, as one value. This is the only representation of an `ay`: decoding always yields it, and
+    /// encoding a [`Value::Array`] of [`Value::Byte`]s as `ay` is a type mismatch.
+    Bytes(Vec<u8>),
+    /// `a…` other than `ay`: the element signature (one complete type, not a dict entry) and the elements.
     Array(Signature, Vec<Value>),
     /// `a{…}`: the key signature (a basic type), the value signature and the entries in order.
     Dict(Signature, Signature, Vec<(Value, Value)>),
@@ -142,6 +145,7 @@ impl Value {
             Value::Path(_) => out.push('o'),
             Value::Sig(_) => out.push('g'),
             Value::Variant(_) => out.push('v'),
+            Value::Bytes(_) => out.push_str("ay"),
             Value::Array(element, _) => {
                 out.push('a');
                 out.push_str(element.as_str());

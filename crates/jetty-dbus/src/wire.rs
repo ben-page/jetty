@@ -169,8 +169,14 @@ impl<'a> Encoder<'a> {
                 self.string(p)?;
             }
             (Type::Sig, Value::Sig(s)) => self.signature(s)?,
+            (Type::Array(element), Value::Bytes(bytes)) if **element == Type::Byte => {
+                self.array(1, bytes.len(), |enc| {
+                    enc.out.extend_from_slice(bytes);
+                    Ok(())
+                })?;
+            }
             (Type::Array(element), Value::Array(sig, items))
-                if sig.as_str() == element.signature() =>
+                if **element != Type::Byte && sig.as_str() == element.signature() =>
             {
                 self.array(element.alignment(), items.len(), |enc| {
                     items.iter().try_for_each(|item| enc.value(element, item))
@@ -403,6 +409,7 @@ impl<'a> Decoder<'a> {
                 Value::Path(p)
             }
             Type::Sig => Value::Sig(self.signature()?.as_str().to_owned()),
+            Type::Array(element) if **element == Type::Byte => Value::Bytes(self.bytes()?),
             Type::Array(element) => {
                 let items = self.array(element.alignment(), |d| d.value(element))?;
                 Value::Array(Signature::of(element), items)
@@ -442,6 +449,19 @@ impl<'a> Decoder<'a> {
                 Value::Variant(Box::new(value))
             }
         })
+    }
+
+    /// An `ay`: the byte length, then the bytes. The length is checked against [`MAX_ARRAY`] and against the bytes
+    /// present before the bytes are copied, so nothing is allocated from an untrusted length.
+    fn bytes(&mut self) -> Result<Vec<u8>, DbusError> {
+        let len = usize::try_from(self.u32()?).unwrap_or(usize::MAX);
+        if len > MAX_ARRAY {
+            return Err(too_large("array element count", len, MAX_ARRAY));
+        }
+        self.enter()?;
+        let bytes = self.take(len)?.to_vec();
+        self.depth -= 1;
+        Ok(bytes)
     }
 
     /// An array: the byte length (capped, and bounded by the bytes present), padding to the element alignment,

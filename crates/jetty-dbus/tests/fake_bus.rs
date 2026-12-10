@@ -589,7 +589,7 @@ fn big_signal(n: usize) -> Vec<u8> {
     let mut m = Message::signal("/big", "org.example.I", "Big");
     m.serial = 8;
     m.signature = sig("ay");
-    m.body = vec![Value::Array(sig("y"), vec![])];
+    m.body = vec![Value::Bytes(Vec::new())];
     let mut bytes = m.encode().unwrap();
     // Patch the array length and the body length, then append the bytes: the encoder caps arrays itself.
     let body_len = 4 + n;

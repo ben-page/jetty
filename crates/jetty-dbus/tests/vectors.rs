@@ -497,3 +497,126 @@ fn unknown_message_type_is_its_own_error() {
         Err(DbusError::Malformed(_))
     ));
 }
+
+/// An `ay` is one `Bytes` value and the wire bytes are those of a per-byte array: a length, then the bytes.
+#[test]
+fn ay_is_one_bytes_value() {
+    // 0: length 3 (4 bytes); 4: the bytes.
+    let plain: &[u8] = &[3, 0, 0, 0, 1, 2, 3];
+    assert_eq!(encode(&[Value::Bytes(vec![1, 2, 3])], "ay").unwrap(), plain);
+    assert_eq!(
+        decode_body(plain, false, &sig("ay")).unwrap(),
+        vec![Value::Bytes(vec![1, 2, 3])]
+    );
+    assert_eq!(
+        Value::Bytes(vec![1]).signature().unwrap().as_str(),
+        "ay",
+        "its own signature"
+    );
+
+    // Big-endian: only the length changes.
+    assert_eq!(
+        decode_body(&[0, 0, 0, 2, 9, 8], true, &sig("ay")).unwrap(),
+        vec![Value::Bytes(vec![9, 8])]
+    );
+
+    // An empty one: length 0, no bytes, and it stays `Bytes`.
+    assert_eq!(encode(&[Value::Bytes(vec![])], "ay").unwrap(), [0, 0, 0, 0]);
+    assert_eq!(
+        decode_body(&[0, 0, 0, 0], false, &sig("ay")).unwrap(),
+        vec![Value::Bytes(vec![])]
+    );
+
+    // The length prefix is 4-aligned after a byte: 0: y; 1..4: padding; 4: length; 8: the bytes.
+    let after_byte: &[u8] = &[7, 0, 0, 0, 2, 0, 0, 0, 5, 6];
+    assert_eq!(
+        encode(&[Value::Byte(7), Value::Bytes(vec![5, 6])], "yay").unwrap(),
+        after_byte
+    );
+    assert_eq!(
+        decode_body(after_byte, false, &sig("yay")).unwrap(),
+        vec![Value::Byte(7), Value::Bytes(vec![5, 6])]
+    );
+
+    // `aay`: the outer length counts from the first element; each inner `ay` starts 4-aligned.
+    // length 2, two bytes (the elements of `aay` are arrays, 4-aligned).
+    let nested: &[u8] = &[
+        14, 0, 0, 0, // 0: outer byte length, counted from the first element (4..18)
+        1, 0, 0, 0, 0xAA, // 4: first ay: length 1, byte
+        0, 0, 0, // 9: pad to 12
+        2, 0, 0, 0, 0xBB, 0xCC, // 12: second ay: length 2, bytes
+    ];
+    let want = vec![Value::Array(
+        sig("ay"),
+        vec![Value::Bytes(vec![0xAA]), Value::Bytes(vec![0xBB, 0xCC])],
+    )];
+    assert_eq!(encode(&want, "aay").unwrap(), nested);
+    assert_eq!(decode_body(nested, false, &sig("aay")).unwrap(), want);
+    let empty_outer = [0, 0, 0, 0];
+    assert_eq!(
+        decode_body(&empty_outer, false, &sig("aay")).unwrap(),
+        vec![Value::Array(sig("ay"), vec![])]
+    );
+
+    // In a variant: 0: signature length 2, "ay", NUL (0..4); 4: length 1; 8: the byte.
+    let in_variant: &[u8] = &[2, b'a', b'y', 0, 1, 0, 0, 0, 0x42];
+    assert_eq!(
+        encode(&[variant(Value::Bytes(vec![0x42]))], "v").unwrap(),
+        in_variant
+    );
+    assert_eq!(
+        decode_body(in_variant, false, &sig("v")).unwrap(),
+        vec![variant(Value::Bytes(vec![0x42]))]
+    );
+
+    // In `(iiay)`: 0: i 7; 4: i 8; 8: length 2; 12: the bytes.
+    let pixmap: &[u8] = &[7, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 9, 10];
+    let want = vec![Value::Struct(vec![
+        Value::I32(7),
+        Value::I32(8),
+        Value::Bytes(vec![9, 10]),
+    ])];
+    assert_eq!(encode(&want, "(iiay)").unwrap(), pixmap);
+    assert_eq!(decode_body(pixmap, false, &sig("(iiay)")).unwrap(), want);
+
+    // An `ay` has one representation: a per-byte array is a type mismatch, not a second spelling.
+    assert!(matches!(
+        encode(&[Value::Array(sig("y"), vec![Value::Byte(1)])], "ay"),
+        Err(DbusError::TypeMismatch(_))
+    ));
+    // `Bytes` is only for `ay`.
+    assert!(matches!(
+        encode(&[Value::Bytes(vec![1])], "au"),
+        Err(DbusError::TypeMismatch(_))
+    ));
+
+    // A length above MAX_ARRAY is refused as too large, one past the bytes present as truncated; neither
+    // allocates from the length (the bytes are not there).
+    let over = u32::try_from(jetty_dbus::MAX_ARRAY + 1)
+        .unwrap()
+        .to_le_bytes();
+    assert!(matches!(
+        decode_body(&over, false, &sig("ay")),
+        Err(DbusError::TooLarge { .. })
+    ));
+    assert!(matches!(
+        decode_body(&[0xFF, 0xFF, 0xFF, 0xF0, 1], false, &sig("ay")),
+        Err(DbusError::TooLarge { .. })
+    ));
+    assert!(matches!(
+        decode_body(&[4, 0, 0, 0, 1, 2, 3], false, &sig("ay")),
+        Err(DbusError::Truncated(_))
+    ));
+    assert!(matches!(
+        decode_body(&[3], false, &sig("ay")),
+        Err(DbusError::Truncated(_))
+    ));
+    // The longest legal one round-trips.
+    let longest = Value::Bytes(vec![0x5A; jetty_dbus::MAX_ARRAY]);
+    let wire = encode(std::slice::from_ref(&longest), "ay").unwrap();
+    assert_eq!(
+        decode_body(&wire, false, &sig("ay")).unwrap(),
+        vec![longest]
+    );
+    assert!(encode(&[Value::Bytes(vec![0; jetty_dbus::MAX_ARRAY + 1])], "ay").is_err());
+}

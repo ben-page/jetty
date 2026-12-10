@@ -158,6 +158,10 @@ fn gen_value(rng: &mut StdRng, t: &Ty, depth: usize) -> Value {
             let inner = gen_ty(rng, depth.saturating_sub(1));
             Value::Variant(Box::new(gen_value(rng, &inner, depth.saturating_sub(1))))
         }
+        // An `ay` is one `Bytes` value, however the generator reaches it.
+        Ty::Array(e) if matches!(**e, Ty::Basic(b'y')) => {
+            Value::Bytes((0..rng.random_range(0..4)).map(|_| rng.random()).collect())
+        }
         Ty::Array(e) => {
             let items = (0..rng.random_range(0..4))
                 .map(|_| gen_value(rng, e, depth))
@@ -340,10 +344,7 @@ fn byte_array_message() -> Vec<u8> {
     let mut m = Message::signal("/a", "org.example.I", "M");
     m.serial = 1;
     m.signature = sig("ay");
-    m.body = vec![Value::Array(
-        sig("y"),
-        vec![Value::Byte(1), Value::Byte(2), Value::Byte(3)],
-    )];
+    m.body = vec![Value::Bytes(vec![1, 2, 3])];
     m.encode().unwrap()
 }
 
@@ -497,13 +498,9 @@ fn needed_rejects_oversize() {
     assert!(matches!(Message::needed(&b), Err(DbusError::Malformed(_))));
 }
 
-/// A body `aay` whose inner arrays hold `lens` bytes: `1 + lens.len() + sum(lens)` decoded values.
-fn byte_arrays(lens: &[usize]) -> Vec<Value> {
-    let inner = lens
-        .iter()
-        .map(|&n| Value::Array(sig("y"), vec![Value::Byte(7); n]))
-        .collect();
-    vec![Value::Array(sig("ay"), inner)]
+/// A body `aay` whose `n` inner arrays are empty: `1 + n` decoded values, an `ay` being one.
+fn byte_arrays(n: usize) -> Vec<Value> {
+    vec![Value::Array(sig("ay"), vec![Value::Bytes(Vec::new()); n])]
 }
 
 /// The decoder counts every value it builds (containers included) and refuses a message past `MAX_VALUES`, so a
@@ -511,28 +508,27 @@ fn byte_arrays(lens: &[usize]) -> Vec<Value> {
 #[test]
 fn decoded_values_are_capped() {
     assert_eq!(MAX_VALUES, MAX_MESSAGE / 8);
-    // 1 outer array + 2 inner arrays + the bytes: exactly MAX_VALUES.
+    // Two `aay` bodies: (1 + first) + (1 + second) values, exactly MAX_VALUES.
     let first = MAX_ARRAY;
-    let second = MAX_VALUES - 3 - first;
+    let second = MAX_VALUES - 2 - first;
+    let sigs = sig("aayaay");
+    let two = |second: usize| [byte_arrays(first), byte_arrays(second)].concat();
     let mut at_cap = Vec::new();
-    encode_body(&byte_arrays(&[first, second]), &sig("aay"), &mut at_cap).unwrap();
-    assert_eq!(
-        decode_body(&at_cap, false, &sig("aay")).unwrap(),
-        byte_arrays(&[first, second])
-    );
+    encode_body(&two(second), &sigs, &mut at_cap).unwrap();
+    assert_eq!(decode_body(&at_cap, false, &sigs).unwrap(), two(second));
 
     let mut over = Vec::new();
-    encode_body(&byte_arrays(&[first, second + 1]), &sig("aay"), &mut over).unwrap();
+    encode_body(&two(second + 1), &sigs, &mut over).unwrap();
     assert!(matches!(
-        decode_body(&over, false, &sig("aay")),
+        decode_body(&over, false, &sigs),
         Err(DbusError::TooManyValues(MAX_VALUES))
     ));
 
     // In a message the header's values count against the same budget: a body at the cap is one too many.
     let mut m = Message::signal("/a", "org.example.I", "M");
     m.serial = 1;
-    m.signature = sig("aay");
-    m.body = byte_arrays(&[first, second]);
+    m.signature = sigs.clone();
+    m.body = two(second);
     let bytes = m.encode().unwrap();
     assert!(matches!(
         Message::decode(&bytes),
