@@ -48,8 +48,9 @@ pub const SETTLE_SECS: f64 = 0.25;
 
 /// The most moves held while a scroll or reveal is in flight (rows pressed
 /// back to back, with Shift held alike, count as one). A move pressed past
-/// it is dropped: the newest go, so what applies is always the first moves
-/// pressed, in order.
+/// it is dropped, and so is every move after it until the held moves are
+/// done: the newest go, so what applies is always the first moves pressed,
+/// in order.
 pub const MAX_QUEUED_MOVES: usize = 8;
 
 /// What the model needs from a terminal's view: its viewport geometry and
@@ -146,10 +147,14 @@ struct Move {
 
 /// The moves waiting for the viewport, oldest first, at most
 /// [`MAX_QUEUED_MOVES`] (fixed capacity: pressing keys allocates nothing).
+/// Once a press is dropped, every later press is too until the queue
+/// empties, so what applies is always the first moves pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MoveQueue {
     moves: [Move; MAX_QUEUED_MOVES],
     len: usize,
+    /// A press was dropped since the queue was last empty.
+    overflowed: bool,
 }
 
 impl MoveQueue {
@@ -159,6 +164,7 @@ impl MoveQueue {
             extend: false,
         }; MAX_QUEUED_MOVES],
         len: 0,
+        overflowed: false,
     };
 
     fn is_empty(&self) -> bool {
@@ -170,8 +176,12 @@ impl MoveQueue {
     }
 
     /// Adds `m` behind the others; rows join the rows pressed just before
-    /// them alike (Shift held or not). False, and `m` dropped, when full.
+    /// them alike (Shift held or not). False, and `m` dropped, when full or
+    /// when an earlier press was dropped (a join included).
     fn push(&mut self, m: Move) -> bool {
+        if self.overflowed {
+            return false;
+        }
         if let (Motion::Rows(n), Some(last)) = (m.motion, self.moves[..self.len].last_mut())
             && let Motion::Rows(prev) = last.motion
             && last.extend == m.extend
@@ -180,6 +190,7 @@ impl MoveQueue {
             return true;
         }
         let Some(slot) = self.moves.get_mut(self.len) else {
+            self.overflowed = true;
             return false;
         };
         *slot = m;
@@ -198,11 +209,15 @@ impl MoveQueue {
         let first = self.front()?;
         self.moves[..self.len].rotate_left(1);
         self.len -= 1;
+        if self.len == 0 {
+            self.overflowed = false;
+        }
         Some(first)
     }
 
     fn clear(&mut self) {
         self.len = 0;
+        self.overflowed = false;
     }
 }
 
@@ -1001,12 +1016,13 @@ mod tests {
         f.oldest = p(7, 0);
         let mut m = MarkMode::new(t(), p(10, 0));
         assert_eq!(send(&mut m, &f, Key::ArrowUp, NONE), MarkOutcome::Scroll(1));
-        // The Up holds one place; the Rights fill the rest, and the newest
-        // past the bound are dropped.
-        let held = MAX_QUEUED_MOVES - 1;
-        for _ in 0..held {
+        // The Up holds one place, the Rights all but one, a Shift+Up the
+        // last; the newest past the bound are dropped.
+        let rights = MAX_QUEUED_MOVES - 2;
+        for _ in 0..rights {
             assert_eq!(send(&mut m, &f, Key::ArrowRight, SHIFT), MarkOutcome::Moved);
         }
+        assert_eq!(send(&mut m, &f, Key::ArrowUp, SHIFT), MarkOutcome::Moved);
         for _ in 0..3 {
             assert_eq!(
                 send(&mut m, &f, Key::ArrowRight, SHIFT),
@@ -1014,17 +1030,30 @@ mod tests {
                 "past the bound"
             );
         }
+        // An Up after the dropped Rights would join the last Up: it is
+        // dropped too, so what applies stays the first moves pressed.
+        assert_eq!(
+            send(&mut m, &f, Key::ArrowUp, SHIFT),
+            MarkOutcome::Consumed,
+            "after a dropped press"
+        );
         assert_eq!(send(&mut m, &f, Key::Enter, NONE), MarkOutcome::Consumed);
         f.display_offset = 1;
         f.starts = starts(9, 5);
+        // The Up and the Rights apply; the Shift+Up asks for its scroll.
+        assert_eq!(seen(&mut m, &f), MarkOutcome::Scroll(1));
+        f.display_offset = 2;
+        f.starts = starts(8, 5);
         let want = Selection {
             term: t(),
             anchor: p(9, 0),
-            head: p(9, u32::try_from(held).unwrap()),
+            head: p(8, u32::try_from(rights).unwrap()),
             kind: crate::selection::SelKind::Cell,
             word: None,
         };
-        assert_eq!(seen(&mut m, &f), MarkOutcome::Copy(want));
+        assert_eq!(seen(&mut m, &f), MarkOutcome::Copy(want), "one row up");
+        // The queue emptied: presses are taken again.
+        assert_eq!(send(&mut m, &f, Key::ArrowLeft, NONE), MarkOutcome::Moved);
     }
 
     #[test]
