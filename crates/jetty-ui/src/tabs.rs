@@ -208,6 +208,7 @@ pub fn tab_bar(
         colors,
         window_mode,
     } = model;
+    forget_lost_drag(ui.ctx());
     let font = TextStyle::Button.resolve(ui.style());
     let measure = measure_font(ui.style());
     let font_key = font_hash(&measure, ui.ctx().pixels_per_point());
@@ -281,6 +282,28 @@ pub fn tab_bar(
         draw_rows(ui);
     }
     TabBarResponse { picked }
+}
+
+/// Forgets a tab drag whose release was lost. egui ends a drag only on a
+/// release or Escape, so a release that never arrives (the window lost
+/// focus, or the pointer left it, with the button down) leaves the payload
+/// set, and the next click's release would drop it. A press while a tab is
+/// still being dragged proves the release was lost: the payload goes before
+/// any tab reads it this frame (a drag that starts this frame sets it after).
+/// Only a frame whose first button event is a press: a release then a press
+/// in one frame is a drop, then a new click.
+/// Focus loss and the pointer leaving do not clear it themselves: a tab
+/// dragged out to another window leaves this one with the button down.
+fn forget_lost_drag(ctx: &egui::Context) {
+    let pressed_first = ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton { pressed, .. } => Some(*pressed),
+            _ => None,
+        }) == Some(true)
+    });
+    if pressed_first && egui::DragAndDrop::has_payload_of_type::<TabDrag>(ctx) {
+        egui::DragAndDrop::clear_payload(ctx);
+    }
 }
 
 /// A tab's width, gap included, for a title `text_w` wide. Every tab
@@ -849,12 +872,33 @@ mod tests {
         onto: egui::Pos2,
     ) -> Vec<Option<Command>> {
         let at = bar.rects[from].center();
-        vec![
+        let picked = vec![
             bar.step(list, vec![egui::Event::PointerMoved(at)]),
             bar.step(list, vec![button(at, egui::PointerButton::Primary, true)]),
             bar.step(list, vec![egui::Event::PointerMoved(at + vec2(10.0, 0.0))]),
             bar.step(list, vec![egui::Event::PointerMoved(onto)]),
             bar.step(list, Vec::new()),
+        ];
+        assert_eq!(
+            dragged(bar),
+            Some(list[from].id),
+            "the drag of tab {from} started"
+        );
+        picked
+    }
+
+    /// The tab the drag-and-drop payload names, if a tab is being dragged.
+    fn dragged(bar: &Bar) -> Option<TabId> {
+        egui::DragAndDrop::payload::<TabDrag>(&bar.ctx).map(|d| d.tab)
+    }
+
+    /// Clicks the primary button at `at`, after moving there; returns what
+    /// each frame picked.
+    fn click(bar: &mut Bar, list: &[TabView], at: egui::Pos2) -> Vec<Option<Command>> {
+        vec![
+            bar.step(list, vec![egui::Event::PointerMoved(at)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Primary, true)]),
+            bar.step(list, vec![button(at, egui::PointerButton::Primary, false)]),
         ]
     }
 
@@ -916,6 +960,50 @@ mod tests {
         picked.push(bar.step(&closed, Vec::new()));
         picked.extend(release(&mut bar, &closed, first));
         assert_eq!(commands(picked), Vec::<Command>::new());
+    }
+
+    #[test]
+    fn a_click_after_a_lost_tab_release_selects() {
+        let all = five_tabs();
+        // The drag's release never arrives: the window loses focus with the
+        // button still down, or the pointer leaves the window.
+        let lost: [(&str, Vec<egui::Event>); 2] = [
+            ("focus lost", vec![egui::Event::WindowFocused(false)]),
+            ("pointer gone", vec![egui::Event::PointerGone]),
+        ];
+        for (how, events) in lost {
+            let mut bar = bar_of(&all);
+            let first = bar.rects[0].center();
+            let mut picked = start_drag(&mut bar, &all, 3, first);
+            picked.push(bar.step(&all, events));
+            picked.push(bar.step(&all, Vec::new()));
+            // Leaving the window with the button down may be a drag out to
+            // another window: the drag is kept until the next press.
+            assert_eq!(dragged(&bar), Some(TabId::from(3)), "{how}: drag kept");
+            picked.push(bar.step(&all, vec![egui::Event::WindowFocused(true)]));
+            assert_eq!(commands(picked), Vec::<Command>::new(), "{how}: no drop");
+            let second = bar.rects[1].center();
+            let picked = click(&mut bar, &all, second);
+            assert_eq!(
+                commands(picked),
+                vec![Command::SelectTab(1)],
+                "{how}: the click selects"
+            );
+            assert_eq!(dragged(&bar), None, "{how}: no drag is left");
+        }
+        // A release that does arrive, with the next press in the same frame,
+        // is still a drop.
+        let mut bar = bar_of(&all);
+        let front = bar.rects[0].left_center() + vec2(bar.rects[0].width() / 4.0, 0.0);
+        let mut picked = start_drag(&mut bar, &all, 3, front);
+        picked.push(bar.step(
+            &all,
+            vec![
+                button(front, egui::PointerButton::Primary, false),
+                button(front, egui::PointerButton::Primary, true),
+            ],
+        ));
+        assert_eq!(commands(picked), vec![Command::MoveTab { from: 3, to: 0 }]);
     }
 
     /// Right-clicks tab `index` of `list` and draws its menu; returns what
