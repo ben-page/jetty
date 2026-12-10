@@ -31,6 +31,11 @@
 //! egui's output; [`ClientApp::show_dialog`] runs the open dialog with it.
 //! [`ClientApp::key_frame`] runs a keyboard frame: `handle_keys` and the
 //! per-frame input-method glue.
+//! [`ClientApp::hidden_frame`] runs a pass of a hidden window (only
+//! `logic`'s part that needs no `eframe::Frame`, as egui's `run_logic`);
+//! [`ClientApp::shown_frame`] runs that part and `ui`'s terminal focus report
+//! in one pass. [`ClientApp::reload_file`] queues a reload of the config file
+//! as the watcher does.
 //!
 //! Every pointer call ([`ClientApp::feed`] and those built on it) advances the
 //! clock one second, so repeated presses on one spot are separate clicks, not
@@ -44,12 +49,12 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossbeam_channel::unbounded;
+use crossbeam_channel::{Sender, unbounded};
 use egui::output::IMEOutput;
 use egui::{
     Event, FullOutput, Galley, LayerId, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, pos2,
 };
-use jetty_config::{SettingChange, Settings};
+use jetty_config::{ConfigError, SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use jetty_protocol::{
     AttachTo, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView, TerminalId,
@@ -81,6 +86,8 @@ pub(super) struct Recorded {
     /// `None`, when set ([`ClientApp::set_conn_state`]): the test app has no
     /// connection.
     pub(super) conn_state: Option<crate::ConnState>,
+    /// The watcher's end of `settings_rx` ([`ClientApp::reload_file`]).
+    settings_tx: Option<Sender<Result<Settings, ConfigError>>>,
 }
 
 /// A client state store that keeps nothing.
@@ -215,18 +222,25 @@ fn input_at(screen: Rect, time: f64, events: Vec<Event>) -> RawInput {
     }
 }
 
+/// A context settled over [`AREA`]: a pass registers the background layer
+/// there (the panes'). The first pass asks for another; after the second,
+/// egui is settled.
+fn settled_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        ctx.run_ui(input_at(AREA, 0.0, Vec::new()), |_| {})
+            .drop_without_applying_deltas();
+    }
+    ctx
+}
+
 impl ClientApp {
     /// An app with no workspace yet; see the module docs for what it lacks.
     pub(super) fn for_test() -> Self {
-        let ctx = egui::Context::default();
-        // A pass registers the background layer over AREA: the panes'. The
-        // first pass asks for another; after the second, egui is settled.
-        for _ in 0..2 {
-            ctx.run_ui(input_at(AREA, 0.0, Vec::new()), |_| {})
-                .drop_without_applying_deltas();
-        }
+        let ctx = settled_ctx();
         let settings = Settings::default();
         let bindings = load_bindings(&settings);
+        let (settings_tx, settings_rx) = unbounded();
         Self {
             chrome: chrome::chrome_colors(&settings.colors),
             start_server: Arc::new(|| Ok(())),
@@ -243,7 +257,7 @@ impl ClientApp {
             profiles: ProfileState::load(&settings),
             _watcher: None,
             settings_writer: None,
-            settings_rx: unbounded().1,
+            settings_rx,
             config_error: None,
             settings_path: std::path::PathBuf::new(),
             tab_style: settings.tabs.style,
@@ -317,7 +331,10 @@ impl ClientApp {
             empty: empty_window::EmptyWindow::new(&AttachTo::Default),
             raise: raise::RaiseUi::default(),
             title: crate::window_title::WindowTitle::default(),
-            recorded: Recorded::default(),
+            recorded: Recorded {
+                settings_tx: Some(settings_tx),
+                ..Recorded::default()
+            },
             ctx,
         }
     }
@@ -608,6 +625,45 @@ impl ClientApp {
             ime = ui.ctx().output(|o| o.ime);
         });
         ime
+    }
+
+    /// One pass of a hidden window: eframe runs only `logic`, through
+    /// egui's `run_logic`, which takes the window's focus from `RawInput`
+    /// and leaves the rest of the input as the last drawn pass left it.
+    /// Runs `logic`'s part that needs no `eframe::Frame`.
+    pub(super) fn hidden_frame(&mut self, window_focused: bool) {
+        let input = RawInput {
+            focused: window_focused,
+            ..RawInput::default()
+        };
+        let ctx = self.ctx.clone();
+        let _ = ctx.run_logic(&input, |_| self.sync_settings_and_focus());
+    }
+
+    /// One pass of a shown window, a second after the last: `logic`'s part
+    /// that needs no `eframe::Frame`, then `ui`'s terminal focus report
+    /// (after drawing, for a change the frame made).
+    pub(super) fn shown_frame(&mut self, window_focused: bool) {
+        let time = self.ctx.input(|i| i.time) + 1.0;
+        let input = RawInput {
+            focused: window_focused,
+            ..input_at(AREA, time, Vec::new())
+        };
+        self.pass_input(input, |app, _| {
+            app.sync_settings_and_focus();
+            app.report_terminal_focus();
+        });
+    }
+
+    /// Queues `settings` as the watcher does after a good reload of the
+    /// config file.
+    pub(super) fn reload_file(&self, settings: Settings) {
+        let tx = self
+            .recorded
+            .settings_tx
+            .as_ref()
+            .expect("the test app keeps the sender");
+        tx.send(Ok(settings)).expect("the app holds the receiver");
     }
 
     /// Makes `conn_state` report `state` from now on, whatever the link

@@ -904,7 +904,9 @@ impl ClientApp {
 
     /// Tells the server which terminal gained or lost the keyboard's focus
     /// this frame, once the link is live. A release owed to a terminal is dropped on any change: it
-    /// must not go to another terminal.
+    /// must not go to another terminal. Runs in `logic` (a hidden window
+    /// too) and again at the end of `ui`, for a change the frame made; a
+    /// change is reported once.
     fn report_terminal_focus(&mut self) {
         // While the Overview is open its preview has the keys, or nothing.
         let target = self.overview.as_ref().map_or_else(
@@ -912,7 +914,10 @@ impl ClientApp {
             crate::overview::overlay::OverviewState::typing_target,
         );
         let after = FocusState {
-            window: self.ctx.input(|i| i.focused),
+            // `raw.focused`: a pass that runs only `logic` (egui's
+            // `run_logic`) updates it and leaves `focused` as the last drawn
+            // pass set it.
+            window: self.ctx.input(|i| i.raw.focused),
             target,
         };
         let live = self.is_live();
@@ -926,6 +931,15 @@ impl ClientApp {
         for (term, focused) in changes {
             self.send(ClientMsg::FocusReport { term, focused });
         }
+    }
+
+    /// The part of `logic` that needs no `eframe::Frame`: applies the
+    /// config file's reloads, sends changed prefs and reports terminal focus.
+    /// In `logic` because eframe calls only `logic` for a hidden window.
+    fn sync_settings_and_focus(&mut self) {
+        self.reload_settings();
+        self.sync_prefs();
+        self.report_terminal_focus();
     }
 
     fn show_notice(&mut self, text: impl Into<String>) {
@@ -1038,6 +1052,7 @@ impl eframe::App for ClientApp {
         self.launch_windows(frame);
         self.claim_dropped_tab();
         self.sync_title();
+        self.sync_settings_and_focus();
         if matches!(
             self.conn_state(),
             Some(ConnState::Closed | ConnState::HandedOff)
@@ -1061,10 +1076,8 @@ impl eframe::App for ClientApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
-        self.reload_settings();
         if self.conn_state() == Some(ConnState::Ready) {
             self.pace();
-            self.sync_prefs();
         }
         self.run_debug_actions();
         self.handle_keys();

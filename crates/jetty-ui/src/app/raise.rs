@@ -539,6 +539,133 @@ mod tests {
         );
     }
 
+    /// A ready test app showing terminals 1 and 2, terminal 1 focused.
+    fn showing_two_terminals() -> ClientApp {
+        use super::super::test_support::{split, term};
+        let mut app = ClientApp::for_test();
+        app.set_conn_state(ConnState::Ready);
+        app.show(split(jetty_protocol::SplitDir::Right, term(1), term(2)));
+        app.focused = Some(term(1));
+        app
+    }
+
+    /// The terminal focus reports in `sent`.
+    fn focus_reports(sent: &[ClientMsg]) -> Vec<ClientMsg> {
+        sent.iter()
+            .filter(|m| matches!(m, ClientMsg::FocusReport { .. }))
+            .cloned()
+            .collect()
+    }
+
+    /// The `SetPrefs` in `sent`.
+    fn set_prefs(sent: &[ClientMsg]) -> Vec<ClientMsg> {
+        sent.iter()
+            .filter(|m| matches!(m, ClientMsg::SetPrefs(_)))
+            .cloned()
+            .collect()
+    }
+
+    fn focus_report(n: u64, focused: bool) -> ClientMsg {
+        ClientMsg::FocusReport {
+            term: TerminalId::from(n),
+            focused,
+        }
+    }
+
+    /// `settings` with a change that reaches the prefs, and one that does
+    /// not.
+    fn edited(settings: &jetty_config::Settings) -> jetty_config::Settings {
+        let mut new = settings.clone();
+        new.workspaces.auto_per_repo = !new.workspaces.auto_per_repo;
+        new.tabs.style = jetty_config::TabStyle::Scroll;
+        new
+    }
+
+    #[test]
+    fn a_hidden_window_reports_terminal_focus_out() {
+        let mut app = showing_two_terminals();
+        app.shown_frame(true);
+        assert_eq!(focus_reports(&app.take_sent()), [focus_report(1, true)]);
+        // The window loses focus while hidden: only `logic` runs.
+        app.hidden_frame(false);
+        assert_eq!(focus_reports(&app.take_sent()), [focus_report(1, false)]);
+        app.hidden_frame(false);
+        assert_eq!(focus_reports(&app.take_sent()), [], "once");
+    }
+
+    #[test]
+    fn a_hidden_window_applies_a_config_reload() {
+        let mut app = showing_two_terminals();
+        app.hidden_frame(true);
+        app.take_sent();
+        let new = edited(&app.settings);
+        app.reload_file(new.clone());
+        app.hidden_frame(true);
+        assert_eq!(app.settings, new, "applied");
+        assert_eq!(app.tab_style, jetty_config::TabStyle::Scroll);
+        assert_eq!(
+            set_prefs(&app.take_sent()),
+            [ClientMsg::SetPrefs(crate::workspaces::prefs_of(&new))],
+            "the server is told"
+        );
+    }
+
+    #[test]
+    fn hidden_window_work_happens_once_in_a_shown_window() {
+        let mut app = showing_two_terminals();
+        app.shown_frame(true);
+        let sent = app.take_sent();
+        assert_eq!(focus_reports(&sent), [focus_report(1, true)]);
+        assert_eq!(set_prefs(&sent).len(), 1, "the first prefs");
+        let new = edited(&app.settings);
+        app.reload_file(new.clone());
+        // `logic` then `ui` in one pass, the window losing focus.
+        app.shown_frame(false);
+        let sent = app.take_sent();
+        assert_eq!(focus_reports(&sent), [focus_report(1, false)]);
+        assert_eq!(
+            set_prefs(&sent),
+            [ClientMsg::SetPrefs(crate::workspaces::prefs_of(&new))]
+        );
+        assert_eq!(app.settings, new);
+        assert!(app.settings_rx.is_empty(), "the reload is taken");
+    }
+
+    #[test]
+    fn a_hidden_window_reload_keeps_the_settings_dialogs_preview() {
+        use jetty_config::{SettingValue, entry};
+        let mut app = showing_two_terminals();
+        app.hidden_frame(true);
+        app.take_sent();
+        let d = super::super::Dialog::Settings(Box::new(
+            super::super::settings_view::SettingsDialog::new(app.settings.clone(), app.font_px),
+        ));
+        assert!(app.open_dialog(d));
+        let Some(super::super::Dialog::Settings(d)) = app.dialog.as_mut() else {
+            panic!("no settings dialog");
+        };
+        d.draft.set(
+            entry("colors.scheme").expect("entry"),
+            SettingValue::Str("gruvbox-dark".into()),
+        );
+        app.preview_settings();
+        let new = edited(&app.settings);
+        app.reload_file(new.clone());
+        app.hidden_frame(false);
+        assert_eq!(
+            app.settings.colors.name(),
+            "gruvbox-dark",
+            "still previewed"
+        );
+        assert_eq!(app.tab_style, jetty_config::TabStyle::Scroll, "the file's");
+        assert_eq!(
+            set_prefs(&app.take_sent()),
+            [ClientMsg::SetPrefs(crate::workspaces::prefs_of(&new))],
+            "the file's prefs, once"
+        );
+        assert!(app.dialog.is_open(), "the dialog stays open");
+    }
+
     #[test]
     fn overview_request_opens_the_overlay() {
         for request in [OverviewRequest::Show, OverviewRequest::ConfirmQuitAll] {
