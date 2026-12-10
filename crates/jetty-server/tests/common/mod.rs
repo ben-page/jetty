@@ -285,7 +285,6 @@ impl Drop for TestServer {
             // drops that window for overflow before it handles the quit, and
             // the drop would wait out `LIVENESS`.
             let _ = shutdown.try_send(());
-            let _ = self.done.recv_timeout(LIVENESS);
         } else if let Ok(s) = connect_at(&self.sock) {
             // The caller holds the shutdown sender: end it as a window would.
             let _ = write_msg(&mut &s, &hello());
@@ -295,8 +294,10 @@ impl Drop for TestServer {
             };
             let _ = write_msg(&mut &s, &attach);
             let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
-            let _ = self.done.recv_timeout(LIVENESS);
         }
+        // A server already in its exit has no listener to connect to; one
+        // that returned makes this return at once.
+        let _ = self.done.recv_timeout(LIVENESS);
     }
 }
 
