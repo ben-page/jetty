@@ -81,7 +81,7 @@ impl ClientApp {
                     button,
                     pressed: false,
                     modifiers,
-                } => self.release(*pos, *button, *modifiers),
+                } => self.release(*pos, *button, *modifiers, layer),
                 Event::MiddleClickPaste { pos, text } => {
                     self.middle_paste(*pos, text, mods, layer);
                 }
@@ -320,7 +320,7 @@ impl ClientApp {
         self.drop_link_hover();
     }
 
-    fn release(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers) {
+    fn release(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers, layer: LayerId) {
         // The release of a Ctrl+click that opened a link is Jetty's too.
         if button == PointerButton::Primary && std::mem::take(&mut self.link_press) {
             return;
@@ -333,7 +333,12 @@ impl ClientApp {
         }
         if button == PointerButton::Primary && self.sel_drag.take().is_some() {
             match self.selection.clone() {
-                Some(sel) if sel.is_empty() => self.selection = None,
+                // A click, no drag: its press dropped the link under the pointer, so ask again, and
+                // a Ctrl+click without moving finds it armed.
+                Some(sel) if sel.is_empty() => {
+                    self.selection = None;
+                    self.link_pointer_at(pos, layer);
+                }
                 // The word span is not here yet; its answer offers the text.
                 Some(_) if self.pending_span.is_some() => {}
                 // The selection settled: offer it as PRIMARY.

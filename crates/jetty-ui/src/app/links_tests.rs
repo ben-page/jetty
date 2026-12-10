@@ -247,6 +247,42 @@ fn ctrl_arms_without_moving() {
 }
 
 #[test]
+fn a_plain_click_on_a_link_asks_again_so_ctrl_arms_without_moving() {
+    let (mut app, _, desktop) = app_with(&[]);
+    hovering_url(&mut app, 3, 2, 2, 10);
+    app.take_sent();
+    let here = at(&app, 3, 2);
+    app.press_at(here);
+    assert!(app.links.hover().is_none(), "the press started a selection");
+    app.release_at(here);
+    assert!(app.selection.is_none(), "no drag, no selection");
+    let (id, asked) = one_request(&app);
+    assert_eq!(asked, p(3, 2), "the cell under the pointer");
+    answer(&mut app, id, Some(url(2, 2, 10)));
+    assert!(app.links.hover().is_some());
+    app.hover_with(next(&app), here, Modifiers::CTRL);
+    assert!(app.links.hover().is_some_and(|h| h.armed), "Ctrl arms");
+    assert_eq!(requests(&app), []);
+    click_with(&mut app, 3, 2, Modifiers::CTRL);
+    assert_eq!(
+        opened(&desktop),
+        [DesktopCall::Url("https://a.example/x".into())]
+    );
+}
+
+#[test]
+fn a_drag_does_not_ask_on_release() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    app.take_sent();
+    app.press_at(at(&app, 3, 2));
+    app.move_to(at(&app, 8, 2));
+    app.release_at(at(&app, 8, 2));
+    assert!(app.selection.is_some(), "a selection");
+    assert_eq!(requests(&app), [], "a selection's release asks nothing");
+}
+
+#[test]
 fn a_redrawn_row_drops_the_hover() {
     let mut app = app();
     hovering_url(&mut app, 3, 2, 2, 10);
