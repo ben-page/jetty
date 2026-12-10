@@ -239,10 +239,11 @@ impl Context {
         // `xkb_context_flags` is a Rust enum, so it cannot hold two flags at once; C callers pass `A | B`.
         let flags = xkb_context_flags::XKB_CONTEXT_NO_DEFAULT_INCLUDES as c_uint
             | xkb_context_flags::XKB_CONTEXT_NO_ENVIRONMENT_NAMES as c_uint;
-        // SAFETY: the pointer is libxkbcommon's `xkb_context_new`, whose C prototype takes `enum xkb_context_flags`:
-        // a C enum whose values are all non-negative, so C represents and passes it as `unsigned int`. Calling it as
-        // `fn(c_uint)` matches the C function's real signature; `xkbcommon-dl` only types the argument as a Rust
-        // enum, which cannot represent an OR of flags.
+        // SAFETY: the pointer is libxkbcommon's `xkb_context_new`, whose C prototype takes `enum xkb_context_flags`,
+        // a 32-bit integer on every Linux ABI (whether a compiler makes it `int` or `unsigned int` is its own
+        // choice). We pass 3: non-negative and within 31 bits, so its bits are the same whether the callee reads
+        // `int` or `unsigned int`, and both are passed alike. `xkbcommon-dl` types the argument as a Rust enum, which
+        // cannot hold 3 (an OR of two flags), hence the cast to `fn(c_uint)`.
         let context_new = unsafe {
             std::mem::transmute::<
                 unsafe extern "C" fn(xkb_context_flags) -> *mut xkb_context,

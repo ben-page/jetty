@@ -164,9 +164,19 @@ pub(crate) struct KeyTracker {
     xkb: Option<Xkb>,
     /// Whether the keyboard focuses our surface (from its enter to its leave).
     focused: bool,
+    /// The keyboard's seat (its `wl_seat` global's registry name), for the warning.
+    seat: u32,
 }
 
 impl KeyTracker {
+    /// The tracker of the keyboard on `seat`, with its tap off until a keymap arrives.
+    fn new(seat: u32) -> Self {
+        Self {
+            seat,
+            ..Self::default()
+        }
+    }
+
     /// `wl_keyboard.keymap` in the `xkb_v1` format: the keymap's bytes (a trailing NUL is stripped). A keymap that
     /// cannot be used turns the tap off; a later one that can turns it on again, with no modifiers active.
     pub(crate) fn keymap(&mut self, keymap: &[u8]) {
@@ -178,7 +188,11 @@ impl KeyTracker {
 
     /// A keymap the dispatch could not read or that is in another format: the tap goes off, with one warning.
     pub(crate) fn keymap_unusable(&mut self, why: &KeymapError) {
-        tracing::warn!(reason = %why, "the key tap is off for this keyboard: its keymap cannot be used");
+        tracing::warn!(
+            seat = self.seat,
+            reason = %why,
+            "the key tap is off for this keyboard: its keymap cannot be used"
+        );
         self.xkb = None;
     }
 
@@ -323,7 +337,7 @@ impl KeyTaps {
         } else {
             self.keyboards.push(Keyboard {
                 seat,
-                tracker: KeyTracker::default(),
+                tracker: KeyTracker::new(seat),
                 typed_at: 0,
             });
             self.keyboards.len() - 1

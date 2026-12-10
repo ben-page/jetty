@@ -392,18 +392,10 @@ fn taps(seats: &[u32]) -> KeyTaps {
 fn the_record_queue_keeps_the_newest() {
     let mut taps = taps(&[SEAT_A]);
     taps.modifiers(SEAT_A, 0, 0, MOD2, 0);
-    let codes = [
-        KP_4,
-        KP_5,
-        KP_ADD,
-        KP_MULTIPLY,
-        KP_ENTER,
-        KP_DECIMAL,
-        MAIN_4,
-    ];
+    let codes = [KP_4, KP_5, KP_ADD, KP_MULTIPLY, KP_ENTER, KP_DECIMAL];
     let events: Vec<(u32, KeyAction)> = (0..=MAX_KEY_RECORDS)
         .map(|i| {
-            let code = codes[i % (codes.len() - 1)];
+            let code = codes[i % codes.len()];
             let action = if i % 3 == 0 {
                 KeyAction::Release
             } else {
