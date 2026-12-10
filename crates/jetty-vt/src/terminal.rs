@@ -348,3 +348,6 @@ fn cursor_state(state: &State) -> CursorState {
         blink: state.cursor_style.blink,
     }
 }
+
+#[cfg(test)]
+mod random;
