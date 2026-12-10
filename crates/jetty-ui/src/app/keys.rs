@@ -47,8 +47,9 @@ impl ClientApp {
             return;
         }
         let events = std::mem::take(&mut self.events);
+        let tags = std::mem::take(&mut self.tags);
         let mut routed = Vec::new();
-        for ev in &events {
+        for (ev, tag) in events.iter().zip(tags.iter().copied()) {
             // A dialog opened by an earlier event of this frame takes the rest
             // (its text field gets focus next frame); nothing reaches a terminal.
             // So does the Overview opened by an earlier event.
@@ -107,8 +108,13 @@ impl ClientApp {
                     ResizeKey::Other => leaves = true,
                 }
             }
-            self.keys
-                .route(ev, &self.bindings, &self.profiles.bindings, &mut routed);
+            self.keys.route(
+                ev,
+                tag,
+                &self.bindings,
+                &self.profiles.bindings,
+                &mut routed,
+            );
             // The mode's own chord toggles it off (in `run`) instead.
             if leaves
                 && !routed
@@ -127,6 +133,7 @@ impl ClientApp {
         self.dispatch(&mut routed);
         self.finish_search_frame();
         self.events = events;
+        self.tags = tags;
     }
 
     /// Matches the key tap's new records to the frame's events (ADR-0033):
@@ -134,9 +141,18 @@ impl ClientApp {
     /// Overview, the search bar, select mode, menu mode, the input method or
     /// resize mode sees it, so a keypad press any of them takes still
     /// consumes its record. `tags[i]` is `events[i]`'s tag.
+    ///
+    /// What it drains while the window lacks the keyboard, and in the first
+    /// frame after a pass that lacked it, is dropped: the tap keeps its queue
+    /// across a focus change, and such a record may be from before it. (A
+    /// keypad press in that first frame goes as its main-row twin.)
     fn tag_keys(&mut self) {
+        let focused = super::window_has_focus(&self.ctx);
         let tap = self.raise.key_tap(self.other_key_tap.as_mut());
         self.key_tags.begin_frame(tap);
+        if std::mem::replace(&mut self.key_focus_lost, !focused) || !focused {
+            self.key_tags.forget();
+        }
         self.tags.clear();
         for ev in &self.events {
             self.tags.push(self.key_tags.tag(ev));

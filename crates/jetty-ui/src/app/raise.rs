@@ -276,7 +276,9 @@ impl ClientApp {
     pub(super) fn pump_wayland(&mut self, frame: &eframe::Frame) {
         if !std::mem::replace(&mut self.raise.tried, true) {
             self.raise.wayland = WaylandSession::new(frame)
-                .inspect_err(|e| tracing::warn!(error = %e, "no Wayland activation"))
+                .inspect_err(|e| {
+                    tracing::warn!(error = %e, "no Wayland session: no activation or key tap");
+                })
                 .ok()
                 .flatten();
             tracing::debug!(

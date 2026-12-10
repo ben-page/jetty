@@ -63,6 +63,8 @@ mod ime_tests;
 mod key_tag_tests;
 #[cfg(test)]
 mod key_text_tests;
+#[cfg(test)]
+mod keypad_tests;
 mod keys;
 mod menu_mode;
 mod modes;
@@ -657,6 +659,9 @@ pub struct ClientApp {
     key_tags: KeyTagger,
     /// The tag of each of `events`, by index, filled before any mode sees them.
     tags: Vec<Option<KeypadTag>>,
+    /// The window lacked the keyboard in a pass since the tagger last drained the tap: what it drains next may be
+    /// from before the focus change.
+    key_focus_lost: bool,
     /// The key tap while there is no Wayland session: `NoKeyTap`, or a test's.
     other_key_tap: Box<dyn KeyTap>,
     keys: KeyRouter,
@@ -903,6 +908,7 @@ impl ClientApp {
             events: Vec::new(),
             key_tags: KeyTagger::default(),
             tags: Vec::new(),
+            key_focus_lost: false,
             other_key_tap: Box::new(NoKeyTap),
             keys: KeyRouter::default(),
             ime: ime::ImeUi::default(),
@@ -1042,9 +1048,11 @@ impl ClientApp {
         self.send_seen(ctx);
         self.report_focus(ctx);
         // A keypad record must not outlive the window's keyboard focus: no
-        // press can claim it, and it must not tag one after focus returns.
+        // press can claim it, and it must not tag one after focus returns
+        // (`tag_keys` also drops what it drains next).
         if !window_has_focus(ctx) {
             self.key_tags.forget();
+            self.key_focus_lost = true;
         }
         self.sync_settings_and_focus();
     }

@@ -58,7 +58,7 @@ impl OverviewState {
         }
         if self.focus == Focus::Preview {
             let mut routed = Vec::new();
-            self.keys.route(ev, &self.exempt, &[], &mut routed);
+            self.keys.route(ev, None, &self.exempt, &[], &mut routed);
             self.preview_routed(routed);
             return;
         }

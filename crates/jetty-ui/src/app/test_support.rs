@@ -311,6 +311,7 @@ impl ClientApp {
             events: Vec::new(),
             key_tags: crate::key_tags::KeyTagger::default(),
             tags: Vec::new(),
+            key_focus_lost: false,
             other_key_tap: Box::new(jetty_platform::NoKeyTap),
             keys: crate::input_router::KeyRouter::default(),
             ime: super::ime::ImeUi::default(),
@@ -711,6 +712,20 @@ impl ClientApp {
     /// frame's keys, commands and dialogs.
     pub(super) fn deliver(&mut self, msg: jetty_protocol::ServerMsg) {
         self.handle(msg);
+    }
+
+    /// Terminals 1 and 2 side by side, the keyboard on terminal 1, the app
+    /// draining `tap` (a clone: the test keeps `tap` to queue records). One
+    /// key frame has run.
+    pub(super) fn with_key_tap(tap: &crate::key_tags::FakeTap) -> Self {
+        let mut app = Self::for_test();
+        app.set_key_tap(Box::new(tap.clone()));
+        app.show(split(SplitDir::Right, term(1), term(2)));
+        app.add_term(term(1), term_view(80, 24, 100, 0));
+        app.add_term(term(2), term_view(80, 24, 100, 0));
+        app.focused = Some(term(1));
+        app.key_frame(Vec::new());
+        app
     }
 
     /// The messages sent since the last call.

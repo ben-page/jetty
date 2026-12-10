@@ -4,9 +4,8 @@
 use egui::{Event, Key, Modifiers};
 use jetty_config::{Action, parse_chord};
 use jetty_platform::{KeyAction, KeyMods, KeyRecord, KeypadKey};
-use jetty_protocol::{OverviewRequest, SplitDir};
+use jetty_protocol::OverviewRequest;
 
-use super::test_support::{split, term, term_view};
 use super::{ClientApp, Dialog};
 use crate::key_tags::{FakeTap, KeypadTag};
 
@@ -41,22 +40,10 @@ const KP4_TAG: Option<KeypadTag> = Some(KeypadTag {
     mods: KeyMods::NUM_LOCK,
 });
 
-/// Terminals 1 and 2, the keyboard on terminal 1, the app draining `tap`. One frame has run.
-fn app_with(tap: &FakeTap) -> ClientApp {
-    let mut app = ClientApp::for_test();
-    app.set_key_tap(Box::new(tap.clone()));
-    app.show(split(SplitDir::Right, term(1), term(2)));
-    app.add_term(term(1), term_view(80, 24, 100, 0));
-    app.add_term(term(2), term_view(80, 24, 100, 0));
-    app.focused = Some(term(1));
-    app.key_frame(Vec::new());
-    app
-}
-
 #[test]
 fn a_keypad_press_is_tagged_in_its_frame() {
     let tap = FakeTap::default();
-    let mut app = app_with(&tap);
+    let mut app = ClientApp::with_key_tap(&tap);
     tap.push(KP4);
     app.key_frame(vec![
         press(Key::Num4),
@@ -69,7 +56,7 @@ fn a_keypad_press_is_tagged_in_its_frame() {
 #[test]
 fn a_dialog_frame_consumes_its_keypad_record() {
     let tap = FakeTap::default();
-    let mut app = app_with(&tap);
+    let mut app = ClientApp::with_key_tap(&tap);
     app.open_dialog(Dialog::About);
     tap.push(KP4);
     app.key_frame(tap_key(Key::Num4));
@@ -82,7 +69,7 @@ fn a_dialog_frame_consumes_its_keypad_record() {
 #[test]
 fn an_overview_frame_consumes_its_keypad_record() {
     let tap = FakeTap::default();
-    let mut app = app_with(&tap);
+    let mut app = ClientApp::with_key_tap(&tap);
     app.open_overview(OverviewRequest::Show);
     tap.push(KP4);
     app.key_frame(vec![press(Key::Num4)]);
@@ -93,7 +80,7 @@ fn an_overview_frame_consumes_its_keypad_record() {
 #[test]
 fn a_dialog_opened_mid_frame_still_tags_the_rest_of_the_frame() {
     let tap = FakeTap::default();
-    let mut app = app_with(&tap);
+    let mut app = ClientApp::with_key_tap(&tap);
     app.bindings.push((
         parse_chord("ctrl+shift+p").expect("valid chord"),
         Action::CommandPalette,
@@ -110,7 +97,7 @@ fn a_dialog_opened_mid_frame_still_tags_the_rest_of_the_frame() {
 #[test]
 fn losing_the_windows_focus_forgets_pending_records() {
     let tap = FakeTap::default();
-    let mut app = app_with(&tap);
+    let mut app = ClientApp::with_key_tap(&tap);
     tap.push(KP4);
     app.key_frame(Vec::new());
     app.shown_frame(true);
