@@ -69,7 +69,7 @@ tools/         # dev binaries (benchmarks, latency probe); composition roots lik
 tests/         # cross-crate end-to-end tests (spawn real server + headless client)
 ```
 
-`jetty-term`'s API is written in wire types (`Pos`, `PosRange`, rows) on purpose: its only consumer forwards to the wire (ADR-0020).
+`jetty-term`'s API is written in wire types (`Pos`, `PosRange`, rows) on purpose: `jetty-server`, its main consumer, forwards to the wire; `jetty-pty` uses only its wire-free parts (ADR-0020).
 
 `jetty-server` never depends on `jetty-dbus` or `jetty-tray` (check: `cargo tree -p jetty-server -e all | grep -c jetty-dbus` prints 0); only `apps/tray` does.
 

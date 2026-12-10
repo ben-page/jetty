@@ -113,7 +113,7 @@ impl Router {
     }
 
     /// Starts `spec` for terminal `id`; if a remembered folder is gone,
-    /// starts it in the server's folder instead.
+    /// starts it with no folder instead, which is the home folder.
     fn spawn_with(&self, id: TerminalId, spec: SpawnSpec) -> Result<Box<dyn TerminalIo>, PtyError> {
         let retry = spec.cwd.is_some().then(|| SpawnSpec {
             cwd: None,
