@@ -1608,6 +1608,60 @@ fn a_goodbye_from_the_settings_waits_for_the_notification_worker() {
 }
 
 #[test]
+fn a_capabilities_answer_from_the_old_server_is_dropped() {
+    let (cap_tx, cap_gate) = unbounded();
+    let h = start(Options {
+        caps: Some(false),
+        cap_gate: Some(cap_gate),
+        rendezvous: true,
+        ..Options::default()
+    });
+    // The read at start is held: the old server will answer "no markup".
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    // The server changes; the loop has handled the change once it has taken a view sent after it.
+    h.broadcast(&NotificationEvent::ServerChanged);
+    let v = one(vec![term(1, StatusView::Idle)]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    // The old server's answer comes after the change. Once the read the change asked for has started, that
+    // answer is the loop's to take; the new server never answers.
+    cap_tx.send(()).unwrap();
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    *h.caps.lock().unwrap() = None;
+    h.send(program_note(1, "a <b>"));
+    // The change's read and the one before the show fail.
+    cap_tx.send(()).unwrap();
+    cap_tx.send(()).unwrap();
+    assert_eq!(
+        notified(&h.next_note()).body,
+        "a &lt;b&gt;\nw",
+        "escaped: markup is assumed until the new server answers"
+    );
+}
+
+#[test]
+fn a_client_started_again_assumes_markup_until_it_answers() {
+    let h = start(Options {
+        caps: Some(false),
+        ..Options::default()
+    });
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    // The capabilities ("no markup") are read before this show, so the loop has them by the switch off.
+    h.send(program_note(1, "first"));
+    h.next_note();
+    *h.caps.lock().unwrap() = None;
+    h.enabled.send((false, true)).unwrap();
+    assert_eq!(h.next_note(), NoteCall::Close(1));
+    h.enabled.send((true, true)).unwrap();
+    h.send(program_note(1, "a <b>"));
+    assert_eq!(
+        notified(&h.next_note()).body,
+        "a &lt;b&gt;\nw",
+        "escaped: the new client has not answered"
+    );
+}
+
+#[test]
 fn a_worker_result_taken_with_a_settings_goodbye_is_still_closed() {
     // A show's answer and a switch-off are both ready at one `select!`, which picks one at random: in 40 runs
     // the order that once dropped the answer (8d7e4f0) is missed with probability 2^-40.

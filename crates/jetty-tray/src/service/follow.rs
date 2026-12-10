@@ -37,7 +37,13 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             // The worker ends after the calls already queued. Nobody waits for it unless the loop ends too.
             retired = self.withdraw_notes(now);
         } else if notes && self.notes.is_none() {
-            self.notes = self.start_notes.as_ref().and_then(|start| start());
+            let generation = self.generation;
+            self.notes = self
+                .start_notes
+                .as_ref()
+                .and_then(|start| start(generation));
+            // As at start: a new client's server is assumed to render markup until it answers.
+            self.policy.set_markup(true);
         }
         if !tray && self.icon.is_some() {
             self.icon = None;

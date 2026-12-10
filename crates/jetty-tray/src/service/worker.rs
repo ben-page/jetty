@@ -2,7 +2,7 @@
 //! the service loop: it only queues work here and reads results back over a channel.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,7 +27,8 @@ enum NoteJob {
         generation: u64,
     },
     Close(u32),
-    /// Ask the server for its capabilities again.
+    /// Read the capabilities now if the worker has no answer for the generation the loop wants
+    /// ([`NoteWorker::read_capabilities`]). Only a nudge: without it the worker reads them before its next show.
     Capabilities,
 }
 
@@ -35,7 +36,10 @@ enum NoteJob {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum NoteDone {
     /// The server's capabilities are known: whether it renders body markup.
-    Markup(bool),
+    ///
+    /// `generation` is the one the worker read them for: an answer read before the notification server changed
+    /// may be the old server's.
+    Markup { markup: bool, generation: u64 },
     /// A notification for `term` was shown with the server's `id`.
     ///
     /// `generation` is the one the show was queued in: a show queued before the notification server changed
@@ -56,6 +60,8 @@ pub(super) struct NoteWorker {
     pub(super) done: Receiver<NoteDone>,
     /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself.
     retired: Arc<AtomicBool>,
+    /// The server generation whose capabilities the loop wants ([`NoteWorker::read_capabilities`]).
+    wanted: Arc<AtomicU64>,
     /// The worker's thread.
     thread: thread::JoinHandle<()>,
     /// Disconnects when the thread's loop has ended (nothing is ever sent on it).
@@ -63,24 +69,30 @@ pub(super) struct NoteWorker {
 }
 
 impl NoteWorker {
-    /// Starts `jetty-tray-notify` owning `n`. It asks for the capabilities first, and again before a notification
-    /// while it has no answer. It ends when the worker is dropped (after the call in progress).
-    pub(super) fn start<N: Notifier + 'static>(n: N) -> std::io::Result<Self> {
+    /// Starts `jetty-tray-notify` owning `n`, in the notification server's `generation`. It asks for the
+    /// capabilities first, and again before a notification while it has no answer for the generation the loop
+    /// wants. It ends when the worker is dropped (after the call in progress).
+    pub(super) fn start<N: Notifier + 'static>(n: N, generation: u64) -> std::io::Result<Self> {
         let (jobs, rx) = bounded(NOTIFY_QUEUE);
         let (tx, done) = unbounded();
         let retired = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&retired);
+        let wanted = Arc::new(AtomicU64::new(generation));
+        let state = Shared {
+            retired: Arc::clone(&retired),
+            wanted: Arc::clone(&wanted),
+        };
         let (end_tx, ended) = bounded(0);
         let thread = thread::Builder::new()
             .name("jetty-tray-notify".into())
             .spawn(move || {
                 let _end = end_tx;
-                serve_notes(&n, &rx, &tx, &flag);
+                serve_notes(&n, &rx, &tx, &state);
             })?;
         Ok(Self {
             jobs,
             done,
             retired,
+            wanted,
             thread,
             ended,
         })
@@ -126,10 +138,22 @@ impl NoteWorker {
         })
     }
 
-    /// Queues reading the server's capabilities again (a new server has taken the name); a
-    /// [`NoteDone::Markup`] follows when it answers.
-    pub(super) fn read_capabilities(&self) {
-        self.queue(NoteJob::Capabilities);
+    /// Asks for the capabilities of the notification server's `generation` (a new server has taken the name); a
+    /// [`NoteDone::Markup`] of that generation follows when it answers. The request cannot be dropped: if the
+    /// queue is full, the worker still reads them before its next notification.
+    pub(super) fn read_capabilities(&self, generation: u64) {
+        self.wanted.store(generation, Ordering::SeqCst);
+        match self.jobs.try_send(NoteJob::Capabilities) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                tracing::debug!(
+                    "the notification service is busy; capabilities are read before the next show"
+                );
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                tracing::warn!("the notification worker has stopped");
+            }
+        }
     }
 
     /// Queues closing the notification `id`.
@@ -152,16 +176,24 @@ impl NoteWorker {
     }
 }
 
-/// Asks `n` whether it renders markup and reports the answer; whether it answered.
-fn report_markup<N: Notifier>(n: &N, done: &Sender<NoteDone>) -> bool {
+/// What the worker thread shares with its [`NoteWorker`].
+struct Shared {
+    retired: Arc<AtomicBool>,
+    wanted: Arc<AtomicU64>,
+}
+
+/// Asks `n` whether it renders markup and reports the answer, tagged with the generation wanted when it asked;
+/// that generation if it answered.
+fn report_markup<N: Notifier>(n: &N, done: &Sender<NoteDone>, wanted: &AtomicU64) -> Option<u64> {
+    let generation = wanted.load(Ordering::SeqCst);
     match n.body_markup() {
         Ok(markup) => {
-            let _ = done.send(NoteDone::Markup(markup));
-            true
+            let _ = done.send(NoteDone::Markup { markup, generation });
+            Some(generation)
         }
         Err(e) => {
             tracing::debug!(error = %e, "no notification capabilities yet");
-            false
+            None
         }
     }
 }
@@ -170,9 +202,12 @@ fn serve_notes<N: Notifier>(
     n: &N,
     jobs: &Receiver<NoteJob>,
     done: &Sender<NoteDone>,
-    retired: &AtomicBool,
+    state: &Shared,
 ) {
-    let mut known = report_markup(n, done);
+    let Shared { retired, wanted } = state;
+    // The generation of the last answer; `None` while there is none.
+    let mut answered = report_markup(n, done, wanted);
+    let outdated = |answered: Option<u64>| answered != Some(wanted.load(Ordering::SeqCst));
     for job in jobs {
         match job {
             NoteJob::Show {
@@ -183,8 +218,8 @@ fn serve_notes<N: Notifier>(
                 if retired.load(Ordering::SeqCst) {
                     continue;
                 }
-                if !known {
-                    known = report_markup(n, done);
+                if outdated(answered) {
+                    answered = report_markup(n, done, wanted);
                 }
                 match n.notify(&note) {
                     Ok(id) => {
@@ -204,7 +239,11 @@ fn serve_notes<N: Notifier>(
                     }
                 }
             }
-            NoteJob::Capabilities => known = report_markup(n, done),
+            NoteJob::Capabilities => {
+                if outdated(answered) {
+                    answered = report_markup(n, done, wanted);
+                }
+            }
             NoteJob::Close(id) => {
                 if let Err(e) = n.close(id) {
                     tracing::debug!(error = %e, id, "a notification could not be closed");
@@ -394,6 +433,90 @@ mod tests {
         }
         let got: Vec<_> = (0..3).map(|_| calls.recv_timeout(wait).unwrap()).collect();
         assert_eq!(got, [Some("first".into()), Some("m99".into()), None]);
+    }
+
+    /// A notification service whose `notify` reports itself on `entered` and waits on `gate`; `close` reports
+    /// on `closes`; `body_markup` answers `false`.
+    struct GatedNotifier {
+        entered: Sender<()>,
+        gate: Receiver<()>,
+        closes: Sender<u32>,
+    }
+
+    impl Notifier for GatedNotifier {
+        fn body_markup(&self) -> Result<bool, TrayError> {
+            Ok(false)
+        }
+
+        fn notify(&self, _: &Notification) -> Result<u32, TrayError> {
+            self.entered.send(()).unwrap();
+            let _ = self.gate.recv();
+            Ok(1)
+        }
+
+        fn close(&self, id: u32) -> Result<(), TrayError> {
+            self.closes.send(id).unwrap();
+            Ok(())
+        }
+    }
+
+    fn note() -> Notification {
+        Notification {
+            summary: "s".into(),
+            body: "b".into(),
+            urgency: 1,
+        }
+    }
+
+    #[test]
+    fn a_capabilities_request_is_not_dropped_by_a_full_queue() {
+        let wait = Duration::from_secs(2);
+        let (entered_tx, entered) = unbounded();
+        let (gate_tx, gate) = unbounded();
+        let (closes_tx, closes) = unbounded();
+        let w = NoteWorker::start(
+            GatedNotifier {
+                entered: entered_tx,
+                gate,
+                closes: closes_tx,
+            },
+            0,
+        )
+        .unwrap();
+        let term = TerminalId::from(1);
+        assert!(w.show(term, note(), 0));
+        entered.recv_timeout(wait).unwrap(); // the server hangs inside this show
+        for id in 0..NOTIFY_QUEUE {
+            w.close(u32::try_from(id).unwrap());
+        }
+        // The queue is full: the nudge is dropped, the request is not.
+        w.read_capabilities(1);
+        gate_tx.send(()).unwrap();
+        for _ in 0..NOTIFY_QUEUE {
+            closes.recv_timeout(wait).unwrap();
+        }
+        assert!(w.show(term, note(), 1));
+        gate_tx.send(()).unwrap();
+        let mut got = Vec::new();
+        while got.len() < 4 {
+            got.push(w.done.recv_timeout(wait).unwrap());
+        }
+        let generations: Vec<_> = got
+            .iter()
+            .filter_map(|d| match d {
+                NoteDone::Markup { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            generations,
+            [0, 1],
+            "read at start, then again before the next show: {got:?}"
+        );
+        assert!(
+            matches!(got[3], NoteDone::Shown { generation: 1, .. }),
+            "{got:?}"
+        );
     }
 
     fn click(id: u32) -> NotificationEvent {

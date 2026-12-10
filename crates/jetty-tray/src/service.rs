@@ -167,7 +167,7 @@ where
     ) -> (Ended, Instant) {
         let notes = self
             .notifier
-            .and_then(|n| started("notification", NoteWorker::start(n)));
+            .and_then(|n| started("notification", NoteWorker::start(n, 0)));
         let icon = self
             .tray
             .and_then(|t| started("tray", IconWorker::start(t)));
@@ -177,10 +177,10 @@ where
             return (Ended::Goodbye, Instant::now() + self.exit_wait);
         }
         let start_notes = self.notifier_starter.map(|s| {
-            Box::new(move || {
+            Box::new(move |generation| {
                 s.start()
-                    .and_then(|n| started("notification", NoteWorker::start(n)))
-            }) as Box<dyn Fn() -> Option<NoteWorker>>
+                    .and_then(|n| started("notification", NoteWorker::start(n, generation)))
+            }) as Box<dyn Fn(u64) -> Option<NoteWorker>>
         });
         let start_icon = self.tray_starter.map(|s| {
             Box::new(move || {
@@ -266,8 +266,9 @@ struct Loop<'a, L, W> {
     exit_wait: Duration,
     /// The worker the settings retired in the step that ended the loop: [`Loop::serve`] waits for it.
     retiring: Option<NoteWorker>,
-    /// Starts the notification worker (`None`: no starter, enabling live does nothing).
-    start_notes: Option<Box<dyn Fn() -> Option<NoteWorker>>>,
+    /// Starts the notification worker in the given server generation (`None`: no starter, enabling live does
+    /// nothing).
+    start_notes: Option<Box<dyn Fn(u64) -> Option<NoteWorker>>>,
     /// Starts the tray worker.
     start_icon: Option<Box<dyn Fn() -> Option<IconWorker>>>,
 }
@@ -488,13 +489,20 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         self.early = Early::default();
         self.policy.set_markup(true);
         if let Some(notes) = &self.notes {
-            notes.read_capabilities();
+            notes.read_capabilities(self.generation);
         }
     }
 
     fn worker_done(&mut self, done: NoteDone, now: Instant) {
         match done {
-            NoteDone::Markup(markup) => self.policy.set_markup(markup),
+            NoteDone::Markup { markup, generation } if generation == self.generation => {
+                self.policy.set_markup(markup);
+            }
+            NoteDone::Markup { .. } => {
+                // Read before the notification server changed: perhaps the old server's answer. The new one's
+                // follows; until then markup is assumed.
+                tracing::debug!("a capabilities answer from before a server change is dropped");
+            }
             NoteDone::Shown {
                 term,
                 id,
