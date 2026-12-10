@@ -57,6 +57,7 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -88,6 +89,8 @@ struct Args {
     profile: Option<String>,
     /// `--overview [--confirm-quit-all]`: open the Overview for this.
     overview: Option<OverviewRequest>,
+    /// `-h` / `--help`: `main` prints the usage and exits.
+    help: bool,
 }
 
 /// Parses `COLSxROWS` (each 2..=1000 columns, 1..=1000 rows).
@@ -153,12 +156,12 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             "--profile" => profile = Some(it.next().context("--profile needs NAME")?),
             "--overview" => overview = true,
             "--confirm-quit-all" => confirm_quit_all = true,
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                std::process::exit(0);
-            }
+            "-h" | "--help" => args.help = true,
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
+    }
+    if overview && cwd_from.is_some() {
+        bail!("--overview excludes --cwd-from");
     }
     if overview && (attach_workspace.is_some() || new_workspace) {
         bail!("--overview excludes --attach-workspace and --new-workspace");
@@ -371,10 +374,38 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The closure `--screenshot` saves with: writes the PNG and records success.
+fn screenshot_saver(
+    path: PathBuf,
+    taken: Arc<AtomicBool>,
+) -> Box<dyn FnOnce(&egui::ColorImage) + Send> {
+    Box::new(move |img| match save_png(&path, img) {
+        Ok(()) => {
+            taken.store(true, Ordering::SeqCst);
+            tracing::info!(path = %path.display(), "screenshot saved");
+        }
+        Err(e) => tracing::error!(error = %e, "screenshot failed"),
+    })
+}
+
+/// A `--screenshot` run fails when no screenshot was saved: the save failed,
+/// or the window closed before it was taken.
+fn screenshot_exit(asked: bool, taken: &AtomicBool) -> ExitCode {
+    if asked && !taken.load(Ordering::SeqCst) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> anyhow::Result<ExitCode> {
     let latency_trace = latency_trace(std::env::var("JETTY_LATENCY_TRACE").ok().as_deref());
     init_tracing(latency_trace);
     let args = parse_args(std::env::args().skip(1))?;
+    if args.help {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
     let settings_path = jetty_platform::config_path();
     let (settings, settings_error) = match jetty_config::load(&settings_path) {
         Ok(settings) => (settings, None),
@@ -396,12 +427,11 @@ fn main() -> anyhow::Result<ExitCode> {
     let foreground = args.foreground_server;
     let start_server: StartServer = Arc::new(move || start_server(foreground));
     let open_window: OpenWindow = Arc::new(|launch| open_window(&launch));
+    let screenshot_asked = args.screenshot.is_some();
+    let screenshot_taken = Arc::new(AtomicBool::new(false));
     let screenshot = args.screenshot.map(|(path, after)| Screenshot {
         after,
-        save: Box::new(move |img| match save_png(&path, img) {
-            Ok(()) => tracing::info!(path = %path.display(), "screenshot saved"),
-            Err(e) => tracing::error!(error = %e, "screenshot failed"),
-        }),
+        save: screenshot_saver(path, screenshot_taken.clone()),
     });
     let options = AppOptions {
         settings_path,
@@ -433,7 +463,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Box::new(move |cc| Ok(Box::new(ClientApp::new(cc, options)?))),
     )
     .map_err(|e| anyhow!("window: {e}"))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(screenshot_exit(screenshot_asked, &screenshot_taken))
 }
 
 #[cfg(test)]
@@ -736,9 +766,61 @@ mod tests {
             &["--new-workspace", "--overview"][..],
             &["--overview", "--new-workspace", "--cwd-from", "9"][..],
             &["--overview", "--new-workspace", "--profile", "x"][..],
+            &["--overview", "--cwd-from", "9"][..],
+            &["--cwd-from", "9", "--overview"][..],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn help_is_a_result_not_an_exit() {
+        for ok in [
+            &["--help"][..],
+            &["-h"][..],
+            &["--maximized", "--help"][..],
+            &["--screenshot", "x.png", "5", "-h", "--foreground-server"][..],
+        ] {
+            assert!(parse(ok).expect("parses").help, "{ok:?}");
+        }
+        assert!(!parse(&["--maximized"]).expect("parses").help);
+        // A bad argument before -h is still an error.
+        assert!(parse(&["--bogus", "-h"]).is_err());
+        assert!(parse(&["--screenshot", "-h"]).is_err());
+    }
+
+    fn image() -> egui::ColorImage {
+        egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4])
+    }
+
+    #[test]
+    fn a_failed_screenshot_is_a_failure() {
+        let dir = std::env::temp_dir().join(format!("jetty-shot-{}", std::process::id()));
+        let missing = dir.join("no-such-dir").join("shot.png");
+        let taken = Arc::new(AtomicBool::new(false));
+        screenshot_saver(missing, taken.clone())(&image());
+        assert!(
+            !taken.load(Ordering::SeqCst),
+            "a failed save is not a success"
+        );
+        assert_eq!(screenshot_exit(true, &taken), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn a_saved_screenshot_succeeds_and_none_asked_is_not_a_failure() {
+        let dir = std::env::temp_dir().join(format!("jetty-shot-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("shot.png");
+        let taken = Arc::new(AtomicBool::new(false));
+        screenshot_saver(path.clone(), taken.clone())(&image());
+        assert!(path.exists());
+        assert_eq!(screenshot_exit(true, &taken), ExitCode::SUCCESS);
+        std::fs::remove_dir_all(&dir).ok();
+        // Asked for one, the window closed before it was taken.
+        let never = AtomicBool::new(false);
+        assert_eq!(screenshot_exit(true, &never), ExitCode::FAILURE);
+        // No --screenshot at all.
+        assert_eq!(screenshot_exit(false, &never), ExitCode::SUCCESS);
     }
 
     #[test]
