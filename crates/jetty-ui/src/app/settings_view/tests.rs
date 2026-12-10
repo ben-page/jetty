@@ -1027,7 +1027,7 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     let out = app.show_dialog(big(), 4, Vec::new());
     text(
         &out,
-        "config.toml has an error; changes to other settings still save, a change to a setting listed here is refused:",
+        "config.toml has an error; a change elsewhere in the file still saves, a change to a table or setting listed here is refused:",
     );
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
@@ -1098,7 +1098,7 @@ fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
     let out = app.show_dialog(big(), 4, Vec::new());
     text(
         &out,
-        "config.toml has 2 errors; changes to other settings still save, a change to a setting listed here is refused:",
+        "config.toml has 2 errors; a change elsewhere in the file still saves, a change to a table or setting listed here is refused:",
     );
     text(&out, "config.toml:3:1: font.size_px 999 is out of range");
     text(&out, "config.toml:9:1: window.opacity 7 is out of range");
@@ -1167,7 +1167,7 @@ fn a_file_invalid_at_start_shows_the_banner() {
     let out = app.show_dialog(big(), 4, Vec::new());
     text(
         &out,
-        "config.toml has an error; changes to other settings still save, a change to a setting listed here is refused:",
+        "config.toml has an error; a change elsewhere in the file still saves, a change to a table or setting listed here is refused:",
     );
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
