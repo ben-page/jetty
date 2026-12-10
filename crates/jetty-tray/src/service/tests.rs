@@ -123,6 +123,8 @@ struct Options {
     gate: Option<Receiver<()>>,
     settings: NotificationSettings,
     hints: Hints,
+    /// How long the service waits for its notification worker at the end (`None`: the default).
+    exit_wait: Option<Duration>,
 }
 
 impl Default for Options {
@@ -134,6 +136,7 @@ impl Default for Options {
             gate: None,
             settings: NotificationSettings::default(),
             hints: Hints::default(),
+            exit_wait: None,
         }
     }
 }
@@ -224,7 +227,8 @@ fn start(o: Options) -> Harness {
         o.hints,
         hints_dir.path().join("tray-hints"),
     )
-    .with_starters(note_starter, tray_starter);
+    .with_starters(note_starter, tray_starter)
+    .with_exit_wait(o.exit_wait.unwrap_or(EXIT_WAIT));
     let (ended_tx, ended) = bounded(1);
     let (bus_tx, bus_closed) = bounded::<()>(0);
     let clock_now = Arc::clone(&now);
@@ -1403,4 +1407,79 @@ fn a_notification_answered_across_a_server_change_is_not_tracked() {
         }
     );
     assert!(h.note_calls.try_recv().is_err(), "nothing was closed");
+}
+
+/// Two notifications (terminals 1 and 2) on screen; returns once both are shown.
+fn two_on_screen(h: &Harness) {
+    h.view(one(vec![
+        term(1, StatusView::Idle),
+        term(2, StatusView::Idle),
+    ]));
+    let v = one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::NeedsYou),
+    ]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+}
+
+#[test]
+fn ending_closes_what_is_on_screen_before_returning() {
+    // The server is gone.
+    let mut h = start(Options::default());
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    h.server = None;
+    assert_eq!(h.ended(), Ended::ServerGone);
+    assert_eq!(
+        h.note_calls.try_recv(),
+        Ok(NoteCall::Close(1)),
+        "closed before run returned"
+    );
+
+    // The server closed the window.
+    let h = start(Options::default());
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    h.send(ServerMsg::WindowClosed);
+    assert_eq!(h.ended(), Ended::ServerClosed);
+    assert_eq!(h.note_calls.try_recv(), Ok(NoteCall::Close(1)));
+
+    // Two terminals.
+    let mut h = start(Options::default());
+    two_on_screen(&h);
+    h.server = None;
+    assert_eq!(h.ended(), Ended::ServerGone);
+    let mut closed: Vec<_> = h.note_calls.try_iter().collect();
+    closed.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(closed, [NoteCall::Close(1), NoteCall::Close(2)]);
+}
+
+#[test]
+fn a_lost_bus_makes_no_close_calls() {
+    let mut h = start(Options::default());
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    h.bus_closed = None;
+    assert_eq!(h.ended(), Ended::BusLost);
+    assert!(h.note_calls.try_recv().is_err());
+}
+
+#[test]
+fn a_hung_show_does_not_hold_the_exit_past_its_deadline() {
+    let (gate_tx, gate) = unbounded();
+    let mut h = start(Options {
+        gate: Some(gate),
+        exit_wait: Some(Duration::from_millis(100)),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_))); // the server hangs inside this call
+    h.server = None;
+    assert_eq!(h.ended(), Ended::ServerGone);
+    // The server answers at last: the worker closes what it shows, as it does after a retirement.
+    gate_tx.send(()).unwrap();
+    assert_eq!(h.next_note(), NoteCall::Close(1));
 }

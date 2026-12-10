@@ -38,6 +38,8 @@ const TOKEN_KEEP: Duration = Duration::from_secs(5);
 const PAUSE_HOUR: Duration = Duration::from_hours(1);
 /// The pause "Until Tomorrow" falls back to when the local midnight is unknown.
 const PAUSE_DAY: Duration = Duration::from_hours(24);
+/// The longest the loop waits at its end for the notification worker to make its calls (the closes among them).
+pub const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// Why [`TrayService::run`] returned; the helper's exit code follows from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,7 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     hints_path: PathBuf,
     notifier_starter: Option<Box<dyn Starter<N> + Send>>,
     tray_starter: Option<Box<dyn Starter<T> + Send>>,
+    exit_wait: Duration,
 }
 
 impl<N, T, L, W> TrayService<N, T, L, W>
@@ -114,7 +117,15 @@ where
             hints_path,
             notifier_starter: None,
             tray_starter: None,
+            exit_wait: EXIT_WAIT,
         }
+    }
+
+    /// Sets how long [`TrayService::run`] waits at its end for the notification worker ([`EXIT_WAIT`] by default).
+    #[must_use]
+    pub fn with_exit_wait(mut self, wait: Duration) -> Self {
+        self.exit_wait = wait;
+        self
     }
 
     /// Lets the service start the notification client and the tray icon when `Inputs::enabled` turns them on.
@@ -131,7 +142,8 @@ where
 
     /// Runs until the server connection ends, the server sends `WindowClosed` or the bus connection ends
     /// (`Inputs::bus_closed`; no `Detach`, so the server restarts the helper, and it wins over anything else
-    /// that is ready); with neither a notifier nor a
+    /// that is ready); every other end first closes the notifications on screen and waits for the notification
+    /// worker's calls, up to the exit wait; with neither a notifier nor a
     /// tray it sends `Detach` (a goodbye: the server will not restart the helper) and returns at once. `clock`
     /// is the time; `midnight` the next local midnight, for "Pause Notifications → Until Tomorrow". Never
     /// panics on bad input.
@@ -188,6 +200,7 @@ where
             early: Early::default(),
             generation: 0,
             midnight,
+            exit_wait: self.exit_wait,
             start_notes,
             start_icon,
         };
@@ -237,6 +250,8 @@ struct Loop<'a, L, W> {
     /// How many times the notification server has changed; shows carry the number they were queued in.
     generation: u64,
     midnight: &'a dyn Fn() -> Option<Instant>,
+    /// The longest the end of the loop waits for the notification worker.
+    exit_wait: Duration,
     /// Starts the notification worker (`None`: no starter, enabling live does nothing).
     start_notes: Option<Box<dyn Fn() -> Option<NoteWorker>>>,
     /// Starts the tray worker.
@@ -260,7 +275,19 @@ enum Next {
 }
 
 impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
+    /// Runs the loop; unless the bus was lost, it then withdraws the notifications on screen and waits for the
+    /// notification worker, up to `exit_wait`.
     fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> Ended {
+        let ended = self.serve_events(inputs, clock);
+        if ended != Ended::BusLost
+            && let Some(worker) = self.withdraw_notes(clock())
+        {
+            worker.finish(self.exit_wait);
+        }
+        ended
+    }
+
+    fn serve_events(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> Ended {
         let Inputs {
             server,
             mut notes,

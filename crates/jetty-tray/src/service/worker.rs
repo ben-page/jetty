@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
 use jetty_dbus::{Notification, NotificationEvent, TrayModel};
 use jetty_protocol::TerminalId;
 
@@ -58,6 +58,10 @@ pub(super) struct NoteWorker {
     pub(super) done: Receiver<NoteDone>,
     /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself.
     retired: Arc<AtomicBool>,
+    /// The worker's thread.
+    thread: thread::JoinHandle<()>,
+    /// Disconnects when the thread's loop has ended (nothing is ever sent on it).
+    ended: Receiver<()>,
 }
 
 impl NoteWorker {
@@ -68,13 +72,19 @@ impl NoteWorker {
         let (tx, done) = unbounded();
         let retired = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&retired);
-        thread::Builder::new()
+        let (end_tx, ended) = bounded(0);
+        let thread = thread::Builder::new()
             .name("jetty-tray-notify".into())
-            .spawn(move || serve_notes(&n, &rx, &tx, &flag))?;
+            .spawn(move || {
+                let _end = end_tx;
+                serve_notes(&n, &rx, &tx, &flag);
+            })?;
         Ok(Self {
             jobs,
             done,
             retired,
+            thread,
+            ended,
         })
     }
 
@@ -86,6 +96,28 @@ impl NoteWorker {
         // The flag first: a result sent before the drain is in the list, one sent after sees the flag.
         self.retired.store(true, Ordering::SeqCst);
         self.done.try_iter().collect()
+    }
+
+    /// Ends the worker after the calls already queued and waits for it, at most `wait`: a hung server must not
+    /// hold the helper's exit. Whether it ended in time (a thread that did not is left behind, and the process
+    /// exit ends it).
+    pub(super) fn finish(self, wait: Duration) -> bool {
+        let Self {
+            jobs,
+            thread,
+            ended,
+            ..
+        } = self;
+        drop(jobs);
+        // Nothing is ever sent: the wait ends when the thread's loop does, or at the deadline.
+        if ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+            tracing::warn!("the notification service did not finish in time; leaving it");
+            return false;
+        }
+        if thread.join().is_err() {
+            tracing::warn!("the notification worker panicked");
+        }
+        true
     }
 
     /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it
