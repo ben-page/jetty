@@ -63,7 +63,7 @@ pipewire = "0.10"
 clap = { version = "4", features = ["derive"] }
 signal-hook = "0.4"
 ctrlc = { version = "3", features = ["termination"] }
-# Wayland activation in jetty-platform (feature `wayland-activation`); the versions eframe/winit already lock.
+# The Wayland session in jetty-platform (feature `wayland`); the versions eframe/winit already lock.
 wayland-client = "0.31"
 wayland-backend = "0.3"
 wayland-protocols = "0.32"

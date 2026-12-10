@@ -10,14 +10,13 @@
 //! (`std::os::unix`) for what std already wraps, for example `jetty-pty` for
 //! the bytes of OS strings (and spawns through `portable-pty`), `jetty-config`
 //! for file modes and `jetty-dbus` for its Unix socket. The `unsafe` items are [`dup_master_fd`], the `localtime_r`/`mktime`
-//! calls behind [`next_local_midnight`] and, with feature `wayland-activation`,
-//! the two foreign-pointer adoptions behind `Activator::new` (eframe's
+//! calls behind [`next_local_midnight`] and, with feature `wayland`, the two
+//! foreign-pointer adoptions behind `WaylandSession::new` (eframe's
 //! `wl_display` and the window's `wl_surface`), each documented at its
-//! definition.
+//! definition. `WaylandSession` is the window's Wayland connection with two
+//! capabilities: activation (tokens, raising) and the key tap.
 #![deny(unsafe_code)]
 
-#[cfg(feature = "wayland-activation")]
-mod activation;
 mod clock;
 #[cfg(all(target_os = "linux", feature = "desktop-settings"))]
 mod desktop;
@@ -34,9 +33,9 @@ mod random;
 mod socket;
 mod stdio;
 mod user;
+#[cfg(feature = "wayland")]
+mod wayland;
 
-#[cfg(feature = "wayland-activation")]
-pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
 pub use font::MonospaceFamilies;
 pub use host::host_name;
@@ -63,6 +62,8 @@ pub use socket::{
 };
 pub use stdio::redirect_stdout_stderr;
 pub use user::{login_shell, passwd_home};
+#[cfg(feature = "wayland")]
+pub use wayland::{MAX_ACTIVATION_TOKEN, WaylandSession};
 
 /// The server's listening socket and a connected byte stream. Re-exported so
 /// other crates need no direct dependency on the transport crate; `&Stream`

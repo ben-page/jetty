@@ -9,8 +9,8 @@ publish.workspace = true
 [dependencies]
 jetty-protocol.workspace = true
 jetty-config.workspace = true
-# `wayland-activation`: raise this window and hand tokens to others on Wayland (`app/raise.rs`).
-jetty-platform = { workspace = true, features = ["wayland-activation", "desktop-settings"] }
+# `wayland`: raise this window and hand tokens to others on Wayland (`app/raise.rs`).
+jetty-platform = { workspace = true, features = ["wayland", "desktop-settings"] }
 jetty-core.workspace = true
 jetty-render.workspace = true
 egui.workspace = true
