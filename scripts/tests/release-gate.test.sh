@@ -69,6 +69,13 @@ esac
 rc_var="${upper}_RC"; exit "${!rc_var:-0}"
 STUB
 for g in idle slice latency; do cp "$STUBS/gate.sh" "$STUBS/$g.sh"; done
+# The real-daemon D-Bus suite: logs to $DBUS_LOG, prints the closing line of scripts/check-ignored.sh, exits $DBUS_RC.
+cat > "$STUBS/dbus.sh" <<'STUB'
+#!/usr/bin/env bash
+echo dbus >> "$DBUS_LOG"
+if [ "${DBUS_RC:-0}" = 0 ]; then echo "dbus: Passed: 7, Failed: 0"; else echo "dbus: Passed: 5, Failed: 2"; fi
+exit "${DBUS_RC:-0}"
+STUB
 # A build that leaves a marker, and a preflight that counts its calls and exits 2 on call $PREFLIGHT_FAIL_ON.
 cat > "$STUBS/build.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -128,13 +135,14 @@ setup() {
   ORDER_LOG="$T/order.log"; STUB_ENV_DIR="$T/env"; BUILD_MARKER="$T/built"; PREFLIGHT_LOG="$T/preflight.log"
   : > "$ORDER_LOG"; : > "$PREFLIGHT_LOG"; pinned_tools
   echo "0.10 0.10 0.10" > "$T/load.ok"; echo "9.00 9.00 9.00" > "$T/load.high"; echo performance > "$T/governor"
-  export ORDER_LOG STUB_ENV_DIR BUILD_MARKER PREFLIGHT_LOG
+  DBUS_LOG="$T/dbus.log"; : > "$DBUS_LOG"; export ORDER_LOG STUB_ENV_DIR BUILD_MARKER PREFLIGHT_LOG DBUS_LOG
+  export RELEASE_GATE_DBUS="bash $STUBS/dbus.sh" RELEASE_GATE_DBUS_DAEMON=sh
   export RELEASE_GATE_IDLE="$STUBS/idle.sh" RELEASE_GATE_SLICE="$STUBS/slice.sh" RELEASE_GATE_LATENCY="$STUBS/latency.sh"
   export RELEASE_GATE_BUILD="bash $STUBS/build.sh" RELEASE_GATE_PREFLIGHT=true RELEASE_GATE_LOAD_WAIT=0
   export RELEASE_GATE_INHIBIT=none INHIBIT_PID_FILE="$T/inhibit.pid" INHIBIT_LOG="$T/inhibit.log" INHIBIT_ARGS_FILE="$T/inhibit.args"
   export REFRESH_HZ=120 LOADAVG_FILE="$T/load.ok" GOVERNOR_FILE="$T/governor" RELEASE_GATE_TEST=1
   unset CASES ROUNDS RUNS MAX_SECS COLS ROWS SPIKE_BIN SPIKE SUMMARY_ONLY TRAY_RUNS IDLE_AGENT BENCH_TRAY MAX_LOAD
-  unset ALLOW_NOISY IDLE_RC SLICE_RC LATENCY_RC IDLE_QUIET SLICE_READY PREFLIGHT_FAIL_ON MAX_LOAD IDLE_FAILLINE SLICE_FAILING
+  unset DBUS_RC ALLOW_NOISY IDLE_RC SLICE_RC LATENCY_RC IDLE_QUIET SLICE_READY PREFLIGHT_FAIL_ON MAX_LOAD IDLE_FAILLINE SLICE_FAILING
 }
 # Run release-gate in R. Sets OUT_TXT (stdout), ERR_TXT (stderr), rc and RUN (the newest run folder, if any).
 gate() {
@@ -158,6 +166,28 @@ t_failed_gate_continues_and_exits_1() {
   setup b; SLICE_RC=1 gate
   [ $rc -eq 1 ] && [ "$(order)" = "idle slice latency" ] && row slice | grep -q '^slice FAIL ' \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(order) out=$OUT_TXT"
+}
+# The real-daemon D-Bus suite is its own summary row, run after the windowed gates (it is not a measurement).
+t_dbus_suite_passes_after_the_gates() {
+  setup da; gate
+  [ $rc -eq 0 ] && [ "$(cat "$DBUS_LOG")" = dbus ] && row dbus | grep -q '^dbus PASS .*Passed: 7, Failed: 0' && [ -s "$RUN/dbus.txt" ] \
+    && [ "$(grep -n -E '^(latency|dbus) ' <<<"$OUT_TXT" | cut -d: -f2 | cut -d' ' -f1 | tr '\n' ' ')" = "latency dbus " ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc log=$(cat "$DBUS_LOG") out=$OUT_TXT"
+}
+t_dbus_suite_failure_fails_the_gate() {
+  setup db; DBUS_RC=1 gate
+  [ $rc -eq 1 ] && [ "$(order)" = "idle slice latency" ] && row dbus | grep -q '^dbus FAIL .*Passed: 5, Failed: 2' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT_TXT"
+}
+t_dbus_suite_is_skipped_without_dbus_daemon() {
+  setup dc; RELEASE_GATE_DBUS_DAEMON=no-such-dbus-daemon-here gate
+  [ $rc -eq 0 ] && [ ! -s "$DBUS_LOG" ] && row dbus | grep -q '^dbus SKIPPED .*dbus-daemon is not on PATH' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc log=$(cat "$DBUS_LOG") out=$OUT_TXT"
+}
+t_dbus_suite_does_not_run_after_a_stop() {
+  setup dd; SLICE_RC=2 gate
+  [ $rc -eq 2 ] && [ ! -s "$DBUS_LOG" ] && row dbus | grep -q '^dbus NOT RUN' \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT_TXT"
 }
 t_missing_result_fails() {
   setup c; IDLE_QUIET=1 gate
@@ -359,7 +389,7 @@ t_env_txt_names_the_reference_versions() {
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc env=$(cat "$RUN/env.txt")"
 }
 
-SEAMS=(RELEASE_GATE_IDLE RELEASE_GATE_SLICE RELEASE_GATE_LATENCY RELEASE_GATE_BUILD RELEASE_GATE_PREFLIGHT GOVERNOR_FILE LOADAVG_FILE)
+SEAMS=(RELEASE_GATE_IDLE RELEASE_GATE_SLICE RELEASE_GATE_LATENCY RELEASE_GATE_DBUS RELEASE_GATE_DBUS_DAEMON RELEASE_GATE_BUILD RELEASE_GATE_PREFLIGHT GOVERNOR_FILE LOADAVG_FILE)
 
 # Every knob set is written to env.txt as `knob: NAME=value` (quoted when it holds a space) and named on the summary's
 # first line, a default value too; with none set both say so. The run keeps no bench-internal state from the caller.

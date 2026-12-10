@@ -3,10 +3,13 @@
 #   1. scripts/bench-idle-mem.sh   idle CPU and memory
 #   2. scripts/bench-slice.sh      scroll/cat throughput against Alacritty (its defaults)
 #   3. scripts/perf-latency.sh     keystroke latency against Alacritty, LATENCY_TARGET=jetty
+# After them (they are not disturbed, and it is no measurement) it runs jetty-dbus's real-daemon test suite, the
+#   `#[ignore]`d tests against a private dbus-daemon, through scripts/check-ignored.sh dbus (the one definition of that
+#   command); it is skipped, with a line saying so, when dbus-daemon is not on PATH.
 # Usage: REFRESH_HZ=<your monitor's Hz> scripts/release-gate.sh     (from a clean checkout; takes about 25 minutes)
 #   Prints `release-gate: <folder>` first and the summary table last; the folder is
 #   target/gate/<short sha>-<UTC time>/ (`.2`, `.3` appended if it exists) and holds env.txt (environment, full
-#   sha, date), idle.txt, slice.txt, latency.txt (each gate's stdout and stderr), summary.txt and slice/.
+#   sha, date), idle.txt, slice.txt, latency.txt, dbus.txt (each gate's stdout and stderr), summary.txt and slice/.
 #   It runs on any clean commit and does not check the branch (a release is a commit on main). It measures the
 #   checkout the script lives in (as the gate scripts do), so run it from that checkout's own copy.
 # Refuses (exit 2, before building anything): uncommitted changes, REFRESH_HZ unset or empty, ALLOW_NOISY=1
@@ -21,13 +24,17 @@
 #   idle a `PASS ` line and no `FAIL ` line, latency `gate: PASS`). Exit 1, any other exit 0, or any other
 #   non-zero exit except 2, 130 and 143 is FAIL, and the run continues. Exit 2 stops the run; so do 130 and 143. Gates
 #   after a stop are NOT RUN. The summary is printed and written in every case.
-# Exit:  0 all gates pass · 1 a gate failed · 2 refused, preflight refused, build failed or a gate reported an
+# D-Bus suite outcome: PASS (exit 0), FAIL (any other exit: the gate fails, exit 1), SKIPPED (no dbus-daemon: the gate
+#   does not fail) or NOT RUN (the run stopped before it); one `dbus` row in the summary.
+# Exit:  0 all gates pass (a skipped D-Bus suite does not fail the gate) · 1 a gate or the D-Bus suite failed · 2 refused, preflight refused, build failed or a gate reported an
 #   unfit environment · 130 cancelled (Ctrl-C) · 143 a gate was terminated
 # Environment: REFRESH_HZ (required). Every variable the gate scripts read is classified once, in the block below
 #   `set -uo pipefail`, which the repo tests read.
 #   Seams replace what is measured or judged, so any one set (the empty string too) is refused (exit 2, before the
 #   build) unless RELEASE_GATE_TEST=1, which labels the run TEST RUN in env.txt and on the summary's first line:
 #   RELEASE_GATE_IDLE, RELEASE_GATE_SLICE, RELEASE_GATE_LATENCY   paths of the gate scripts
+#   RELEASE_GATE_DBUS       command for the real-daemon D-Bus suite (default: scripts/check-ignored.sh dbus)
+#   RELEASE_GATE_DBUS_DAEMON  the program looked up on PATH to decide whether that suite runs (default: dbus-daemon)
 #   RELEASE_GATE_BUILD      build command (default: bench-common.sh's build_release_apps, each app alone, --locked)
 #   RELEASE_GATE_PREFLIGHT  command run before each gate (default: bench-common.sh's `preflight`, in a subshell)
 #   GOVERNOR_FILE, LOADAVG_FILE   what the governor and load checks read
@@ -51,7 +58,7 @@ set -uo pipefail
 # classification:begin
 # Every variable the gate scripts read from the environment with a default; scripts/tests/repo.test.sh fails on one
 # not listed here.
-SEAMS=(RELEASE_GATE_IDLE RELEASE_GATE_SLICE RELEASE_GATE_LATENCY RELEASE_GATE_BUILD RELEASE_GATE_PREFLIGHT GOVERNOR_FILE LOADAVG_FILE)
+SEAMS=(RELEASE_GATE_IDLE RELEASE_GATE_SLICE RELEASE_GATE_LATENCY RELEASE_GATE_DBUS RELEASE_GATE_DBUS_DAEMON RELEASE_GATE_BUILD RELEASE_GATE_PREFLIGHT GOVERNOR_FILE LOADAVG_FILE)
 KNOBS=(BENCH_TOOLS BENCH_TRAY CASES COLS IDLE_AGENT MAX_LOAD MAX_SECS RELEASE_GATE_INHIBIT RELEASE_GATE_LOAD_WAIT ROUNDS ROWS RUNS
   SPIKE SPIKE_BIN SUMMARY_ONLY TRAY_RUNS)
 REQUIRED=(REFRESH_HZ)
@@ -116,6 +123,8 @@ SLICE="${RELEASE_GATE_SLICE:-$SCRIPTS/bench-slice.sh}"
 LATENCY="${RELEASE_GATE_LATENCY:-$SCRIPTS/perf-latency.sh}"
 BUILD="${RELEASE_GATE_BUILD:-$(printf 'BENCH_HEADLESS=1 BENCH_NO_OUT=1; source %q; build_release_apps' "$SCRIPTS/bench-common.sh")}"
 LOAD_WAIT="${RELEASE_GATE_LOAD_WAIT:-300}"
+DBUS="${RELEASE_GATE_DBUS:-$(printf 'bash %q dbus' "$SCRIPTS/check-ignored.sh")}"
+DBUS_DAEMON="${RELEASE_GATE_DBUS_DAEMON:-dbus-daemon}"
 
 INTERRUPTED=0
 trap 'INTERRUPTED=1' INT
@@ -252,6 +261,27 @@ run_gate() {
   [ "$INTERRUPTED" = 0 ] || STOP=130
 }
 
+# run_dbus: the real-daemon D-Bus suite, after the windowed gates. Not a measurement, so no load wait or preflight; it
+# runs only on a run that was not stopped, and is SKIPPED (not failed) without dbus-daemon.
+run_dbus() {
+  local out="$RUN/dbus.txt" rc
+  [ "$STOP" = 0 ] && [ "$INTERRUPTED" = 0 ] || return 0
+  if ! command -v "$DBUS_DAEMON" >/dev/null 2>&1; then
+    RESULT[dbus]=SKIPPED
+    echo "release-gate: skipped the real-daemon D-Bus suite: dbus-daemon is not on PATH" >&2
+    return 0
+  fi
+  echo "release-gate: running dbus" >&2
+  bash -c "$DBUS" 2>&1 | ( trap '' INT; exec tee "$out" >&2 )
+  rc="${PIPESTATUS[0]}"; RC[dbus]=$rc
+  case "$rc" in
+    0)       RESULT[dbus]=PASS ;;
+    130|143) STOPNOTE[dbus]="stopped: exit $rc"; STOP=$rc ;;
+    *)       RESULT[dbus]=FAIL; ANYFAIL=1 ;;
+  esac
+  [ "$INTERRUPTED" = 0 ] || STOP=130
+}
+
 # headline <gate>: the one-line result for the summary row.
 headline() {
   local gate="$1" out="$RUN/$1.txt" lines
@@ -277,6 +307,17 @@ threshold() {
   esac
 }
 
+# dbus_row: the summary row of the D-Bus suite.
+dbus_row() {
+  local res="${RESULT[dbus]:-NOT RUN}" counts
+  case "$res" in
+    "NOT RUN") echo "dbus NOT RUN${STOPNOTE[dbus]:+ ${STOPNOTE[dbus]}} (real-daemon suite: every test passes)" ;;
+    SKIPPED)   echo "dbus SKIPPED the real-daemon suite was skipped because dbus-daemon is not on PATH" ;;
+    *)         counts="$(grep -E '^dbus: Passed: [0-9]+, Failed: [0-9]+' "$RUN/dbus.txt" 2>/dev/null | tail -1 | sed 's/^dbus: //')"
+               echo "dbus $res ${counts:-no result (exit ${RC[dbus]})} (real-daemon suite: every test passes)" ;;
+  esac
+}
+
 summary() {
   local gate res
   echo "$FIRST"
@@ -291,12 +332,14 @@ summary() {
     [ "$gate" != idle ] || grep -E '^(PASS|FAIL) ' "$RUN/idle.txt" | sed 's/^/  /'
     [ "$gate" != latency ] || grep -E '^  - ' "$RUN/latency.txt" 2>/dev/null
   done
+  dbus_row
 }
 
 start_inhibitor
 run_gate idle "$IDLE"
 run_gate slice "$SLICE"
 run_gate latency "$LATENCY"
+run_dbus
 
 summary | tee "$RUN/summary.txt"
 if [ "$STOP" != 0 ]; then exit "$STOP"; fi
