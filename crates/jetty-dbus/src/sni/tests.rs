@@ -305,13 +305,114 @@ fn sni_properties_follow_set() {
         ..changed
     })
     .unwrap();
-    let m = signals.recv_timeout(WAIT).unwrap();
-    assert_eq!(m.member.as_deref(), Some("NewIcon"));
+    let mut icon_signals: Vec<String> = (0..2)
+        .map(|_| signals.recv_timeout(WAIT).unwrap().member.unwrap())
+        .collect();
+    icon_signals.sort();
+    assert_eq!(icon_signals, ["NewAttentionIcon", "NewIcon"]);
     assert!(signals.try_recv().is_err(), "one signal per change");
     assert_eq!(
         get(&host, "IconPixmap"),
         pixmaps(vec![pixmap(1, &[1, 2, 3, 4])])
     );
+}
+
+#[test]
+fn the_attention_icon_is_the_normal_icon() {
+    let bus = FakeBus::new();
+    let (_watcher, _calls) = watcher(&bus);
+    let c = bus.connect();
+    let host = bus.connect();
+    let signals = host
+        .signals(
+            MatchRule::new()
+                .sender(&item_name())
+                .interface(ITEM_INTERFACE),
+        )
+        .unwrap();
+    let needs = TrayModel {
+        attention: true,
+        ..model()
+    };
+    let item = StatusNotifier::start(&c, needs.clone(), unbounded().0).unwrap();
+    let icon: Vec<u8> = (0..16).collect();
+    // Each of the six, read alone.
+    assert_eq!(get(&host, "Status"), Value::Str("NeedsAttention".into()));
+    assert_eq!(
+        get(&host, "AttentionIconName"),
+        Value::Str("jetty-symbolic".into())
+    );
+    assert_eq!(
+        get(&host, "AttentionIconPixmap"),
+        pixmaps(vec![pixmap(2, &icon)])
+    );
+    assert_eq!(get(&host, "AttentionMovieName"), Value::Str(String::new()));
+    assert_eq!(get(&host, "OverlayIconName"), Value::Str(String::new()));
+    assert_eq!(get(&host, "IconThemePath"), Value::Str(String::new()));
+    assert_eq!(get(&host, "WindowId"), Value::I32(0));
+    // GetAll lists them.
+    let reply = call(
+        &host,
+        ITEM_PATH,
+        PROPERTIES_INTERFACE,
+        "GetAll",
+        "s",
+        vec![Value::Str(ITEM_INTERFACE.into())],
+    )
+    .unwrap();
+    let [Value::Dict(_, _, entries)] = reply.body.as_slice() else {
+        panic!("{:?}", reply.body)
+    };
+    for name in [
+        "AttentionIconName",
+        "AttentionIconPixmap",
+        "AttentionMovieName",
+        "OverlayIconName",
+        "IconThemePath",
+        "WindowId",
+    ] {
+        assert!(
+            entries.iter().any(|(k, _)| *k == Value::Str(name.into())),
+            "GetAll lacks {name}"
+        );
+    }
+    // The status going to Active and back leaves the attention icon in place.
+    item.set(model()).unwrap();
+    assert_eq!(get(&host, "Status"), Value::Str("Active".into()));
+    assert_eq!(
+        get(&host, "AttentionIconPixmap"),
+        pixmaps(vec![pixmap(2, &icon)])
+    );
+    item.set(needs.clone()).unwrap();
+    assert_eq!(
+        get(&host, "AttentionIconPixmap"),
+        pixmaps(vec![pixmap(2, &icon)])
+    );
+    // A change of the icon emits NewAttentionIcon beside NewIcon; drain the status signals first.
+    while signals.try_recv().is_ok() {}
+    item.set(TrayModel {
+        icon_pixmaps: vec![(1, vec![1, 2, 3, 4])],
+        ..needs.clone()
+    })
+    .unwrap();
+    let mut members: Vec<String> = (0..2)
+        .map(|_| signals.recv_timeout(WAIT).unwrap().member.unwrap())
+        .collect();
+    members.sort();
+    assert_eq!(members, ["NewAttentionIcon", "NewIcon"]);
+    assert!(signals.try_recv().is_err(), "one signal per change");
+    assert_eq!(
+        get(&host, "AttentionIconPixmap"),
+        pixmaps(vec![pixmap(1, &[1, 2, 3, 4])])
+    );
+    // A model with no icon pixmaps serves an empty attention pixmap list.
+    item.set(TrayModel {
+        icon_pixmaps: Vec::new(),
+        ..needs
+    })
+    .unwrap();
+    assert_eq!(get(&host, "AttentionIconPixmap"), pixmaps(vec![]));
+    assert_eq!(get(&host, "IconPixmap"), pixmaps(vec![]));
 }
 
 #[test]

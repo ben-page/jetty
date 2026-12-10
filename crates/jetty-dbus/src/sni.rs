@@ -171,7 +171,7 @@ impl StatusNotifier {
         })
     }
 
-    /// Shows `model`. Emits `NewStatus`, `NewToolTip`, `NewIcon` and `NewOverlayIcon` for the parts that changed,
+    /// Shows `model`. Emits `NewStatus`, `NewToolTip`, `NewIcon` (with `NewAttentionIcon`) and `NewOverlayIcon` for the parts that changed,
     /// and `LayoutUpdated` with a new revision when the menu changed; nothing for an unchanged model.
     ///
     /// # Errors
@@ -200,8 +200,15 @@ impl StatusNotifier {
             if item.props.set(ITEM_INTERFACE, "ToolTip", tooltip) {
                 signals.push(("NewToolTip", "", Vec::new()));
             }
+            // The attention icon is the normal icon: both change together.
+            let attention = item
+                .props
+                .set(ITEM_INTERFACE, "AttentionIconPixmap", icon.clone());
             if item.props.set(ITEM_INTERFACE, "IconPixmap", icon) {
                 signals.push(("NewIcon", "", Vec::new()));
+            }
+            if attention {
+                signals.push(("NewAttentionIcon", "", Vec::new()));
             }
             if item.props.set(ITEM_INTERFACE, "OverlayIconPixmap", overlay) {
                 signals.push(("NewOverlayIcon", "", Vec::new()));

@@ -119,6 +119,14 @@ pub(super) fn item_properties(r: &Rendered) -> Properties {
     set("Status", Value::Str(r.status.to_owned()));
     set("IconName", Value::Str(ICON_NAME.into()));
     set("IconPixmap", r.icon.clone());
+    // The attention icon is the normal icon: a host that shows it while the status is NeedsAttention shows
+    // Jetty's icon, not a placeholder. The other specification properties are served empty (#234).
+    set("AttentionIconName", Value::Str(ICON_NAME.into()));
+    set("AttentionIconPixmap", r.icon.clone());
+    set("AttentionMovieName", Value::Str(String::new()));
+    set("OverlayIconName", Value::Str(String::new()));
+    set("IconThemePath", Value::Str(String::new()));
+    set("WindowId", Value::I32(0));
     set("OverlayIconPixmap", r.overlay.clone());
     set("ToolTip", r.tooltip.clone());
     set("ItemIsMenu", Value::Bool(false));
@@ -248,6 +256,12 @@ const ITEM_XML: &str = introspection!(
     "  <property name=\"Status\" type=\"s\" access=\"read\"/>\n",
     "  <property name=\"IconName\" type=\"s\" access=\"read\"/>\n",
     "  <property name=\"IconPixmap\" type=\"a(iiay)\" access=\"read\"/>\n",
+    "  <property name=\"AttentionIconName\" type=\"s\" access=\"read\"/>\n",
+    "  <property name=\"AttentionIconPixmap\" type=\"a(iiay)\" access=\"read\"/>\n",
+    "  <property name=\"AttentionMovieName\" type=\"s\" access=\"read\"/>\n",
+    "  <property name=\"OverlayIconName\" type=\"s\" access=\"read\"/>\n",
+    "  <property name=\"IconThemePath\" type=\"s\" access=\"read\"/>\n",
+    "  <property name=\"WindowId\" type=\"i\" access=\"read\"/>\n",
     "  <property name=\"OverlayIconPixmap\" type=\"a(iiay)\" access=\"read\"/>\n",
     "  <property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/>\n",
     "  <property name=\"ItemIsMenu\" type=\"b\" access=\"read\"/>\n",
@@ -272,6 +286,8 @@ const ITEM_XML: &str = introspection!(
     "   <arg name=\"token\" type=\"s\" direction=\"in\"/>\n",
     "  </method>\n",
     "  <signal name=\"NewIcon\"/>\n",
+    "  <signal name=\"NewAttentionIcon\"/>\n",
+    "  <signal name=\"NewAttentionIcon\"/>\n",
     "  <signal name=\"NewOverlayIcon\"/>\n",
     "  <signal name=\"NewToolTip\"/>\n",
     "  <signal name=\"NewStatus\">\n",
