@@ -18,7 +18,8 @@ clashing shortcut, a valid `[keys]` is not applied either; while `[keys]` has an
 with the chord it keeps is the error. `default_profile` and `[[profiles]]` are tied the same way: while `[[profiles]]`
 has an error, a `default_profile` that names a profile only the file's list had is the error, and it falls back too.
 Each window shows a notice with the number of errors and the first one, and the settings dialog lists them all. The
-server and the tray log each error.
+server and the tray log each error; with no window showing a workspace the tray also notifies
+([notifications](notifications-and-tray.md#when-configtoml-has-an-error)).
 
 ## The Settings dialog
 

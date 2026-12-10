@@ -106,6 +106,15 @@ jump to it, or reattach a detached workspace) and:
 
 At most 20 workspaces and 30 terminals are listed; "More in the Overview…" opens the rest.
 
+## When config.toml has an error
+
+With every window closed (or none showing a workspace), saving `config.toml` with errors shows one notification:
+"config.toml has an error", or "config.toml has N errors", with the first error as its text. Saving the same errors
+again does not announce them again, and a clean save withdraws the notification. Clicking it opens the Overview, the
+way the tray icon does (an open Overview is raised), and the Overview lists every error. While a window shows a
+workspace, that window's own notice and the settings dialog report the errors, and no notification is shown. Nothing
+is shown when `[notifications] enabled = false`.
+
 ## What to install
 
 Notifications need a notification service and the tray needs a StatusNotifierItem host. About three seconds after

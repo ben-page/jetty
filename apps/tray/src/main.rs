@@ -4,9 +4,9 @@
 //! `jetty`. It never starts a server: with none running it exits successfully.
 //!
 //! Settings: `[tray] enabled` and `[notifications]` follow the settings file live (the icon and the notification
-//! client are dropped or started). With neither a
-//! notification client nor a tray icon (both disabled, or no session bus) it says goodbye (`Detach`), so the
-//! server does not restart it.
+//! client are dropped or started). With neither a notification client nor a tray icon (both disabled, or no
+//! session bus) it says goodbye (`Detach`), so the server does not restart it. Every reload's errors go to the
+//! service, which notifies when no window shows a workspace (the windows' own notice covers the rest).
 //!
 //! It exits unsuccessfully (so the server restarts it) when the session bus connection ends or when the server
 //! sends a message it refuses; a server that hangs up, `WindowClosed` and a goodbye exit successfully.
@@ -283,6 +283,11 @@ fn warn_settings_errors(errors: &[jetty_config::ConfigError]) {
     }
 }
 
+/// Each error as the user reads it (its `Display`), for the settings notice.
+fn error_texts(errors: &[jetty_config::ConfigError]) -> Vec<String> {
+    errors.iter().map(ToString::to_string).collect()
+}
+
 fn main() -> anyhow::Result<ExitCode> {
     init_tracing();
     let config_path = jetty_platform::config_path();
@@ -329,9 +334,12 @@ fn main() -> anyhow::Result<ExitCode> {
 
     let (settings_tx, settings_rx) = unbounded::<NotificationSettings>();
     let (enabled_tx, enabled_rx) = unbounded::<(bool, bool)>();
+    let (errors_tx, errors_rx) = unbounded::<Vec<String>>();
     // Every reload applies: a key that failed holds its running value.
     let _watcher = jetty_config::watch(&config_path, settings.clone(), move |loaded| {
         warn_settings_errors(&loaded.errors);
+        // Every reload, clean ones included: a clean one withdraws the notice.
+        let _ = errors_tx.send(error_texts(&loaded.errors));
         let s = loaded.settings;
         let _ = enabled_tx.send((s.notifications.enabled, s.tray.enabled));
         let _ = settings_tx.send(s.notifications);
@@ -353,6 +361,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Hints::load(&hints_path),
         Box::new(FileHints::new(hints_path)),
     );
+    service = service.with_settings_errors(error_texts(&loaded.errors));
     if let Some((notifier, tray)) = starters {
         service = service.with_starters(notifier, tray);
     }
@@ -365,7 +374,7 @@ fn main() -> anyhow::Result<ExitCode> {
             enabled: enabled_rx,
             check,
             bus_closed,
-            settings_errors: never(),
+            settings_errors: errors_rx,
         },
         &Instant::now,
         &next_midnight,
@@ -519,5 +528,17 @@ mod tests {
         let long = "t".repeat(jetty_protocol::MAX_ACTIVATION_TOKEN + 1);
         let cmd = launch_command(Path::new("jetty"), &Launch::NewWorkspace, Some(&long));
         assert!(envs(&cmd).iter().all(|(_, v)| v.is_none()));
+    }
+
+    #[test]
+    fn error_texts_are_the_errors_as_shown() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "no_such_key = 1\nanother_bad_key = 2\n").expect("write");
+        let loaded = jetty_config::load(&path, &Settings::default());
+        assert_eq!(loaded.errors.len(), 2, "two bad keys, two errors");
+        let texts = error_texts(&loaded.errors);
+        let shown: Vec<String> = loaded.errors.iter().map(ToString::to_string).collect();
+        assert_eq!(texts, shown, "each error as shown, in file order");
     }
 }
