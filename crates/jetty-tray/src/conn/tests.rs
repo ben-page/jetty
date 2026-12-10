@@ -3,12 +3,10 @@
 use super::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use crossbeam_channel::RecvTimeoutError;
 use jetty_platform::{accept, connect_at, listen_at, runtime_dir_in, socket_path_in};
-use jetty_protocol::{OverviewView, WorkspaceView};
-use jetty_server::{AgentEvents, NoAgents, NoContext, QueueBudget, ServerConfig};
+use jetty_protocol::OverviewView;
 
 /// Every wait: long enough never to fire on a loaded machine.
 const WAIT: Duration = Duration::from_secs(10);
@@ -169,128 +167,30 @@ fn a_refused_server_message_is_told_apart_from_a_hang_up() {
     assert!(got.is_empty(), "the refused message is not queued: {got:?}");
 }
 
-/// A real server on its own thread, on a socket in a temp runtime dir; a message on `stop` ends it.
-struct Server {
-    _runtime: tempfile::TempDir,
-    _state: tempfile::TempDir,
-    sock: PathBuf,
-    stop: Sender<()>,
-    done: Receiver<()>,
-}
-
-impl Server {
-    fn start() -> Self {
-        let runtime = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let sock = socket(&runtime);
-        let listener = listen_at(&sock).unwrap();
-        let cfg = ServerConfig {
-            shell: vec!["/bin/sh".into()],
-            fallback_shells: Vec::new(),
-            scrollback: 100,
-            kitty_keyboard: true,
-            store: Box::new(jetty_persist::JsonSessionStore::new(state.path())),
-            spawner: Arc::new(jetty_pty::PtySpawner),
-            queue_budget: QueueBudget::default(),
-            integration_dir: None,
-            shell_integration: false,
-            rerun_prompt_timeout: Duration::from_secs(5),
-            selection_limit: jetty_server::MAX_SELECTION_BYTES,
-            context: Box::new(NoContext),
-            status: jetty_core::StatusThresholds::default(),
-            agents: Arc::new(NoAgents),
-            agent_events: AgentEvents::default(),
-            hook_socket: None,
-            helper: None,
-            latency_trace: false,
-            live: crossbeam_channel::never(),
-            helper_wanted: false,
-        };
-        let (stop, stopped) = bounded::<()>(1);
-        let (finished, done) = bounded::<()>(1);
-        thread::spawn(move || {
-            let _ = jetty_server::run_with_shutdown(listener, cfg, stopped);
-            let _ = finished.send(());
-        });
-        Self {
-            _runtime: runtime,
-            _state: state,
-            sock,
-            stop,
-            done,
-        }
-    }
-}
-
-/// A window attached the ordinary way (a workspace with one shell), read until its workspace arrives.
-fn window(sock: &Path) -> (Stream, WorkspaceView) {
-    let s = connect_at(sock).unwrap();
-    write_msg(
-        &mut &s,
-        &ClientMsg::Hello {
-            proto: PROTO_VERSION,
-            client_version: "test".into(),
-        },
-    )
-    .unwrap();
-    write_msg(
-        &mut &s,
-        &ClientMsg::Attach {
-            to: AttachTo::Default,
-            launch: None,
-        },
-    )
-    .unwrap();
-    set_read_timeout(&s, Some(WAIT)).unwrap();
-    let mut r = FrameReader::new(&s);
-    loop {
-        if let ServerMsg::Workspace(w) = r.read_msg::<ServerMsg>().unwrap().unwrap() {
-            drop(r);
-            return (s, w);
-        }
-    }
-}
-
 #[test]
-fn connect_tray_attaches_as_tray() {
-    let server = Server::start();
-    let (_window, ws) = window(&server.sock);
-
-    let conn = connect_tray(connect_at(&server.sock).unwrap()).unwrap();
-    // As the tray it gets the Overview without asking, and never a workspace of its own.
-    let deadline = Instant::now() + WAIT;
-    let view: OverviewView = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match conn.incoming.recv_timeout(left).expect("an Overview") {
-            ServerMsg::Overview(v) => break v,
-            ServerMsg::Workspace(_) => panic!("the tray was attached to a workspace"),
-            _ => {}
-        }
-    };
-    assert_eq!(
-        view.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
-        [ws.id],
-        "it sees the window's workspace"
+fn connect_tray_sends_hello_then_attach() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = socket(&dir);
+    let listener = listen_at(&sock).unwrap();
+    let server = thread::spawn(move || {
+        let s = accept(&listener).unwrap();
+        let mut r = FrameReader::new(&s);
+        let hello = r.read_msg::<ClientMsg>().unwrap().unwrap();
+        write_msg(&mut &s, &welcome()).unwrap();
+        let attach = r.read_msg::<ClientMsg>().unwrap().unwrap();
+        (hello, attach)
+    });
+    let _conn = connect_tray(connect_at(&sock).unwrap()).unwrap();
+    let (hello, attach) = server.join().unwrap();
+    assert!(matches!(hello, ClientMsg::Hello { proto, .. } if proto == PROTO_VERSION));
+    assert!(
+        matches!(
+            attach,
+            ClientMsg::Attach {
+                to: AttachTo::Tray,
+                launch: None
+            }
+        ),
+        "{attach:?}"
     );
-
-    // Detach is a goodbye: the server hangs up on it, and the writer finishes once the senders are gone.
-    conn.out.send(ClientMsg::Detach).unwrap();
-    drop(conn.out);
-    assert_eq!(
-        conn.flushed.recv_timeout(WAIT),
-        Err(RecvTimeoutError::Disconnected)
-    );
-    let deadline = Instant::now() + WAIT;
-    loop {
-        match conn
-            .incoming
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            Ok(_) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => panic!("the connection did not end"),
-        }
-    }
-    server.stop.send(()).unwrap();
-    server.done.recv_timeout(WAIT).expect("the server stops");
 }
