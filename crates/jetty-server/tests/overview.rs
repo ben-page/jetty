@@ -1374,7 +1374,10 @@ fn split_window_previewing_its_first(server: &TestServer) -> (TestClient, u64, u
     // Subscribes; its first view comes before the preview.
     round_trip(&mut a);
     preview(&a, Some(t1));
-    round_trip(&mut a);
+    // Waits for the state, not for a count: the shells' own output (a title,
+    // a prompt) publishes Overviews of their own, and one sent before the
+    // preview reached the server would satisfy a `round_trip` (#302).
+    a.wait_overview(|v| looking(v) == [t1]);
     (a, t1, t2)
 }
 
@@ -1382,11 +1385,10 @@ fn split_window_previewing_its_first(server: &TestServer) -> (TestClient, u64, u
 fn subscribed_window_panes_are_not_looked_at() {
     let server = TestServer::start();
     let (mut a, t1, t2) = split_window_previewing_its_first(&server);
-    let v = a.overview.clone().expect("overview");
-    assert_eq!(looking(&v), [t1], "only the preview is looked at");
 
     a.type_str(t2, "echo behind-$((40+2))\r");
-    a.wait_overview(|v| status_in(v, t2) == Some(StatusView::NewOutput));
+    let v = a.wait_overview(|v| status_in(v, t2) == Some(StatusView::NewOutput));
+    assert_eq!(looking(&v), [t1], "only the preview is looked at");
 }
 
 #[test]
