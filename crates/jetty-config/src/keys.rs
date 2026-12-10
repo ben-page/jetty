@@ -261,34 +261,145 @@ pub(crate) fn check_reserved(chord: &Chord, what: &str) -> Result<(), ConfigErro
     Ok(())
 }
 
-/// Applies `overrides` to the defaults: an override replaces that action's chord.
+/// Whether `chord` types or edits text unless Ctrl or Alt is held.
+///
+/// Function keys type nothing. With Shift, so do the navigation keys. Every
+/// other key (letters, digits, punctuation, `space`, `enter`, `tab`,
+/// `backspace`, `escape`, `delete`, and the navigation keys without Shift)
+/// types or edits.
+fn takes_typing(chord: &Chord) -> bool {
+    if chord.ctrl || chord.alt {
+        return false;
+    }
+    let key = chord.key.as_str();
+    let function = key.len() > 1 && key.starts_with('f');
+    let navigation = matches!(
+        key,
+        "pageup" | "pagedown" | "home" | "end" | "insert" | "left" | "right" | "up" | "down"
+    );
+    !(function || (chord.shift && navigation))
+}
+
+/// Rejects a chord that cannot be a binding: bare Ctrl+letter (the terminal
+/// program's) and a chord whose key types or edits text without Ctrl or Alt.
+///
+/// `what` names the setting being checked and prefixes the error.
 ///
 /// # Errors
-/// [`ConfigError::Binding`] for an unknown action, an unparsable chord, a bare
-/// Ctrl+letter chord (reserved for the terminal program), or two actions bound
-/// to the same chord.
-pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, ConfigError> {
-    let mut out = default_bindings();
+/// [`ConfigError::Binding`] for either.
+pub(crate) fn check_bindable(chord: &Chord, what: &str) -> Result<(), ConfigError> {
+    check_reserved(chord, what)?;
+    if takes_typing(chord) {
+        return Err(ConfigError::Binding(format!(
+            "{what}: a key that types needs ctrl or alt, or it would take the typing from the terminal"
+        )));
+    }
+    Ok(())
+}
+
+/// One thing wrong with `[keys]`.
+#[derive(Debug)]
+pub(crate) struct BindingProblem {
+    /// The override it is about: the action name as the file spells it.
+    pub(crate) action: String,
+    /// What is wrong, in words the user reads.
+    pub(crate) message: String,
+}
+
+/// Every problem in `overrides`, in the order the table lists its actions,
+/// then the clashes. Empty when the table resolves.
+pub(crate) fn binding_problems(overrides: &KeyOverrides) -> Vec<BindingProblem> {
+    resolve(overrides).1
+}
+
+fn is_none(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("none")
+}
+
+/// The bindings `overrides` give, and every problem. An override that fails
+/// leaves its action's default in place.
+fn resolve(overrides: &KeyOverrides) -> (Vec<(Chord, Action)>, Vec<BindingProblem>) {
+    let mut problems = Vec::new();
+    // Each valid override: Some(chord) rebinds, None unbinds.
+    let mut changes: Vec<(&str, Action, Option<Chord>)> = Vec::new();
     for (name, text) in &overrides.0 {
-        let action: Action = name.parse()?;
-        let chord = parse_chord(text)?;
-        check_reserved(&chord, &format!("{name} = {text:?}"))?;
-        if let Some(slot) = out.iter_mut().find(|(_, a)| *a == action) {
-            slot.0 = chord;
-        } else {
-            out.push((chord, action));
+        let mut fail = |message: String| {
+            problems.push(BindingProblem {
+                action: name.clone(),
+                message,
+            });
+        };
+        let action: Action = match name.parse() {
+            Ok(a) => a,
+            Err(e) => {
+                fail(e.to_string());
+                continue;
+            }
+        };
+        if is_none(text) {
+            changes.push((name, action, None));
+            continue;
+        }
+        let what = format!("{name} = {text:?}");
+        match parse_chord(text).and_then(|c| check_bindable(&c, &what).map(|()| c)) {
+            Ok(c) => changes.push((name, action, Some(c))),
+            Err(e) => fail(e.to_string()),
         }
     }
+    let mut out = Vec::new();
+    for (chord, action) in default_bindings() {
+        match changes.iter().find(|(_, a, _)| *a == action) {
+            None => out.push((chord, action)),
+            Some((_, _, Some(c))) => out.push((c.clone(), action)),
+            Some((_, _, None)) => {}
+        }
+    }
+    for (_, action, chord) in &changes {
+        if let Some(c) = chord
+            && !out.iter().any(|(_, a)| a == action)
+        {
+            out.push((c.clone(), *action));
+        }
+    }
+    // A clash is reported once at each overridden action on the chord.
     for (i, (c, a)) in out.iter().enumerate() {
-        if let Some((_, other)) = out[..i].iter().find(|(o, _)| o == c) {
-            return Err(ConfigError::Binding(format!(
-                "{} and {} are bound to the same chord",
-                other.name(),
-                a.name()
-            )));
+        let Some((name, _, _)) = changes.iter().find(|(_, x, _)| x == a) else {
+            continue;
+        };
+        let others: Vec<&str> = out
+            .iter()
+            .enumerate()
+            .filter(|(j, (o, _))| *j != i && o == c)
+            .map(|(_, (_, x))| x.name())
+            .collect();
+        if !others.is_empty() {
+            problems.push(BindingProblem {
+                action: (*name).to_owned(),
+                message: format!(
+                    "{} and {} are bound to the same chord",
+                    a.name(),
+                    others.join(" and ")
+                ),
+            });
         }
     }
-    Ok(out)
+    (out, problems)
+}
+
+/// Applies `overrides` to the defaults: an override replaces that action's
+/// chord, and `"none"` removes it.
+///
+/// # Errors
+/// [`ConfigError::Binding`] for the first problem: an unknown action, an
+/// unparsable chord, a bare Ctrl+letter chord (reserved for the terminal
+/// program), a chord that types without Ctrl or Alt, or two actions bound to
+/// the same chord.
+pub fn bindings(overrides: &KeyOverrides) -> Result<Vec<(Chord, Action)>, ConfigError> {
+    let (out, problems) = resolve(overrides);
+    match problems.into_iter().next() {
+        Some(p) => Err(ConfigError::Binding(p.message)),
+        None => Ok(out),
+    }
 }
 
 #[cfg(test)]
@@ -540,5 +651,118 @@ mod tests {
             default_bindings()
                 .contains(&(parse_chord("ctrl+shift+o").unwrap(), Action::OpenOverview))
         );
+    }
+
+    #[test]
+    fn typing_chords_are_refused() {
+        for bad in [
+            "t",
+            "shift+a",
+            "enter",
+            "shift+enter",
+            "space",
+            "tab",
+            "1",
+            "comma",
+            "left",
+            "delete",
+            "shift+delete",
+            "plus",
+            "shift+tab",
+            "escape",
+            "backspace",
+            "home",
+        ] {
+            assert!(bindings(&ov(&[("new_tab", bad)])).is_err(), "{bad:?}");
+        }
+        for good in [
+            "f5",
+            "shift+f5",
+            "shift+pageup",
+            "shift+insert",
+            "alt+t",
+            "ctrl+shift+t",
+            "shift+left",
+            "alt+enter",
+            "ctrl+enter",
+            "alt+shift+delete",
+        ] {
+            assert!(
+                check_bindable(&parse_chord(good).unwrap(), good).is_ok(),
+                "{good:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_named_key_is_classified() {
+        for k in NAMED_KEYS {
+            let bare = takes_typing(&chord(false, false, false, k));
+            let shifted = takes_typing(&chord(false, true, false, k));
+            let nav = matches!(
+                *k,
+                "pageup"
+                    | "pagedown"
+                    | "home"
+                    | "end"
+                    | "insert"
+                    | "left"
+                    | "right"
+                    | "up"
+                    | "down"
+            );
+            assert!(bare, "bare {k}");
+            assert_eq!(shifted, !nav, "shift+{k}");
+            assert!(!takes_typing(&chord(true, false, false, k)), "ctrl+{k}");
+            assert!(!takes_typing(&chord(false, false, true, k)), "alt+{k}");
+        }
+    }
+
+    #[test]
+    fn none_unbinds_a_default() {
+        let b = bindings(&ov(&[("new_tab", "none")])).unwrap();
+        assert_eq!(b.len(), 38);
+        assert!(!b.iter().any(|(_, a)| *a == Action::NewTab));
+        // Capitals, and an action that ships unbound.
+        assert!(bindings(&ov(&[("copy", "None")])).is_ok());
+        assert!(bindings(&ov(&[("promote_pane", "NONE")])).is_ok());
+        // The freed chord goes to an action that sorts before the unbound one
+        // ("close_pane" < "new_tab") and to one that sorts after ("paste").
+        for taker in ["close_pane", "paste"] {
+            let b = bindings(&ov(&[("new_tab", "none"), (taker, "ctrl+shift+t")])).unwrap();
+            let t = parse_chord("ctrl+shift+t").unwrap();
+            assert_eq!(b.iter().filter(|(c, _)| *c == t).count(), 1, "{taker}");
+        }
+        // Without "none" the same table clashes.
+        assert!(bindings(&ov(&[("paste", "ctrl+shift+t")])).is_err());
+        // "none" is not a key.
+        assert!(parse_chord("none").is_err());
+        assert!(parse_chord("ctrl+none").is_err());
+    }
+
+    #[test]
+    fn every_binding_problem_is_reported() {
+        let o = ov(&[
+            ("bogus", "ctrl+shift+k"),
+            ("close_pane", "ctrl+shift+bogus"),
+            ("new_tab", "ctrl+shift+n"),
+            ("copy", "ctrl+shift+v"),
+        ]);
+        let p = binding_problems(&o);
+        let at = |name: &str| p.iter().filter(|x| x.action == name).count();
+        assert_eq!(p.len(), 4, "{p:?}");
+        assert_eq!(at("bogus"), 1);
+        assert_eq!(at("close_pane"), 1);
+        assert_eq!(at("new_tab"), 1);
+        assert_eq!(at("copy"), 1);
+        // Three overridden actions on one chord: one problem at each.
+        let o = ov(&[
+            ("new_tab", "ctrl+alt+k"),
+            ("copy", "ctrl+alt+k"),
+            ("paste", "ctrl+alt+k"),
+        ]);
+        let p = binding_problems(&o);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(bindings(&o).is_err());
     }
 }

@@ -483,6 +483,19 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_letter_binding_takes_the_letter() {
+        let mut b = default_bindings();
+        b.push((jetty_config::parse_chord("t").unwrap(), Action::NewTab));
+        let mut r = KeyRouter::default();
+        let mut out = Vec::new();
+        for ev in [key(Key::T, Modifiers::NONE), text("t")] {
+            r.route(&ev, &b, &[], &mut out);
+        }
+        r.finish_frame(&mut out);
+        assert_eq!(out, vec![Routed::Action(Action::NewTab)]);
+    }
+
+    #[test]
     fn plain_key_waits_for_its_text() {
         let got = run(&[key(Key::A, Modifiers::NONE), text("a")]);
         assert_eq!(got, vec![sent(KeyCode::Char('a'), 0, KeyKind::Press, "a")]);

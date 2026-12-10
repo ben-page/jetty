@@ -959,31 +959,13 @@ fn shell_problems(shell: &Option<Vec<String>>) -> Vec<Problem> {
     }
 }
 
-/// The first reason `[keys]` does not resolve, placed at the override it is
-/// about. One only: the bindings stop at their first error.
+/// Every reason `[keys]` does not resolve, each placed at the override it is
+/// about.
 fn key_problems(overrides: &KeyOverrides) -> Vec<Problem> {
-    let Err(e) = keys::bindings(overrides) else {
-        return Vec::new();
-    };
-    let message = e.to_string();
-    // The override `bindings` stopped at: the first that fails by itself,
-    // else one of the two actions on the same chord.
-    let alone = overrides.0.iter().find(|(name, text)| {
-        name.parse::<keys::Action>().is_err()
-            || !keys::parse_chord(text).is_ok_and(|c| keys::check_reserved(&c, "").is_ok())
-    });
-    let culprit = alone.or_else(|| {
-        overrides
-            .0
-            .iter()
-            .rev()
-            .find(|(name, _)| message.contains(name.as_str()))
-    });
-    let problem = Problem::new(message);
-    vec![match culprit {
-        Some((name, _)) => problem.at(name.as_str()),
-        None => problem,
-    }]
+    keys::binding_problems(overrides)
+        .into_iter()
+        .map(|p| Problem::new(p.message).at(p.action.as_str()))
+        .collect()
 }
 
 /// The keys a whole-file rule ties together.
@@ -2200,6 +2182,32 @@ mod tests {
             "{}",
             l.errors[0]
         );
+    }
+
+    #[test]
+    fn every_key_problem_is_placed_at_its_own_override() {
+        let d = Settings::default();
+        // Each error is at its own override's value, not at another action's
+        // whose name the message happens to contain.
+        let text = "[keys]\nbogus = \"ctrl+shift+k\"\nnew_tab = \"t\"\nclose_pane = \"ctrl+shift+bogus\"\ncopy = \"ctrl+shift+v\"\n";
+        let l = parse_over(text, &d);
+        let places: Vec<_> = l.errors.iter().map(place).collect();
+        assert_eq!(l.errors.len(), 4, "{:?}", l.errors);
+        assert_eq!(places, [(2, 9), (3, 11), (4, 14), (5, 8)], "{:?}", l.errors);
+    }
+
+    #[test]
+    fn a_profile_shortcut_none_stays_an_error() {
+        let l = parse_over(
+            "[[profiles]]\nname = \"A\"\nshortcut = \"none\"\n",
+            &Settings::default(),
+        );
+        assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
+        let l = parse_over(
+            "[[profiles]]\nname = \"A\"\nshortcut = \"t\"\n",
+            &Settings::default(),
+        );
+        assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
     }
 
     #[test]

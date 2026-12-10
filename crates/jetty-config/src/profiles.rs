@@ -101,7 +101,7 @@ fn shortcut_chord(p: &Profile, text: &str) -> Result<Chord, ConfigError> {
     let what = format!("profile {:?} shortcut = {text:?}", p.name);
     let chord =
         keys::parse_chord(text).map_err(|e| ConfigError::Binding(format!("{what}: {e}")))?;
-    keys::check_reserved(&chord, &what)?;
+    keys::check_bindable(&chord, &what)?;
     Ok(chord)
 }
 

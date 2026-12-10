@@ -184,5 +184,12 @@ close_tab = "ctrl+shift+q"
   `insert`, `delete`, `left`, `right`, `up`, `down`, `space`, `enter`, `escape`, `backspace`. Write the plus key as
   `ctrl+plus`.
 - A bare Ctrl+letter (such as `ctrl+c`) is refused: it belongs to the program in the terminal.
+- A chord that would type needs Ctrl or Alt: letters, digits, `plus`, `minus`, `comma`, `equals`, `space`, `enter`,
+  `tab`, `backspace`, `escape` and `delete` are refused alone or with Shift (`t`, `shift+a`, `shift+enter`). Function
+  keys work alone (`f5`); with Shift, so do `pageup`, `pagedown`, `home`, `end`, `insert` and the arrows. This covers
+  profile shortcuts too.
+- `new_tab = "none"` removes that action's default chord (any case); the chord is then free for another action in the
+  same file. A profile `shortcut` cannot be `"none"`: leave it out.
 - Two actions, or an action and a profile shortcut, cannot share a chord. An unknown action is an error.
-- A file with an error is rejected as a whole; the message names the file, line and column when it can.
+- Every problem in `[keys]` is reported, each at its own line: an unknown action, a bad or refused chord and every
+  clash. A file with an error is rejected as a whole; the message names the file, line and column when it can.

@@ -152,6 +152,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unbound_default_shows_no_shortcut() {
+        let mut keys = KeyOverrides::default();
+        keys.0.insert("new_tab".to_owned(), "None".to_owned());
+        let bound = bindings(&keys).unwrap();
+        let rows = shortcut_rows(&bound, &[], &[], true);
+        assert!(rows.iter().all(|(w, _)| w != "New Tab"), "{rows:?}");
+        assert!(rows.iter().any(|(w, _)| w == "New Window"));
+    }
+
+    #[test]
     fn search_bar_keys_are_listed() {
         let bound = bindings(&KeyOverrides::default()).unwrap();
         let rows = shortcut_rows(&bound, &[], &[], true);
