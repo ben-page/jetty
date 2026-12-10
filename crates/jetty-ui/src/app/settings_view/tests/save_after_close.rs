@@ -1,28 +1,32 @@
 //! A Save whose reply comes after the settings dialog that saved has gone:
-//! closed unsaved, dropped by a reconnect, or followed by a newer dialog.
+//! closed while saving, dropped by a reconnect, or followed by a newer
+//! dialog.
 
 use egui::Key;
 use jetty_config::ConfigError;
 
 use super::*;
+use crate::app::notice;
 
-/// Answers the "Discard changes?" prompt the dialog is showing.
-fn discard(app: &mut ClientApp) {
+/// Cancel on the dialog whose own Save is pending: it closes at once, with
+/// no "Discard changes?" prompt (the edits are being saved, not lost).
+fn cancel_saving(app: &mut ClientApp) {
+    click_button(app, "Cancel");
+    assert!(!app.dialog.is_open(), "Cancel closes without asking");
+}
+
+/// Escape on the dialog whose own Save is pending: as Cancel.
+fn escape_saving(app: &mut ClientApp) {
+    app.show_dialog(big(), 4, press(Key::Escape));
+    assert!(!app.dialog.is_open(), "Escape closes without asking");
+}
+
+/// Cancel on a dialog with unsaved edits, then Discard on the prompt.
+fn cancel_and_discard(app: &mut ClientApp) {
+    click_button(app, "Cancel");
     assert!(the_dialog(app).confirm_discard, "the prompt is up");
     click_button(app, "Discard");
     assert!(!app.dialog.is_open(), "Discard closes the dialog");
-}
-
-/// Cancel, then Discard on the prompt that asks first.
-fn cancel(app: &mut ClientApp) {
-    click_button(app, "Cancel");
-    discard(app);
-}
-
-/// Escape, then Discard on the prompt that asks first.
-fn escape(app: &mut ClientApp) {
-    app.show_dialog(big(), 4, press(Key::Escape));
-    discard(app);
 }
 
 /// The notice the window shows, if any.
@@ -38,15 +42,19 @@ fn write_error() -> ConfigError {
     }
 }
 
+/// The colour scheme the saving dialogs preview; the window's before the
+/// Save is `crisp-dark`.
+const SAVED_SCHEME: &str = "solarized-light";
+
 #[test]
 fn a_save_reply_after_the_dialog_closed_still_applies() {
     // Each way the dialog that saved goes before the writer's reply comes.
     let closers: [(&str, Closer); 4] = [
-        ("Cancel", cancel),
-        ("Escape", escape),
+        ("Cancel", cancel_saving),
+        ("Escape", escape_saving),
         ("a reconnect", |a| a.reset(crossbeam_channel::unbounded().1)),
         ("a second dialog", |a| {
-            cancel(a);
+            cancel_saving(a);
             open(a);
             // An edit of the newer dialog's own, which previews.
             set(a, "colors.scheme", SettingValue::Str("gruvbox-dark".into()));
@@ -62,9 +70,11 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
     // Settings that do not preview: only the reply brings them in.
     assert!(!new_terminal.previews && !window_mode.previews);
     for (name, close) in closers {
+        let second = name == "a second dialog";
         let dir = tempfile::tempdir().expect("tempdir");
         let (mut app, path) = saving_app(dir.path(), None);
         app.set_conn_state(crate::ConnState::Ready);
+        assert_eq!(app.settings.colors.name(), "crisp-dark");
         let mode = other_window_mode(&app.settings);
         set(&mut app, "new_terminal", SettingValue::Str("window".into()));
         set(
@@ -72,7 +82,14 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
             "workspaces.window_mode",
             SettingValue::Str(mode.into()),
         );
+        // And one that previews.
+        set(
+            &mut app,
+            "colors.scheme",
+            SettingValue::Str(SAVED_SCHEME.into()),
+        );
         app.preview_settings();
+        app.render_changes = crate::app::RenderChanges::default();
         // Save as its button does, with no frame after it that could take
         // the reply before the dialog goes.
         app.save_settings();
@@ -84,7 +101,14 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
             SettingValue::Str("window".into()),
             "{name}: not applied before the reply"
         );
+        // Closing the dialog that saved puts nothing back: the window never
+        // shows the settings from before the Save.
+        assert_ne!(app.settings.colors.name(), "crisp-dark", "{name}");
+        if !second {
+            assert_eq!(app.settings.colors.name(), SAVED_SCHEME, "{name}");
+        }
         app.take_sent();
+        let reloads = app.recorded.reloads;
         release(&held);
         settings_frame(&mut app);
         settings_frame(&mut app);
@@ -100,14 +124,16 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
             "{name}"
         );
         assert!(app.pending_save.is_none(), "{name}: the reply is taken");
-        // Applied once: one SetPrefs, with the saved prefs.
+        // The reply goes through the reload path exactly once.
+        assert_eq!(app.recorded.reloads - reloads, 1, "{name}: applied once");
+        // The saved prefs reach the server.
         let prefs: Vec<_> = app
             .take_sent()
             .into_iter()
             .filter(|m| matches!(m, ClientMsg::SetPrefs(_)))
             .collect();
         assert_eq!(prefs, [ClientMsg::SetPrefs(prefs_of(&file))], "{name}");
-        if name == "a second dialog" {
+        if second {
             // The newer dialog stays open, over the saved file, with its
             // own edit still previewing.
             let d = the_dialog(&mut app);
@@ -116,9 +142,11 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
             assert_eq!(app.settings.colors.name(), "gruvbox-dark", "{name}");
             // Closing it unsaved puts back the saved file, not the older
             // settings it opened over.
-            cancel(&mut app);
+            cancel_and_discard(&mut app);
         } else {
             assert!(!app.dialog.is_open(), "{name}");
+            // No revert and re-apply: the colours never changed.
+            assert!(!app.render_changes.colors, "{name}: no flicker");
         }
         assert_eq!(app.settings, file, "{name}: the window shows the file");
     }
@@ -127,33 +155,51 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
 #[test]
 fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     // A write that fails, from a real writer over a file that does not
-    // parse.
+    // parse: the window puts back the settings from before the Save, and
+    // keeps the file's error banner.
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, _) = saving_app(dir.path(), Some("[font\n"));
+    app.config_error = Some("the file's error".into());
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str(SAVED_SCHEME.into()),
+    );
+    app.preview_settings();
     app.save_settings();
     let held = hold_reply(&mut app);
-    cancel(&mut app);
+    cancel_saving(&mut app);
     assert_eq!(notice_text(&app), None);
+    assert_eq!(app.settings.colors.name(), SAVED_SCHEME, "still previewed");
     release(&held);
     settings_frame(&mut app);
-    let notice = notice_text(&app).expect("a notice");
+    let text = notice_text(&app).expect("a notice");
     assert!(
-        notice.starts_with("Settings not saved: ") && notice.contains("config.toml:"),
-        "{notice}"
+        text.starts_with("Settings not saved: ") && text.contains("config.toml:"),
+        "{text}"
     );
     assert!(app.pending_save.is_none());
+    assert_eq!(app.settings, Settings::default(), "the base is put back");
+    assert_eq!(app.config_error.as_deref(), Some("the file's error"));
 
-    // A writer that stopped before it answered.
+    // A writer that stopped before it answered, in a zoomed window: the
+    // base and the zoom the dialog opened over come back.
     let mut app = ClientApp::for_test();
+    app.set_font_px(20.0);
     open(&mut app);
-    set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+    set(&mut app, "font.size_px", SettingValue::Float(16.0));
+    app.preview_settings();
+    assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
     let tx = pending_save(&mut app);
-    cancel(&mut app);
+    cancel_saving(&mut app);
+    assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits(), "still previewed");
     drop(tx);
     settings_frame(&mut app);
     assert_eq!(notice_text(&app).as_deref(), Some(super::WRITER_STOPPED));
     assert!(app.pending_save.is_none());
+    assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits(), "the zoom");
+    assert_eq!(app.settings, Settings::default(), "the base is put back");
 
     // Written, but the file read back does not parse: shown as a reload's
     // error is, notice and banner.
@@ -161,23 +207,27 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     open(&mut app);
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
     let tx = pending_save(&mut app);
-    cancel(&mut app);
+    cancel_saving(&mut app);
     let text = write_error().to_string();
     tx.send(Ok(Err(write_error()))).expect("send");
     settings_frame(&mut app);
     assert_eq!(app.config_error.as_deref(), Some(text.as_str()));
-    assert_eq!(
-        notice_text(&app),
-        Some(super::super::super::notice::settings_not_applied(&text))
-    );
+    assert_eq!(notice_text(&app), Some(notice::settings_not_applied(&text)));
 
     // With a newer dialog open, the failure is the window's notice: the
-    // newer dialog did not save, so it shows no error of its own.
+    // newer dialog did not save, so it shows no error of its own, and it is
+    // rebased onto the settings from before the Save.
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+    set(
+        &mut app,
+        "colors.scheme",
+        SettingValue::Str(SAVED_SCHEME.into()),
+    );
+    app.preview_settings();
     let tx = pending_save(&mut app);
-    cancel(&mut app);
+    cancel_saving(&mut app);
     open(&mut app);
     tx.send(Err(write_error())).expect("send");
     settings_frame(&mut app);
@@ -187,5 +237,7 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     );
     assert!(app.dialog.is_open(), "the newer dialog stays");
     assert_eq!(the_dialog(&mut app).error, None);
+    assert_eq!(the_dialog(&mut app).draft.base(), &Settings::default());
+    assert_eq!(app.settings.colors.name(), "crisp-dark");
     assert!(app.pending_save.is_none());
 }

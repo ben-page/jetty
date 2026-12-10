@@ -92,6 +92,9 @@ pub(super) struct Recorded {
     /// How many dialogs closed unanswered (`close_dialog`), whether or not
     /// their kind has a duty to run.
     pub(super) unanswered_closes: usize,
+    /// How many reloads applied (`on_settings_loaded`), from the watcher or
+    /// a Save's reply.
+    pub(super) reloads: usize,
 }
 
 /// A client state store that keeps nothing.

@@ -563,7 +563,7 @@ pub struct ClientApp {
     /// The writer's reply to the settings dialog's Save, until it comes.
     /// The window holds it, not the dialog, so a Save applies whatever
     /// became of the dialog meanwhile (`settings_view::poll_save`).
-    pending_save: Option<std::sync::mpsc::Receiver<persist::SaveReply>>,
+    pending_save: Option<settings_view::PendingSave>,
     settings_rx: Receiver<Result<Settings, ConfigError>>,
     /// The last load's error (at start or on a reload), until a good reload;
     /// the settings dialog shows it above its pages.

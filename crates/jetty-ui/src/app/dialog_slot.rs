@@ -6,12 +6,13 @@
 //! instead). Every way a dialog goes runs its duty once:
 //! [`ClientApp::close_dialog`], for a dialog left without an answer (Cancel,
 //! Escape, the window closing), puts back the settings a settings dialog
-//! previewed and answers a consent dialog Not now on a live connection;
+//! previewed (unless its Save is pending: the reply applies what it sent)
+//! and answers a consent dialog Not now on a live connection;
 //! [`ClientApp::close_answered_dialog`], for a dialog whose own choice was
 //! carried out (Save, a confirmation's OK, Rename, a re-run pick, a palette
 //! entry, a consent answer), runs none;
-//! [`ClientApp::drop_dialog_on_reconnect`] restores the settings but answers
-//! nothing, since the new server never asked.
+//! [`ClientApp::drop_dialog_on_reconnect`] restores the settings (on the same
+//! terms) but answers nothing, since the new server never asked.
 //!
 //! A dialog the user did not open (today the consent dialog, which only the
 //! server's request opens) comes up while the user is typing for a terminal,
@@ -232,15 +233,17 @@ impl ClientApp {
     }
 
     /// Closes the open dialog left without an answer, running its duty: a
-    /// settings dialog puts back the settings it previewed; a consent
-    /// dialog answers Not now on a live connection.
+    /// settings dialog puts back the settings it previewed, unless its Save
+    /// is pending (its draft is what was sent, and the reply applies it or
+    /// puts the settings back, `poll_save`); a consent dialog answers Not
+    /// now on a live connection.
     pub(super) fn close_dialog(&mut self) {
         #[cfg(test)]
         {
             self.recorded.unanswered_closes += 1;
         }
         match self.dialog.as_ref() {
-            Some(Dialog::Settings(_)) => self.restore_settings(),
+            Some(Dialog::Settings(d)) if !d.saving => self.restore_settings(),
             Some(Dialog::Consent(c)) if self.conn_state() == Some(ConnState::Ready) => {
                 self.send(crate::consent::close_reply(&c.view.adapter));
             }
@@ -259,10 +262,11 @@ impl ClientApp {
     }
 
     /// Drops the open dialog on a reconnect: a settings dialog puts back
-    /// the settings it previewed; a consent dialog answers nothing (the new
+    /// the settings it previewed, unless its Save is pending (as
+    /// [`Self::close_dialog`]); a consent dialog answers nothing (the new
     /// server never asked, and the old one is gone).
     pub(super) fn drop_dialog_on_reconnect(&mut self) {
-        if matches!(self.dialog.as_ref(), Some(Dialog::Settings(_))) {
+        if matches!(self.dialog.as_ref(), Some(Dialog::Settings(d)) if !d.saving) {
             self.restore_settings();
         }
         self.dialog.clear();

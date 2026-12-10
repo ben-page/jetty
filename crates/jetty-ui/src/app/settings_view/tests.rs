@@ -628,9 +628,9 @@ type HeldReply = (Receiver<SaveReply>, Sender<SaveReply>);
 
 /// Holds the writer's reply to the Save in progress back from the app.
 fn hold_reply(app: &mut ClientApp) -> HeldReply {
-    let rx = app.pending_save.take().expect("a Save in progress");
+    let pending = app.pending_save.as_mut().expect("a Save in progress");
     let (tx, relay) = std::sync::mpsc::channel();
-    app.pending_save = Some(relay);
+    let rx = std::mem::replace(&mut pending.reply, relay);
     (rx, tx)
 }
 
@@ -646,9 +646,15 @@ fn release((rx, tx): &HeldReply) {
 /// A Save pending, as `save_settings` leaves one with a writer, whose
 /// reply the test sends.
 fn pending_save(app: &mut ClientApp) -> Sender<SaveReply> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.pending_save = Some(rx);
-    the_dialog(app).saving = true;
+    let (tx, reply) = std::sync::mpsc::channel();
+    let d = the_dialog(app);
+    d.saving = true;
+    let pending = PendingSave {
+        reply,
+        base: d.draft.base().clone(),
+        opened_font_px: d.opened_font_px,
+    };
+    app.pending_save = Some(pending);
     tx
 }
 

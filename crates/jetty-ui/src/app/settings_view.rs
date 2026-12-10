@@ -6,14 +6,14 @@
 //! reload does, whether or not the dialog that saved is still open. The
 //! dialog is drawn by [`draw`].
 
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use jetty_config::{Category, Entry, Settings, entry};
 use jetty_protocol::{ClientMsg, LaunchPlace};
 use jetty_render::FontFamilies;
 
-use super::persist::{self, PendingSetting};
+use super::persist::{self, PendingSetting, SaveReply};
 use super::{
     ClientApp, Dialog, NewShortcuts, chrome, load_bindings, opacity_notice, view_settings,
 };
@@ -32,13 +32,29 @@ pub(super) use draw::{SettingsOutcome, show_settings};
 const WRITER_STOPPED: &str = "Settings not saved: the settings writer stopped";
 
 /// How often a pending Save's reply is looked for when nothing else asks
-/// for a frame (the writer wakes the window when it replies).
+/// for a frame (the writer wakes the window when it replies). A writer that
+/// hangs keeps this 10 Hz repaint going, and every later Save disabled,
+/// until it answers: the writer is serial, so no later Save could be
+/// written first anyway.
 const SAVE_BACKSTOP: Duration = Duration::from_millis(100);
 
 /// The notice for Open config.toml with no live connection to the server,
 /// which would start the editor's tab.
 pub(super) const NOT_CONNECTED_FOR_CONFIG: &str =
     "Not connected to the server: config.toml was not opened.";
+
+/// A Save the writer has not answered yet, held by the window so that it
+/// applies whatever becomes of the dialog that saved.
+pub(super) struct PendingSave {
+    /// The writer's answer.
+    reply: Receiver<SaveReply>,
+    /// The saving dialog's base, the settings from before the Save, which
+    /// a failed write puts back once that dialog is gone.
+    base: Settings,
+    /// The window's font size when the saving dialog opened (it may have
+    /// been zoomed), put back with `base`.
+    opened_font_px: f32,
+}
 
 /// The open settings dialog.
 pub(super) struct SettingsDialog {
@@ -138,9 +154,13 @@ impl ClientApp {
         match outcome {
             SettingsOutcome::Changed => self.preview_settings(),
             SettingsOutcome::Save => self.save_settings(),
-            SettingsOutcome::Cancel if d.draft.is_dirty() => d.confirm_discard = true,
-            // Closing unsaved puts the window back (`close_dialog`'s duty).
-            // A Save still pending applies when its reply comes
+            // While its own Save is pending the edits are being saved, not
+            // lost: nothing to ask.
+            SettingsOutcome::Cancel if d.draft.is_dirty() && !d.saving => {
+                d.confirm_discard = true;
+            }
+            // Closing unsaved puts the window back (`close_dialog`'s duty),
+            // unless its Save is pending: the reply applies what was sent
             // (`poll_save`).
             SettingsOutcome::Cancel | SettingsOutcome::Discard => self.close_dialog(),
             // A new tab runs the editor; the dialog stays open.
@@ -177,7 +197,11 @@ impl ClientApp {
         d.error = None;
         match &self.settings_writer {
             Some(w) => {
-                self.pending_save = Some(w.save_batch(edits));
+                self.pending_save = Some(PendingSave {
+                    reply: w.save_batch(edits),
+                    base: d.draft.base().clone(),
+                    opened_font_px: d.opened_font_px,
+                });
                 d.saving = true;
             }
             None => d.error = Some(WRITER_STOPPED.to_owned()),
@@ -190,17 +214,16 @@ impl ClientApp {
     /// with no watcher): it closes the dialog that saved if that is still
     /// open; a newer settings dialog stays open, its edits over the saved
     /// file (the reload path's rebase), so closing that one unsaved cannot
-    /// put back the settings from before the Save. A failed write stays in
-    /// the dialog that saved, with the draft; with that dialog gone it is a
-    /// notice ([`Self::save_failed`]). Called by `logic` every frame, so it
-    /// applies with no dialog open or the window hidden, and by the dialog
-    /// before it draws; the reply is taken once. Returns whether the dialog
-    /// closed.
+    /// put back the settings from before the Save. A failed write is
+    /// [`Self::save_failed`]'s. Called by `logic` every frame, so it applies
+    /// with no dialog open or the window hidden, and by the dialog before it
+    /// draws; the reply is taken once. While a writer hangs, the reply stays
+    /// pending (see [`SAVE_BACKSTOP`]). Returns whether the dialog closed.
     pub(super) fn poll_save(&mut self) -> bool {
-        let Some(rx) = &self.pending_save else {
+        let Some(pending) = &self.pending_save else {
             return false;
         };
-        let reply = match rx.try_recv() {
+        let reply = match pending.reply.try_recv() {
             Ok(reply) => Some(reply),
             Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => {
@@ -210,7 +233,9 @@ impl ClientApp {
                 return false;
             }
         };
-        self.pending_save = None;
+        let Some(pending) = self.pending_save.take() else {
+            return false;
+        };
         let saver_open = matches!(self.dialog.as_ref(), Some(Dialog::Settings(d)) if d.saving);
         match reply {
             Some(Ok(file)) => {
@@ -226,22 +251,32 @@ impl ClientApp {
                 saver_open
             }
             Some(Err(e)) => {
+                // The writer thread has logged it.
                 let error = e.to_string();
                 let notice = format!("Settings not saved: {error}");
-                self.save_failed(error, notice);
+                self.save_failed(pending, error, notice);
                 false
             }
             None => {
-                self.save_failed(WRITER_STOPPED.to_owned(), WRITER_STOPPED.to_owned());
+                // Nobody else logs a writer that went away.
+                tracing::warn!("settings not saved: the settings writer stopped");
+                self.save_failed(
+                    pending,
+                    WRITER_STOPPED.to_owned(),
+                    WRITER_STOPPED.to_owned(),
+                );
                 false
             }
         }
     }
 
-    /// A Save that wrote nothing: `error` stays in the dialog that saved,
-    /// which keeps its draft; with that dialog gone (a newer one did not
-    /// save) it is logged and the window shows `notice`.
-    fn save_failed(&mut self, error: String, notice: String) {
+    /// A Save that wrote nothing. `error` stays in the dialog that saved,
+    /// which keeps its draft. With that dialog gone (closed while saving, so
+    /// its preview stayed) the window shows `notice` and puts back the
+    /// settings from before the Save the reload way, so a newer settings
+    /// dialog rebases onto them, and the zoom it had then. The file's error
+    /// banner is kept: a failed write does not make the file good.
+    fn save_failed(&mut self, pending: PendingSave, error: String, notice: String) {
         if let Some(Dialog::Settings(d)) = self.dialog.as_mut()
             && d.saving
         {
@@ -249,8 +284,17 @@ impl ClientApp {
             d.error = Some(error);
             return;
         }
-        tracing::warn!(%error, "settings not saved, after their dialog closed");
+        let banner = self.config_error.take();
+        self.on_settings_loaded(pending.base);
+        self.config_error = banner;
+        // After the put back, whose own notice (opacity) it replaces.
         self.show_notice(notice);
+        if !matches!(self.dialog.as_ref(), Some(Dialog::Settings(_)))
+            && pending.opened_font_px.to_bits() != self.font_px.to_bits()
+        {
+            self.font_px = pending.opened_font_px;
+            self.render_changes.font = true;
+        }
     }
 
     /// Applies `new` to the window: colours, font (a zoomed window keeps its
@@ -313,6 +357,10 @@ impl ClientApp {
     /// becomes the draft's new base and the draft's preview is applied;
     /// otherwise the held result is applied.
     pub(super) fn on_settings_loaded(&mut self, new: Settings) {
+        #[cfg(test)]
+        {
+            self.recorded.reloads += 1;
+        }
         let dragging = self.panel_drag.is_some();
         let is_pending = |s| {
             let queued = self
