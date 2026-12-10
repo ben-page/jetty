@@ -81,6 +81,17 @@ t_suite_name_with_a_space() {
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc out=$OUT"
 }
 
+t_final_total_counts_a_broken_suite_as_failed() {
+  local shape why=""
+  for shape in 'echo "PASS only"' 'echo "Passed: 0, Failed: 0"' 'echo "Passed: 3, Failed: 0"; exit 1'; do
+    stubs k; stub good.test.sh 'echo "Passed: 2, Failed: 0"'; stub broken.test.sh "$shape"
+    run
+    last="$(grep -E '^Passed: [0-9]+, Failed: [0-9]+$' <<<"$OUT" | tail -n 1)"
+    [ $rc -ne 0 ] && [ -n "$last" ] && [ "${last##*Failed: }" -ge 1 ] || why+="[$shape rc=$rc last=$last] "
+  done
+  [ -z "$why" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$why"
+}
+
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
 echo "Passed: $PASS, Failed: $FAIL"
 [ "$FAIL" -eq 0 ] || { echo "failed: ${FAILED[*]}"; exit 1; }

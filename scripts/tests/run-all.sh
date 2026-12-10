@@ -28,11 +28,12 @@ for suite in "${suites[@]}"; do
   out="$(scrubbed_env bash "$suite" 2>&1 </dev/null)"; rc=$?
   line="$(grep -E '^Passed: [0-9]+, Failed: [0-9]+$' <<<"$out" | tail -n 1)"
   if [ -z "$line" ]; then
-    echo "$name: no total line (exit $rc)"; printf '%s\n' "$out" | sed 's/^/    /'; broken=1; continue
+    echo "$name: no total line (exit $rc)"; printf '%s\n' "$out" | sed 's/^/    /'; broken=1
+    total_fail=$((total_fail + 1)); continue
   fi
   p="${line#Passed: }"; p="${p%%,*}"; f="${line##*Failed: }"
   echo "$name: $line"
-  [ "$p" -gt 0 ] || { echo "$name: zero tests ran"; broken=1; }
+  [ "$p" -gt 0 ] || { echo "$name: zero tests ran"; broken=1; [ "$f" -gt 0 ] || f=1; }
   if [ "$rc" -ne 0 ]; then
     echo "$name: exit $rc"; printf '%s\n' "$out" | sed 's/^/    /'; broken=1
     [ "$f" -eq 0 ] && f=1
