@@ -25,9 +25,9 @@ use jetty_config::{NotificationSettings, SettingChange, Settings};
 use jetty_dbus::{AppIdentity, Connection, Notifications};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
-    ConfigWriter, Ended, FileHints, Hints, Inputs, Launch, Launcher, MenuState, NotificationClient,
-    ReadEnd, ServiceCheck, SettingsError, SniTray, Starter, TrayError, TrayEvent, TrayService,
-    check_services, connect_tray, tray_model,
+    ConfigWriter, Ended, FileHints, FileShown, Hints, Inputs, Launch, Launcher, MaybeRecording,
+    MenuState, NotificationClient, ReadEnd, ServiceCheck, SettingsError, ShownRecord, SniTray,
+    Starter, TrayError, TrayEvent, TrayService, check_services, connect_tray, tray_model,
 };
 
 /// The window program: a sibling of this executable.
@@ -204,23 +204,54 @@ fn start_tray(bus: &Connection, events: Sender<TrayEvent>) -> Option<SniTray> {
         .ok()
 }
 
-/// A notification client on `bus` with its own events channel; `None` (logged) when it cannot start.
-fn notification_client(bus: &Connection) -> Option<NotificationClient<Notifications>> {
+/// The notifier a client shows through: the bus's, or the bus's keeping the record of what is on screen (none
+/// when the record could not be placed).
+type Notifier = MaybeRecording<Notifications>;
+
+/// A notification client on `bus` with its own events channel; `None` (logged) when it cannot start. Its shows
+/// are kept in `record`, if there is one.
+fn notification_client(
+    bus: &Connection,
+    record: Option<&ShownRecord>,
+) -> Option<NotificationClient<Notifier>> {
     let (events_tx, events) = bounded(EVENT_QUEUE);
     Notifications::new(bus, &identity(), events_tx)
         .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
         .ok()
-        .map(|notifier| NotificationClient::new(notifier, events))
+        .map(|notifier| {
+            let client = NotificationClient::new(notifier, events);
+            NotificationClient {
+                notifier: MaybeRecording::new(client.notifier, record),
+                events: client.events,
+                owner: client.owner,
+            }
+        })
+}
+
+/// The record of the notifications on screen, kept in the runtime folder: it ends with the login session, as the
+/// bus names and ids it holds do (a unique bus name is reused in the next session). `None` (logged once) when the
+/// folder is unavailable: the helper then runs without a record.
+fn shown_record() -> Option<ShownRecord> {
+    match jetty_platform::runtime_dir() {
+        Ok(dir) => Some(ShownRecord::new(Box::new(FileShown::new(
+            dir.join("tray-notifications"),
+        )))),
+        Err(e) => {
+            tracing::warn!(error = %e, "no runtime folder: notifications left on screen by a crash will not be closed");
+            None
+        }
+    }
 }
 
 /// Starts a notification client on the session bus when the settings file turns notifications on.
 struct NotifierStarter {
     bus: Connection,
+    record: Option<ShownRecord>,
 }
 
-impl Starter<NotificationClient<Notifications>> for NotifierStarter {
-    fn start(&self) -> Option<NotificationClient<Notifications>> {
-        notification_client(&self.bus)
+impl Starter<NotificationClient<Notifier>> for NotifierStarter {
+    fn start(&self) -> Option<NotificationClient<Notifier>> {
+        notification_client(&self.bus, self.record.as_ref())
     }
 }
 
@@ -311,17 +342,21 @@ fn main() -> anyhow::Result<ExitCode> {
     let bus_closed = bus.as_ref().map_or_else(never, Connection::closed);
     let (tray_tx, tray) = bounded(EVENT_QUEUE);
     let (check_tx, check) = bounded(1);
+    let record = shown_record();
     let notifier = bus
         .as_ref()
         .filter(|_| settings.notifications.enabled)
-        .and_then(notification_client);
+        .and_then(|b| notification_client(b, record.as_ref()));
     let icon = bus
         .as_ref()
         .filter(|_| settings.tray.enabled)
         .and_then(|b| start_tray(b, tray_tx.clone()));
     let starters = bus.clone().map(|b| {
         (
-            NotifierStarter { bus: b.clone() },
+            NotifierStarter {
+                bus: b.clone(),
+                record: record.clone(),
+            },
             TrayStarter {
                 bus: b,
                 events: tray_tx,
@@ -362,6 +397,9 @@ fn main() -> anyhow::Result<ExitCode> {
         Box::new(FileHints::new(hints_path)),
     );
     service = service.with_settings_errors(settings_errors(&loaded.errors));
+    if let Some(record) = record {
+        service = service.with_shown_record(record);
+    }
     if let Some((notifier, tray)) = starters {
         service = service.with_starters(notifier, tray);
     }

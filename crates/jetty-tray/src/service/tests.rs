@@ -4,7 +4,10 @@ use super::*;
 use crate::TrayError;
 use crate::fixtures::{one, term, tid};
 use crate::model::Shown;
-use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
+use crate::ports::{
+    ConfigWriter, HintStore, NotificationClient, Notifier, ShownStore, Starter, TrayIcon,
+};
+use crate::shown::ShownRecord;
 use jetty_protocol::{NotificationView, StatusView, WorkspaceId};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -205,6 +208,8 @@ struct Options {
     close_bus_on_enabled: bool,
     /// The settings errors at start ([`TrayService::with_settings_errors`]).
     settings_errors: Vec<SettingsError>,
+    /// The record the service keeps ([`TrayService::with_shown_record`]).
+    record: Option<ShownRecord>,
 }
 
 impl Default for Options {
@@ -223,6 +228,7 @@ impl Default for Options {
             exit_wait: None,
             close_bus_on_enabled: false,
             settings_errors: Vec::new(),
+            record: None,
         }
     }
 }
@@ -384,6 +390,10 @@ fn start(mut o: Options) -> Harness {
     .with_starters(note_starter, tray_starter)
     .with_exit_wait(o.exit_wait.unwrap_or(EXIT_WAIT))
     .with_settings_errors(o.settings_errors);
+    let service = match o.record {
+        Some(record) => service.with_shown_record(record),
+        None => service,
+    };
     let (ended_tx, ended) = bounded(1);
     let (bus_tx, bus_closed) = bounded::<()>(0);
     let (service, bus_tx) = if o.close_bus_on_enabled {
@@ -622,6 +632,76 @@ fn a_click_that_overtakes_its_id_still_reveals() {
             activation_token: Some("early".into()),
         }
     );
+}
+
+/// A record store in memory; its clones share the entries.
+#[derive(Clone, Default)]
+struct MemShown(Arc<Mutex<Vec<(u32, String)>>>);
+
+impl MemShown {
+    fn entries(&self) -> Vec<(u32, String)> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Waits for the entries to become `want` (the loop saves on its own thread).
+    fn wait_for(&self, want: &[(u32, String)]) {
+        let end = Instant::now() + WAIT;
+        while self.entries() != want && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(self.entries(), want);
+    }
+}
+
+impl ShownStore for MemShown {
+    fn load(&self) -> Vec<(u32, String)> {
+        self.entries()
+    }
+
+    fn save(&self, shown: &[(u32, String)]) -> Result<(), TrayError> {
+        *self.0.lock().unwrap() = shown.to_vec();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_dismissed_notification_leaves_the_record() {
+    // The fake notifier is not recording: the record starts as a recording notifier would have left it.
+    let store = MemShown(Arc::new(Mutex::new(vec![
+        (1, FIRST.to_owned()),
+        (2, FIRST.to_owned()),
+    ])));
+    let h = start(Options {
+        record: Some(ShownRecord::new(Box::new(store.clone()))),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    h.next_note(); // id 1
+    h.broadcast(&NotificationEvent::Closed { id: 1 });
+    store.wait_for(&[(2, FIRST.to_owned())]);
+    // An id the service does not track (and that does not exist) leaves the record as it is.
+    h.broadcast(&NotificationEvent::Closed { id: 2 });
+    h.broadcast(&NotificationEvent::Closed { id: 9 });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(store.entries(), [(2, FIRST.to_owned())]);
+}
+
+#[test]
+fn a_close_that_overtakes_its_id_leaves_the_record_when_replayed() {
+    let (gate_tx, gate) = unbounded();
+    let store = MemShown(Arc::new(Mutex::new(vec![(1, FIRST.to_owned())])));
+    let h = start(Options {
+        gate: Some(gate),
+        record: Some(ShownRecord::new(Box::new(store.clone()))),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    h.next_note();
+    h.broadcast(&NotificationEvent::Closed { id: 1 });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(store.entries(), [(1, FIRST.to_owned())], "not known yet");
+    gate_tx.send(()).unwrap();
+    store.wait_for(&[]);
 }
 
 #[test]

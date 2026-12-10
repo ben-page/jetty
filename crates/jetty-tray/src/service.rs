@@ -31,6 +31,7 @@ use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, HintStore, NotificationClient, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
 use crate::settings_notice::{Conditions, NoticeAction, SettingsError, SettingsNotice};
+use crate::shown::ShownRecord;
 use servers::{Answer, Settled};
 use worker::{Early, IconWorker, NoteDone, NoteWorker, Retired};
 
@@ -103,6 +104,8 @@ pub struct TrayService<N: Notifier, T: TrayIcon, L: Launcher, W: ConfigWriter> {
     after_select: Option<AfterSelect>,
     /// The settings errors at start.
     settings_errors: Vec<SettingsError>,
+    /// The record of the notifications on screen, when the helper keeps one.
+    shown_record: Option<ShownRecord>,
 }
 
 impl<N, T, L, W> TrayService<N, T, L, W>
@@ -137,6 +140,7 @@ where
             #[cfg(test)]
             after_select: None,
             settings_errors: Vec::new(),
+            shown_record: None,
         }
     }
 
@@ -161,6 +165,14 @@ where
     #[must_use]
     pub fn with_settings_errors(mut self, errors: Vec<SettingsError>) -> Self {
         self.settings_errors = errors;
+        self
+    }
+
+    /// The record of the notifications on screen ([`RecordingNotifier`](crate::RecordingNotifier) keeps it): the
+    /// service forgets a notification the user closed, so the next helper does not close it again.
+    #[must_use]
+    pub fn with_shown_record(mut self, record: ShownRecord) -> Self {
+        self.shown_record = Some(record);
         self
     }
 
@@ -253,6 +265,7 @@ where
             retired: Vec::new(),
             start_notes,
             start_icon,
+            shown_record: self.shown_record,
             #[cfg(test)]
             after_select: self.after_select,
         };
@@ -315,6 +328,8 @@ struct Loop<'a, L, W> {
     start_notes: Option<Box<dyn Fn(u64) -> Option<NoteWorker>>>,
     /// Starts the tray worker.
     start_icon: Option<Box<dyn Fn() -> Option<IconWorker>>>,
+    /// [`TrayService::with_shown_record`]'s record.
+    shown_record: Option<ShownRecord>,
     /// [`TrayService::with_after_select`]'s hook.
     #[cfg(test)]
     after_select: Option<AfterSelect>,
@@ -545,13 +560,26 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             NotificationEvent::Closed { id } => {
                 if self.policy.term_of(id).is_some() {
                     self.policy.closed(id);
+                    self.forget_shown(id);
                 } else if self.notice.is_ours(id) {
                     self.notice.closed(id);
+                    self.forget_shown(id);
                 } else {
+                    // Not forgotten yet: replayed through here once the show's id is known.
                     self.early.push(id, NotificationEvent::Closed { id }, now);
                 }
             }
             NotificationEvent::ServerChanged { owner } => self.server_changed(owner, now),
+        }
+    }
+
+    /// The notification `id` of the current client closed: the record forgets it (the id is the current server's).
+    fn forget_shown(&self, id: u32) {
+        if let (Some(record), Some(server)) = (
+            &self.shown_record,
+            self.notes.as_ref().and_then(|n| n.servers.current()),
+        ) {
+            record.forget(id, server);
         }
     }
 

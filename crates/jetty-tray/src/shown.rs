@@ -245,6 +245,48 @@ impl<N: Notifier> Notifier for RecordingNotifier<N> {
     }
 }
 
+/// A notifier that is recorded when the helper has a [`ShownRecord`] and is `inner` as it is when it has none.
+#[derive(Debug)]
+pub enum MaybeRecording<N: Notifier> {
+    /// Shows are recorded.
+    Recording(RecordingNotifier<N>),
+    /// No record: calls go straight to the notifier.
+    Plain(N),
+}
+
+impl<N: Notifier> MaybeRecording<N> {
+    /// `inner`, recording into `record` when there is one.
+    pub fn new(inner: N, record: Option<&ShownRecord>) -> Self {
+        match record {
+            Some(r) => Self::Recording(RecordingNotifier::new(inner, r.clone())),
+            None => Self::Plain(inner),
+        }
+    }
+}
+
+impl<N: Notifier> Notifier for MaybeRecording<N> {
+    fn body_markup(&self) -> Result<bool, TrayError> {
+        match self {
+            Self::Recording(n) => n.body_markup(),
+            Self::Plain(n) => n.body_markup(),
+        }
+    }
+
+    fn notify(&self, n: &Notification) -> Result<Shown, TrayError> {
+        match self {
+            Self::Recording(r) => r.notify(n),
+            Self::Plain(p) => p.notify(n),
+        }
+    }
+
+    fn close(&self, id: u32, server: &str) -> Result<(), TrayError> {
+        match self {
+            Self::Recording(n) => n.close(id, server),
+            Self::Plain(n) => n.close(id, server),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -457,6 +499,24 @@ mod tests {
         assert_eq!(store.entries(), [entry(b.id, ":1.5")]);
         record.forget(c.id, ":1.5");
         assert_eq!(store.entries(), [entry(b.id, ":1.5")]);
+    }
+
+    #[test]
+    fn without_a_record_calls_pass_straight_through() {
+        let store = MemStore::with(&[(3, ":1.5")]);
+        let fake = FakeNotifier::new(":1.5");
+        let log = fake.sibling(":1.5");
+        let n = MaybeRecording::new(fake, None);
+        n.notify(&note()).unwrap();
+        n.close(9, ":1.5").unwrap();
+        assert_eq!(log.calls(), [Call::Notify, close(9, ":1.5")]);
+        assert_eq!(store.entries(), [entry(3, ":1.5")], "no record is touched");
+        let record = ShownRecord::new(Box::new(store.clone()));
+        let fake = FakeNotifier::new(":1.5");
+        let log = fake.sibling(":1.5");
+        let n = MaybeRecording::new(fake, Some(&record));
+        n.notify(&note()).unwrap();
+        assert_eq!(log.calls(), [close(3, ":1.5"), Call::Notify]);
     }
 
     #[test]
