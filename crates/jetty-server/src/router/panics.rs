@@ -471,6 +471,42 @@ mod tests {
         assert_eq!(title.as_deref(), Some("applied"));
     }
 
+    /// A terminal's reader merges its last events, then reports the exit
+    /// (`ServerSink`): the inbox keeps that order, so the router applies the
+    /// events before it removes the terminal and its slot, and what they
+    /// said reaches the recently closed session.
+    #[test]
+    fn events_merged_before_an_exit_are_applied_before_it() {
+        use crate::damage::ServerSink;
+        use jetty_pty::TerminalSink;
+        use jetty_term::TermEvent;
+
+        let (mut r, tx) = crate::router::test_support::router_and_inbox(
+            crate::router::test_support::config(),
+            crate::ExitWaits::default(),
+        );
+        let (ws, _) = r.model.attach_window(WindowId::from(1)).expect("attach");
+        let term = r.model.workspace(ws).expect("workspace").terminals()[0];
+        let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
+
+        let sink = ServerSink::new(Arc::default(), Arc::default(), Arc::clone(&r.pending), tx);
+        sink.events(term, vec![TermEvent::Cwd("/last/folder".to_owned())]);
+        sink.exited(term, Some(0));
+        assert!(r.pending.holds(term));
+
+        let mut woke = 0;
+        while let Ok(m) = r.rx.try_recv() {
+            woke += 1;
+            r.turn(Wake::Msg(m), &mut None, &mut poll);
+        }
+        assert_eq!(woke, 2, "an events wake, then the exit");
+        assert!(!r.pending.holds(term), "the exit removed the slot");
+        assert!(r.model.terminal(term).is_none(), "the terminal ended");
+        let closed = r.model.recently_closed();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].cwd.as_deref(), Some("/last/folder"));
+    }
+
     /// A session reports a terminal whose snapshot panicked: stopped like a
     /// router-side panic, once, however many sessions report it.
     #[test]
