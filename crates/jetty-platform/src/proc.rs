@@ -495,6 +495,40 @@ pub fn open_read_nonblocking(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Opens `path` for reading, following symlinks, only if it is a regular file: opened with `O_NONBLOCK`
+/// (a FIFO with no writer opens at once instead of blocking) and `O_NOCTTY` (a terminal device never
+/// becomes ours), then checked with one `fstat` of the open file, so a file swapped for a FIFO or a
+/// device after an earlier check is still refused. `O_NONBLOCK` stays set: it changes nothing for reads
+/// of a regular file.
+///
+/// # Errors
+/// Any I/O error from opening the file; `InvalidInput` if it is not a regular file.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::FileTypeExt;
+    let flags = rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)?;
+    let kind = file.metadata()?.file_type();
+    if kind.is_file() {
+        Ok(file)
+    } else {
+        debug_assert!(
+            kind.is_dir()
+                || kind.is_fifo()
+                || kind.is_char_device()
+                || kind.is_block_device()
+                || kind.is_socket()
+                || kind.is_symlink()
+        );
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ))
+    }
+}
+
 /// The UTF-8 entry names of the folder open as `dir`, without `.` and `..`, in no particular
 /// order; a name that is not UTF-8 is skipped. Read from the open handle, so the folder listed is
 /// the one that was opened and checked.
@@ -597,6 +631,33 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    #[test]
+    fn open_regular_takes_files_and_refuses_fifos_devices_and_folders() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"hi").expect("write");
+        assert!(open_regular(&file).is_ok());
+        let fifo = dir.path().join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .expect("mkfifo");
+        for bad in [fifo.as_path(), Path::new("/dev/zero"), dir.path()] {
+            let err = open_regular(bad).expect_err("not regular");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        assert_eq!(
+            open_regular(&dir.path().join("none"))
+                .expect_err("missing")
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn nonblocking_open_follows_symlinks_and_lists_folders() {

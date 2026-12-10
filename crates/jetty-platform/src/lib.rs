@@ -57,9 +57,9 @@ pub use paths::{
 pub use proc::{
     PidFd, ProcIdentity, Ready, Signal, Waker, Writable, create_new_private_file,
     create_private_dir_all, create_private_file, dup_master_fd, file_change_time, file_identity,
-    lower_thread_priority, open_read_no_follow, open_read_nonblocking, poll_pty_and_child,
-    poll_readable, poll_writable_or_woken, proc_cwd, proc_identity, process_name, set_nonblocking,
-    utf8_entry_names,
+    lower_thread_priority, open_read_no_follow, open_read_nonblocking, open_regular,
+    poll_pty_and_child, poll_readable, poll_writable_or_woken, proc_cwd, proc_identity,
+    process_name, set_nonblocking, utf8_entry_names,
 };
 pub use procfs::{MAX_GROUP_MEMBERS, ProcFs};
 pub use random::random_nonce;
