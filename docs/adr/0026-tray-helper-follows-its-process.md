@@ -1,6 +1,6 @@
 # 0026. The server restarts the tray helper by its process, not its connection
 
-- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`); amended 2026-12-10: the helper exits unsuccessfully when its session bus connection ends or its reader refuses a server message
+- Status: Accepted (2026-12-08, at the owner's request); amended 2026-12-09 (v1 completion D10): a goodbye is forgotten when `config.toml` turns the helper back on (`[tray] enabled` or `[notifications] enabled`); amended 2026-12-10: the helper exits unsuccessfully when its session bus connection ends or its reader refuses a server message; amended 2026-12-10 (review 08, #250): a helper whose connection the server dropped (its queue overflowed) is started again when its process ends, even successfully, unless it said goodbye
 - Date: 2026-12-08
 - Deciders: owner, Claude session
 
@@ -34,6 +34,7 @@ This supersedes ADR-0021's "starts it once … starts it again when it disconnec
 
 ## Consequences
 - A helper that keeps its connection but stops working (hung, not dead) is not restarted; nothing watches for that.
-- A helper that exits successfully without a goodbye is started again only by the next window.
+- A helper that exits successfully without a goodbye is started again only by the next window, unless the server
+  dropped its connection (amended 2026-12-10): then it is started again when it ends.
 - `HelperLauncher::launch` takes a `HelperExit` to report on; a launcher that never reports leaves the helper counted
   as running.

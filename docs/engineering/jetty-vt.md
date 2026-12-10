@@ -400,12 +400,13 @@ Both cost about 7 bytes per viewport row per update. Selections are `PosRange`s,
 scrolling, which absolute line numbers did not.
 
 **Queries.** `SelectRange` (text), `Span` (word or line around a position) and `Search` are requests answered
-by the server. Text and search run in chunks of `QUERY_BUDGET_ROWS` (512) rows, and the terminal's lock is taken
-again for every chunk (`query::run_chunked`), so the PTY reader waits for one chunk, never a whole scrollback. A
-`Chunk::More` resumes from the returned position, toward the later endpoint. A span is one engine call. The router
-thread runs the query and waits for it, so a very large scrollback delays other requests to that router; a worker thread is the
-remedy if that ever matters. A position the engine does not know (forged, or evicted) answers empty, `None` or
-`Gone`; a panicking query still answers exactly once.
+by the server. The router hands each to the asking window's session thread, which runs it in steps of at most
+`QUERY_BUDGET_ROWS` (512) rows, taking the terminal's lock again for every step (`jetty-server`'s `query`), so the
+PTY reader waits for one step, never a whole scrollback. A `Chunk::More` resumes from the returned position, toward
+the later endpoint. A span is one engine call. Between steps the session serves the window's other output, so a very
+large scrollback delays only that window's later answers, never the router or another window. A position the engine
+does not know (forged, or evicted) answers empty, `None` or `Gone`; a panicking query still answers exactly once and
+stops that terminal.
 
 **Conversions live in `jetty-term`.** `wire.rs` is the only place that converts between `jetty-protocol` and
 `jetty-vt` types; `jetty-server` and `jetty-ui` never name an engine type, and `jetty-protocol` has no engine
