@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use jetty_core::{Branch, ContextFact, ContextProvider, ContextRetry, GitContext, RepoId};
 
-use parse::{Discovery, HeadRef, parse_head, parse_rev_parse, repo_name};
+use parse::{Discovery, HeadRef, output_lines, parse_head, parse_rev_parse, repo_name};
 use runner::{GitRunner, RunOutcome};
 
 /// After this long a `git` child is killed and reaped.
@@ -162,7 +162,7 @@ impl GitProvider {
         let RunOutcome::Output { code, stdout } = self.runner.run(&key, cwd, &DISCOVER_ARGS) else {
             return Err(self.unknown(&key));
         };
-        if code == 128 && stdout.lines().count() < 4 {
+        if code == 128 && output_lines(&stdout).count() < 4 {
             // Not a repository (or one git refuses, such as another user's):
             // an answer, not a failure.
             tracing::debug!(cwd, "not in a git repository");

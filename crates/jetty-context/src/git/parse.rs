@@ -35,9 +35,10 @@ pub(crate) enum HeadRef {
 /// bare, `true|false` inside a work tree, then the toplevel when inside a
 /// work tree. Exactly those lines and no others: a path holding a newline
 /// shifts the lines, so any other count is not understood. `None` if a flag
-/// is not `true` or `false` or a path is not absolute.
+/// is not `true` or `false` or a path is not absolute. Lines split as
+/// [`output_lines`] does.
 pub(crate) fn parse_rev_parse(stdout: &str) -> Option<Discovery> {
-    let lines: Vec<&str> = stdout.lines().collect();
+    let lines: Vec<&str> = output_lines(stdout).collect();
     let (&[git_dir, common_dir, bare, inside], top) = match lines.as_slice() {
         [a, b, c, d] => (&[*a, *b, *c, *d], None),
         [a, b, c, d, top] => (&[*a, *b, *c, *d], Some(*top)),
@@ -56,6 +57,13 @@ pub(crate) fn parse_rev_parse(stdout: &str) -> Option<Discovery> {
         common_dir,
         worktree: if bare { None } else { worktree },
     })
+}
+
+/// git's output lines: split on `\n` only, without the one empty piece after
+/// the final `\n`. A `\r` stays in its line (`str::lines` would strip it, so
+/// a path ending in `\r` would read as another path).
+pub(crate) fn output_lines(stdout: &str) -> std::str::SplitTerminator<'_, char> {
+    stdout.split_terminator('\n')
 }
 
 fn absolute(line: &str) -> Option<String> {
@@ -167,6 +175,20 @@ mod tests {
         // A work tree flag with no toplevel, or a toplevel with no flag.
         assert_eq!(
             parse_rev_parse("/r/.git\n/r/.git\nfalse\nfalse\n/r\n"),
+            None
+        );
+        // Lines end at `\n` only: a `\r` is part of the line, so a path ending in one is that
+        // path, and a flag followed by one is not a flag. CRLF output is not git's.
+        let cr = parse_rev_parse("/x/foo\r\n/x/foo\r\nfalse\ntrue\n/r\r\n").unwrap();
+        assert_eq!(cr.git_dir, "/x/foo\r");
+        assert_eq!(cr.common_dir, "/x/foo\r");
+        assert_eq!(cr.worktree.as_deref(), Some("/r\r"));
+        assert_eq!(
+            parse_rev_parse("/r/.git\n/r/.git\nfalse\r\ntrue\n/r\n"),
+            None
+        );
+        assert_eq!(
+            parse_rev_parse("/r/.git\r\n/r/.git\r\nfalse\r\ntrue\r\n/r\r\n"),
             None
         );
     }
