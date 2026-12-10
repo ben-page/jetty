@@ -31,7 +31,11 @@ pub(super) fn launch_of(spec: &LaunchSpec) -> Launch {
         agent: spec.agent.as_deref().and_then(|a| {
             AdapterId::new(a)
                 .inspect_err(|_| {
-                    tracing::debug!("launch names an invalid agent id; no launch plan");
+                    // No terminal exists yet and the window is not in hand: the profile names the launch.
+                    tracing::debug!(
+                        profile = spec.profile.as_str(),
+                        "launch names an invalid agent id; no launch plan"
+                    );
                 })
                 .ok()
         }),
