@@ -1725,13 +1725,12 @@ mod tests {
         msgs.extend(client_msgs_since_13());
         msgs.extend(client_msgs_since_14_to_17());
         msgs.extend(client_msgs_since_20());
-        msgs.extend(client_msgs_since_22());
         msgs
     }
 
-    /// Client messages appended in `PROTO_VERSION` 20 and 21.
+    /// Client messages appended in `PROTO_VERSION` 20 and 21, then those of 22.
     fn client_msgs_since_20() -> Vec<ClientMsg> {
-        vec![
+        let mut msgs = vec![
             ClientMsg::AnswerHeld {
                 term: TerminalId(3),
                 run: true,
@@ -1740,7 +1739,9 @@ mod tests {
             ClientMsg::MoveTerminalToNewWindow {
                 term: TerminalId(3),
             },
-        ]
+        ];
+        msgs.extend(client_msgs_since_22());
+        msgs
     }
 
     /// Client messages appended in `PROTO_VERSION` 22.
