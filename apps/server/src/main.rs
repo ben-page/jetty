@@ -122,7 +122,7 @@ fn main() -> anyhow::Result<ExitCode> {
             Ok(hook_client(
                 std::io::stdin(),
                 adapter.first().map(String::as_str),
-                agent_adapters(),
+                agent_adapters,
                 std::env::var_os("JETTY_TERMINAL_ID"),
                 std::env::var_os("JETTY_HOOK_SOCKET"),
             ))
@@ -141,7 +141,8 @@ fn bare_hook_adapter() -> AdapterId {
 }
 
 /// `jetty-server hook [<adapter-id>]`: reads a hook payload from `stdin` (at
-/// most 16 MiB), has the adapter named `adapter` among `adapters` reduce it,
+/// most 16 MiB), has the adapter named `adapter` among those `adapters`
+/// builds reduce it,
 /// and sends `{"terminal":<id>,"adapter":"<adapter-id>","event":{…}}` as one
 /// line to the hook socket after checking the server runs as this user. Runs
 /// before tracing is set up and prints nothing. Always exits 0, so a hook can
@@ -151,7 +152,7 @@ fn bare_hook_adapter() -> AdapterId {
 fn hook_client(
     stdin: impl Read + Send + 'static,
     adapter: Option<&str>,
-    adapters: Vec<Arc<dyn AgentAdapter>>,
+    adapters: impl FnOnce() -> Vec<Arc<dyn AgentAdapter>> + Send + 'static,
     terminal: Option<OsString>,
     socket: Option<OsString>,
 ) -> ExitCode {
@@ -168,7 +169,7 @@ fn hook_client(
     let worker = std::thread::Builder::new()
         .name("hook".to_owned())
         .spawn(move || {
-            send_hook(stdin, &adapters, &id, terminal, Path::new(&socket));
+            send_hook(stdin, adapters, &id, terminal, Path::new(&socket));
             let _ = done_tx.send(());
         });
     if worker.is_ok() {
@@ -181,7 +182,7 @@ fn hook_client(
 /// The hook client's work; `None` wherever it gives up.
 fn send_hook(
     stdin: impl Read,
-    adapters: &[Arc<dyn AgentAdapter>],
+    adapters: impl FnOnce() -> Vec<Arc<dyn AgentAdapter>>,
     id: &AdapterId,
     terminal: u64,
     socket: &Path,
@@ -213,14 +214,16 @@ fn send_hook(
     (&stream).write_all(&line).ok()
 }
 
-/// What the adapter `id` among `adapters` makes of a hook `payload`; `None`
-/// for an unknown adapter, one with no integration, or one that panics.
+/// What the adapter `id` among those `adapters` builds makes of a hook
+/// `payload`; `None` for an unknown adapter, one with no integration, or a
+/// panic while building the list or in an adapter.
 fn reduce_hook(
-    adapters: &[Arc<dyn AgentAdapter>],
+    adapters: impl FnOnce() -> Vec<Arc<dyn AgentAdapter>>,
     id: &AdapterId,
     payload: &[u8],
 ) -> Option<Vec<u8>> {
     catch_unwind(AssertUnwindSafe(|| {
+        let adapters = adapters();
         let adapter = adapters.iter().find(|a| a.id() == *id)?;
         adapter.integration()?.reduce_hook(payload)
     }))
@@ -737,7 +740,7 @@ mod tests {
         hook_client(
             Cursor::new(stdin.as_bytes().to_vec()),
             adapter,
-            adapters,
+            move || adapters,
             Some("5".into()),
             Some(socket.as_os_str().to_owned()),
         )
@@ -832,7 +835,7 @@ mod tests {
             hook_client(
                 Cursor::new(PAYLOAD.as_bytes().to_vec()),
                 None,
-                registered(),
+                registered,
                 None,
                 None
             ),
@@ -851,7 +854,7 @@ mod tests {
                 hook_client(
                     Cursor::new(stdin.as_bytes().to_vec()),
                     None,
-                    registered(),
+                    registered,
                     terminal.map(Into::into),
                     socket
                 ),
@@ -936,6 +939,24 @@ mod tests {
         assert_sent_nothing(&listener, &path);
     }
 
+    /// The adapter list is built under the same guard: a panic while building it
+    /// (an adapter's constructor) also exits 0 and sends nothing.
+    #[test]
+    fn hook_client_survives_a_panic_building_the_adapters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        let exit = hook_client(
+            Cursor::new(PAYLOAD.as_bytes().to_vec()),
+            None,
+            || -> Vec<Arc<dyn AgentAdapter>> { panic!("a panicking adapter constructor") },
+            Some("5".into()),
+            Some(path.as_os_str().to_owned()),
+        );
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert_sent_nothing(&listener, &path);
+    }
+
     /// The id is part of the line's size: an event that would fit only without it is dropped
     /// whole, never cut.
     #[test]
@@ -1011,7 +1032,7 @@ mod tests {
             hook_client(
                 Endless(rx),
                 None,
-                registered(),
+                registered,
                 Some("5".into()),
                 Some(path.into_os_string())
             ),

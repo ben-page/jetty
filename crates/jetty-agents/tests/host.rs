@@ -991,7 +991,8 @@ fn a_hook_line_without_an_id_is_still_delivered() {
     let fx = fixture();
     let socket = fx.dir.path().join("hooks.sock");
     let h = hook_host(&fx, &socket, SHORT);
-    // The line a global hook installed before hook commands named their adapter still sends.
+    // The line a hook client from a build before lines named their adapter sends (an older
+    // `jetty-server` at another path).
     send_line(&socket, &hook_line(1, "s-bare"));
     assert_eq!(sessions_through(&h, "s-bare"), ["s-bare"]);
 }

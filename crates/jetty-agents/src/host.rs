@@ -486,8 +486,8 @@ impl HostThread {
     }
 
     /// A hook event for `terminal`: it reaches the terminal's monitor only if the line names
-    /// that monitor's adapter, or names none (a global hook written before hook commands named
-    /// their adapter).
+    /// that monitor's adapter, or names none (a hook client from a build before lines named their
+    /// adapter).
     fn on_hook(&mut self, terminal: TerminalId, adapter: Option<&AdapterId>, json: Vec<u8>) {
         if let Some(id) = adapter {
             let ours = self

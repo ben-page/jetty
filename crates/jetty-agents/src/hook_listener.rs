@@ -184,8 +184,8 @@ fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
 }
 
 /// `{"terminal":<u64>,"adapter":"<id>","event":{…}}` as the terminal, the adapter and the
-/// event's JSON. A line with no `adapter` names none (the bare `hook` of a global hook written
-/// before hook commands named their adapter); one whose `adapter` is not a valid id is refused.
+/// event's JSON. A line with no `adapter` names none (a hook client from a build before lines
+/// named their adapter); one whose `adapter` is not a valid id is refused.
 fn parse_line(line: &[u8]) -> Option<(TerminalId, Option<AdapterId>, Vec<u8>)> {
     let v: Value = serde_json::from_slice(line).ok()?;
     let terminal = v.get("terminal")?.as_u64()?;
