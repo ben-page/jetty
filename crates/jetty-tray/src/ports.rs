@@ -1,6 +1,6 @@
-//! The ports the service drives: the notification service, the tray icon and the settings file and the hints record. They speak the
-//! tray's own types (`model.rs`). Their implementations on Jetty's own D-Bus client are in `dbus.rs`; the binary
-//! supplies the settings writer and the hints store.
+//! The ports the service drives: the notification service, the tray icon, the settings file, the hints record and
+//! the record of the notifications on screen. They speak the tray's own types (`model.rs`). Their implementations on
+//! Jetty's own D-Bus client are in `dbus.rs`; the binary supplies the settings writer and the hints and shown stores.
 
 use crossbeam_channel::Receiver;
 
@@ -87,6 +87,24 @@ pub trait HintStore: Send {
     /// # Errors
     /// The record could not be written.
     fn save(&self, hints: Hints) -> Result<(), TrayError>;
+}
+
+/// Keeps the record of the notifications on screen ([`ShownRecord`](crate::ShownRecord)), so a helper that ended
+/// abnormally leaves the next one the ids to close.
+///
+/// Contract: `load` is called where the record is made, `save` on the thread of the notifier call (the notification
+/// worker's) or the [`ShownRecord::forget`](crate::ShownRecord::forget) that changed it, one call at a time (under
+/// the record's lock); each reads or replaces a small local file and returns.
+pub trait ShownStore: Send {
+    /// The notifications recorded, each its id and the server that gave it, oldest first; empty when there is no
+    /// record or it cannot be read.
+    fn load(&self) -> Vec<(u32, String)>;
+
+    /// Records `shown` (oldest first) as the notifications on screen.
+    ///
+    /// # Errors
+    /// The record could not be written.
+    fn save(&self, shown: &[(u32, String)]) -> Result<(), TrayError>;
 }
 
 /// Starts the tray icon or the notification client on demand (the bus lives in the composition root).

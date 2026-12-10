@@ -6,7 +6,8 @@
 //! the server connection ([`connect_tray`]), the service loop ([`TrayService`]) and its ports (`Notifier`,
 //! `TrayIcon`, [`Launcher`], [`ConfigWriter`]), all in the tray's own types (`TrayModel`, `Notification`
 //! and the events), with their implementations on Jetty's own D-Bus client (`dbus.rs`, the one place that
-//! converts to `jetty-dbus` types), the desktop-services check and the record of hints given.
+//! converts to `jetty-dbus` types), the desktop-services check, the record of hints given and the record of the
+//! notifications on screen (`shown`), which the next helper closes.
 //!
 //! The server never depends on this crate (nor on `jetty-dbus`); only the `apps/tray` binary does.
 
@@ -22,6 +23,7 @@ mod ports;
 mod service;
 mod services_check;
 mod settings_notice;
+mod shown;
 
 pub use conn::{ReadEnd, connect_tray};
 pub use dbus::SniTray;
@@ -29,10 +31,11 @@ pub use hints::{FileHints, Hints};
 pub use launch::{Launch, Launcher};
 pub use menu::{MenuState, tray_model};
 pub use model::{NotificationEvent, TrayEvent};
-pub use ports::{ConfigWriter, HintStore, NotificationClient, Starter};
+pub use ports::{ConfigWriter, HintStore, NotificationClient, ShownStore, Starter};
 pub use service::{Ended, Inputs, TrayService};
 pub use services_check::{ServiceCheck, check_services};
 pub use settings_notice::SettingsError;
+pub use shown::{FileShown, RecordingNotifier, ShownRecord};
 
 /// Everything that can go wrong in the helper.
 #[derive(Debug, thiserror::Error)]
