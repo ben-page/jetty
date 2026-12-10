@@ -312,7 +312,8 @@ fn read_head(git_dir: &str) -> Option<Vec<u8>> {
     if !std::fs::metadata(&path).ok()?.is_file() {
         return None;
     }
-    // One non-blocking open (never waits), then a check of the open file, which closes the race.
+    // One non-blocking open (never waits), then a check of the open file: it narrows the window
+    // after the check above and guards what is read (a file swapped in is checked again).
     let file = jetty_platform::open_read_nonblocking(&path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
