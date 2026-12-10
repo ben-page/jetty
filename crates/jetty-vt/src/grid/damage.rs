@@ -56,8 +56,8 @@ impl Damage {
         self.full = true;
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 04"))]
     /// Whether nothing is marked.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         !self.full && self.bits.iter().all(|&word| word == 0)
     }

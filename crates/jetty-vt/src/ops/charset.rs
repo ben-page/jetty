@@ -13,7 +13,7 @@ pub(crate) fn shift_in(ctx: &mut Ctx<'_>) {
     ctx.screen().charsets.invoke_into_gl(0);
 }
 
-/// Designates `set` as G`slot`, a slot in 0..=3.
+/// Designates `set` as G`slot`, a slot in 0..=1.
 pub(crate) fn designate(ctx: &mut Ctx<'_>, slot: usize, set: Charset) {
     ctx.screen().charsets.designate(slot, set);
 }

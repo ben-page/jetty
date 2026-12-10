@@ -116,15 +116,6 @@ fn truncate_clamps_the_cursor_and_blanks_a_split_wide_char() {
     assert_eq!(cursor_after, cursor(0, 4));
 }
 
-#[test]
-fn truncate_cuts_history_rows_and_keeps_numbering_whole() {
-    let mut grid = grid(6, 2, 10, &["abcdef+", "ghijkl", "m"]);
-    let _ = grid.resize_cols(4, ColumnResize::Truncate, cursor(1, 0));
-    assert_eq!(history_text(&grid), ["abcd"]);
-    assert_eq!(screen_text(&grid), ["ghij", "m"]);
-    check_invariants(&grid);
-}
-
 fn reflow(grid: &mut Grid, cols: u16, at: GridCursor) -> GridCursor {
     let cursor = grid.resize_cols(cols, ColumnResize::Reflow, at);
     check_invariants(grid);

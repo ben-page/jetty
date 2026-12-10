@@ -5,7 +5,6 @@ use super::StyleId;
 const CHAR_MASK: u32 = 0x1F_FFFF;
 const KIND_SHIFT: u32 = 21;
 const KIND_MASK: u32 = 0b11 << KIND_SHIFT;
-const PROTECTED: u32 = 1 << 23;
 const EXTRAS: u32 = 1 << 24;
 const TAB_START: u32 = 1 << 25;
 
@@ -40,8 +39,8 @@ impl CellKind {
 
 /// One screen position: a character, its style and a few flags, in eight bytes.
 ///
-/// The character takes bits 0-20 of the word, the [`CellKind`] bits 21-22, then flags for protected (DECSCA), zero-width
-/// marks held by the row, and tab start. Soft wrap is a row property, not a cell flag.
+/// The character takes bits 0-20 of the word, the [`CellKind`] bits 21-22, then flags for zero-width marks held by
+/// the row and tab start. Soft wrap is a row property, not a cell flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     word: u32,
@@ -84,12 +83,6 @@ impl Cell {
         matches!(self.kind(), CellKind::Spacer | CellKind::LeadingSpacer)
     }
 
-    /// Whether selective erase must spare the cell (DECSCA).
-    #[must_use]
-    pub fn is_protected(self) -> bool {
-        self.word & PROTECTED != 0
-    }
-
     /// Whether the row holds zero-width marks for the cell.
     #[must_use]
     pub fn has_extras(self) -> bool {
@@ -123,12 +116,6 @@ impl Cell {
         self.with_flag(EXTRAS, on)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
-    #[must_use]
-    pub(crate) fn with_protected(self, on: bool) -> Self {
-        self.with_flag(PROTECTED, on)
-    }
-
     #[must_use]
     pub(crate) fn with_tab_start(self, on: bool) -> Self {
         self.with_flag(TAB_START, on)
@@ -157,26 +144,20 @@ mod tests {
                 let style = StyleId(u32::MAX);
                 let plain = Cell::new(ch, style).with_kind(kind);
                 assert_eq!((plain.ch(), plain.style(), plain.kind()), (ch, style, kind));
-                assert!(!plain.has_extras() && !plain.is_protected() && !plain.is_tab_start());
+                assert!(!plain.has_extras() && !plain.is_tab_start());
 
-                let flagged = plain
-                    .with_extras(true)
-                    .with_protected(true)
-                    .with_tab_start(true);
+                let flagged = plain.with_extras(true).with_tab_start(true);
                 assert_eq!(
                     (flagged.ch(), flagged.style(), flagged.kind()),
                     (ch, style, kind)
                 );
-                assert!(flagged.has_extras() && flagged.is_protected() && flagged.is_tab_start());
+                assert!(flagged.has_extras() && flagged.is_tab_start());
                 assert_eq!(
                     flagged.is_spacer(),
                     matches!(kind, CellKind::Spacer | CellKind::LeadingSpacer)
                 );
 
-                let cleared = flagged
-                    .with_extras(false)
-                    .with_protected(false)
-                    .with_tab_start(false);
+                let cleared = flagged.with_extras(false).with_tab_start(false);
                 assert_eq!(cleared, plain);
             }
         }

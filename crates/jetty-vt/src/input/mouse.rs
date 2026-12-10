@@ -49,11 +49,19 @@ pub enum MouseButton {
     /// The wheel turned down.
     WheelDown,
     /// The wheel turned left.
+    ///
+    /// No product code names this yet, and no open issue wants it: it completes the mouse protocol's button set.
     WheelLeft,
     /// The wheel turned right.
+    ///
+    /// No product code names this yet, and no open issue wants it: it completes the mouse protocol's button set.
     WheelRight,
     /// The back button.
+    ///
+    /// No product code names this yet, and no open issue wants it: it completes the mouse protocol's button set.
     Back,
     /// The forward button.
+    ///
+    /// No product code names this yet, and no open issue wants it: it completes the mouse protocol's button set.
     Forward,
 }

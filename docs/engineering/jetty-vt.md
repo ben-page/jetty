@@ -93,7 +93,7 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
   byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
 - **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell
   rings. This is a special case in the `Put` arm (`parser/mod.rs`), not a table entry, because the table packs an
-  action and a next state into one byte, 4 bits each, and its 16 actions already use every value.
+  action and a next state into one byte, 4 bits each, and its 15 actions leave one of the 16 values free.
 
 ## Contracts and stubs
 

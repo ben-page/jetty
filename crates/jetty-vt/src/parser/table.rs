@@ -54,8 +54,6 @@ pub(super) enum Action {
     Ignore,
     /// Run a C0 control.
     Execute,
-    /// Print a printable ASCII byte.
-    Print,
     /// Feed the UTF-8 decoder.
     Utf8,
     /// Keep an intermediate byte.
@@ -83,10 +81,9 @@ pub(super) enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 15] = [
         Self::Ignore,
         Self::Execute,
-        Self::Print,
         Self::Utf8,
         Self::Collect,
         Self::Param,
@@ -171,7 +168,7 @@ const fn ground_and_escape(t: &mut Table) {
     use State as S;
 
     set(t, S::Ground, (0x00, 0x1F), A::Execute, S::Ground);
-    set(t, S::Ground, (0x20, 0x7E), A::Print,   S::Ground);
+    set(t, S::Ground, (0x20, 0x7E), A::Utf8,    S::Ground);
     set(t, S::Ground, (0x80, 0xFF), A::Utf8,    S::Ground);
 
     set(t, S::Escape, (0x00, 0x1F), A::Execute,     S::Escape);

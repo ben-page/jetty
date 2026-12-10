@@ -178,9 +178,11 @@ impl Grid {
     /// Cuts or pads every row at `cols` and clamps the cursor.
     fn truncate_cols(&mut self, cols: u16, cursor: GridCursor) -> GridCursor {
         let width = usize::from(cols);
-        let cut = |row: &mut Row| cut_row(row, width);
-        self.history.edit_rows(cut);
-        self.rows.iter_mut().for_each(cut);
+        debug_assert!(
+            self.history.is_empty(),
+            "truncating columns needs an empty history: only the alternate grid does it"
+        );
+        self.rows.iter_mut().for_each(|row| cut_row(row, width));
         let logical = cursor.col + u16::from(cursor.pending_wrap);
         if logical < cols {
             GridCursor {

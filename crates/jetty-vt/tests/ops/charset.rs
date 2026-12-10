@@ -29,3 +29,13 @@ fn charset_controls_keep_pending_wrap() {
     let terminal = run(5, 2, b"abcde\x0e\x0f\x1b(0\x1b(BX");
     assert_eq!(text(&terminal, 1), "X");
 }
+
+#[test]
+fn designating_g2_or_g3_changes_nothing() {
+    let terminal = run(10, 1, b"\x1b*0\x1b+0q");
+    assert_eq!(text(&terminal, 0), "q");
+
+    // DECSC then DECRC keeps G0 (graphics), G1 (ASCII) and GL (G0) through a G2 and G3 designation.
+    let terminal = run(10, 1, b"\x1b(0\x1b*0\x1b+0\x1b7\x1b(B\x1b8q\x0eq");
+    assert_eq!(text(&terminal, 0), "─q");
+}

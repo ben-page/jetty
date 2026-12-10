@@ -28,7 +28,6 @@ pub(crate) struct Params {
     /// Bit `i` is set when value `i` begins a parameter (not a sub-parameter).
     starts: u32,
     len: u8,
-    overflowed: bool,
     open: Open,
     /// Whether the next value begins a parameter.
     next_starts: bool,
@@ -43,7 +42,6 @@ impl Params {
             values: [0; MAX_PARAMS],
             starts: 0,
             len: 0,
-            overflowed: false,
             open: Open::Closed,
             next_starts: true,
             dangling: false,
@@ -84,13 +82,6 @@ impl Params {
         }
         self.open = Open::Closed;
         self.dangling = false;
-    }
-
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan 02"))]
-    /// Whether any value was dropped for lack of room.
-    #[must_use]
-    pub(crate) const fn overflowed(&self) -> bool {
-        self.overflowed
     }
 
     /// The number of parameters; `CSI r` has 0, `CSI ;5r` has 2.
@@ -152,7 +143,6 @@ impl Params {
     fn open_value(&mut self) {
         self.dangling = false;
         if usize::from(self.len) == MAX_PARAMS {
-            self.overflowed = true;
             self.open = Open::Dropped;
         } else {
             if self.next_starts {
@@ -235,8 +225,7 @@ mod tests {
     fn values_past_32_are_dropped() {
         let params = parse(&["1"; 33].join(";"));
         assert_eq!(params.len(), 32);
-        assert!(params.overflowed());
-        assert!(!parse(&["1"; 32].join(";")).overflowed());
+        assert_eq!(parse(&["1"; 32].join(";")).len(), 32);
     }
 
     #[test]
@@ -244,7 +233,6 @@ mod tests {
         let params = parse(&format!("{}2004", "1;".repeat(32)));
         assert_eq!(params.len(), 32);
         assert_eq!(params.value(31), 1);
-        assert!(params.overflowed());
     }
 
     #[test]
@@ -252,6 +240,5 @@ mod tests {
         let mut params = parse("1;2:3");
         params.clear();
         assert!(params.is_empty());
-        assert!(!params.overflowed());
     }
 }

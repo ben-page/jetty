@@ -85,12 +85,16 @@ impl Row {
     }
 
     /// The shell marks that start on this row.
+    ///
+    /// No product code calls this yet; prompt navigation (#62) and command blocks (#115) will.
     #[must_use]
     pub fn marks(&self) -> MarkKinds {
         self.marks
     }
 
     /// The exit status of a `COMMAND_END` mark on this row.
+    ///
+    /// No product code calls this yet; command blocks (#115) will show it, and failed-only filtering needs it.
     #[must_use]
     pub fn exit_status(&self) -> Option<i32> {
         self.extras.as_ref().and_then(|extras| extras.exit_status)

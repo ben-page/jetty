@@ -71,8 +71,6 @@ pub struct Identity {
     pub da2_kind: u16,
     /// The firmware version in the secondary device attributes reply.
     pub da2_version: u32,
-    /// The text of the `XTVERSION` reply.
-    pub xtversion: String,
 }
 
 impl Default for Identity {
@@ -81,7 +79,6 @@ impl Default for Identity {
             da1: vec![62, 22],
             da2_kind: 1,
             da2_version: 0,
-            xtversion: "jetty-vt".to_owned(),
         }
     }
 }
@@ -94,8 +91,6 @@ pub enum ReplyKind {
     PrimaryAttributes,
     /// Secondary device attributes (`CSI > c`).
     SecondaryAttributes,
-    /// The terminal's name and version (`XTVERSION`).
-    Version,
     /// The terminal's status (`DSR 5`).
     Status,
     /// The cursor position (`DSR 6`).
@@ -110,10 +105,9 @@ pub enum ReplyKind {
 
 impl ReplyKind {
     /// Every kind, in declaration order.
-    pub const ALL: [ReplyKind; 8] = [
+    pub const ALL: [ReplyKind; 7] = [
         Self::PrimaryAttributes,
         Self::SecondaryAttributes,
-        Self::Version,
         Self::Status,
         Self::CursorPosition,
         Self::ModeReport,
@@ -127,7 +121,6 @@ impl ReplyKind {
         match self {
             Self::PrimaryAttributes => "primary-attributes",
             Self::SecondaryAttributes => "secondary-attributes",
-            Self::Version => "version",
             Self::Status => "status",
             Self::CursorPosition => "cursor-position",
             Self::ModeReport => "mode-report",
@@ -149,8 +142,8 @@ impl ReplyKinds {
     /// No replies at all.
     pub const NONE: Self = Self(0);
 
-    /// Every reply except [`ReplyKind::Version`].
-    pub const V1_DEFAULT: Self = Self(Self::all().0 & !ReplyKind::Version.bit());
+    /// Every reply.
+    pub const V1_DEFAULT: Self = Self::all();
 
     const fn all() -> Self {
         Self((1 << ReplyKind::ALL.len()) - 1)
@@ -209,7 +202,7 @@ mod tests {
         assert_eq!(config.scrollback, 10_000);
         assert_eq!(config.identity.da1, [62, 22]);
         assert!(config.replies.contains(ReplyKind::Status));
-        assert!(!config.replies.contains(ReplyKind::Version));
+        assert_eq!(config.replies, ReplyKinds::V1_DEFAULT);
         assert!(config.features.kitty_keyboard);
     }
 
@@ -225,9 +218,9 @@ mod tests {
                 .contains(ReplyKind::Status)
         );
         assert!(
-            ReplyKinds::V1_DEFAULT
-                .with(ReplyKind::Version)
-                .contains(ReplyKind::Version)
+            ReplyKind::ALL
+                .iter()
+                .all(|kind| ReplyKinds::V1_DEFAULT.contains(*kind))
         );
     }
 
@@ -238,7 +231,6 @@ mod tests {
             [
                 "primary-attributes",
                 "secondary-attributes",
-                "version",
                 "status",
                 "cursor-position",
                 "mode-report",

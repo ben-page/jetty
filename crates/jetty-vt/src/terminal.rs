@@ -308,6 +308,8 @@ impl Terminal {
 
     /// The nearest prompt from `from` in `direction`.
     ///
+    /// No product code calls this yet, only `tools/vt-diff`; prompt navigation (#62) will.
+    ///
     /// # Errors
     ///
     /// [`QueryError`] when `from` is stale or on the other screen.
@@ -320,6 +322,9 @@ impl Terminal {
     }
 
     /// The output of the command that holds `at`.
+    ///
+    /// No product code calls this yet, only `tools/vt-diff`; selecting and copying a command's output (#62) and
+    /// command blocks (#115) will.
     ///
     /// # Errors
     ///

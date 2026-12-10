@@ -1,4 +1,4 @@
-//! `Charsets`: the four designated character sets and which one is in GL.
+//! `Charsets`: the two designated character sets (G0 and G1) and which one is in GL.
 
 /// A character set a screen can designate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,10 +10,10 @@ pub(crate) enum Charset {
     DecSpecialGraphics,
 }
 
-/// The designations G0 to G3 and the index of the one invoked into GL.
+/// The designations G0 and G1 and the index of the one invoked into GL. G2 and G3 are not kept: nothing invokes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Charsets {
-    pub(crate) g: [Charset; 4],
+    pub(crate) g: [Charset; 2],
     pub(crate) gl: u8,
 }
 
@@ -45,7 +45,7 @@ impl Charsets {
             .unwrap_or(c)
     }
 
-    /// Designates `set` as G`slot`; a slot past G3 is ignored.
+    /// Designates `set` as G`slot`; a slot past G1 is ignored.
     pub(crate) fn designate(&mut self, slot: usize, set: Charset) {
         if let Some(entry) = self.g.get_mut(slot) {
             *entry = set;

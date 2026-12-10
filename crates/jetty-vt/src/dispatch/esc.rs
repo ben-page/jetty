@@ -4,7 +4,8 @@ use super::modes;
 use crate::ops::{Ctx, charset, cursor, edit, reply, reset, scroll, tabs};
 use crate::state::{Charset, Keypad};
 
-/// Routes `ESC <intermediates> <byte>`. `ESC \` and `ESC SP F` do nothing on purpose; the unused `Fe` forms and
+/// Routes `ESC <intermediates> <byte>`. `ESC \`, `ESC SP F` and the G2 and G3 designations (`ESC *` and `ESC +`: no
+/// control invokes them) do nothing on purpose; the unused `Fe` forms and
 /// everything unknown are consumed.
 pub(super) fn dispatch(ctx: &mut Ctx<'_>, intermediates: &[u8], byte: u8) {
     match (intermediates, byte) {
@@ -19,7 +20,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, intermediates: &[u8], byte: u8) {
         ([], b'c') => reset::full_reset(ctx),
         ([], b'=') => modes::set_keypad(ctx, Keypad::Application),
         ([], b'>') => modes::set_keypad(ctx, Keypad::Numeric),
-        ([designator @ (b'(' | b')' | b'*' | b'+')], set) => {
+        ([designator @ (b'(' | b')')], set) => {
             if let Some(set) = charset_of(set) {
                 charset::designate(ctx, usize::from(designator - b'('), set);
             }

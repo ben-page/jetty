@@ -11,7 +11,7 @@ mod style;
 pub(crate) mod testing;
 
 use std::mem;
-use std::ops::{Range, RangeInclusive};
+use std::ops::RangeInclusive;
 
 pub use cell::{Cell, CellKind};
 pub use damage::DamageReport;
@@ -96,12 +96,6 @@ impl Grid {
     /// Sets the tab-start bit of a cell. The bit is invisible, so the row is not damaged.
     pub(crate) fn set_tab_start(&mut self, row: u16, col: usize) {
         self.rows[usize::from(row)].set_tab_start(col);
-    }
-
-    #[expect(dead_code, reason = "used by plan 02")]
-    /// Marks `rows` damaged.
-    pub(crate) fn mark_rows(&mut self, rows: Range<u16>) {
-        self.damage.mark_range(rows);
     }
 
     /// Marks every row damaged.

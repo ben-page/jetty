@@ -110,26 +110,6 @@ impl History {
         Some(row)
     }
 
-    /// Applies `edit` to every held row, then renumbers the rows from the first one's start: an edit that changes
-    /// how many cells a wrapping row holds moves the starts of the rows after it.
-    pub(in crate::grid) fn edit_rows(&mut self, edit: impl FnMut(&mut Row)) {
-        let Some(first) = self.row_start(0) else {
-            return;
-        };
-        self.rows.iter_mut().for_each(edit);
-        let mut next = first;
-        let starts: Vec<LineOffset> = self
-            .rows
-            .iter()
-            .map(|row| {
-                let start = next;
-                next = start.after(row);
-                start
-            })
-            .collect();
-        self.lines.rebuild(&starts, next);
-    }
-
     /// Makes live row 0 start a new line, for a row move that replaced it: the newest held row, if it wraps, ends
     /// its line ([`Row::end_line`]), and the live start moves to the next line number. Held rows keep their starts,
     /// and no number is reused.

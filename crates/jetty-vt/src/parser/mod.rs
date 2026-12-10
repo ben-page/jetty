@@ -173,7 +173,6 @@ impl Parser {
             match transition.action() {
                 table::Action::Ignore => {}
                 table::Action::Execute => performer.execute(byte),
-                table::Action::Print => performer.print_ascii(std::slice::from_ref(&byte)),
                 table::Action::Utf8 => self.utf8_byte(byte, performer),
                 table::Action::Collect => self.intermediates.push(byte),
                 table::Action::Param => self.params.digit(byte - b'0'),
