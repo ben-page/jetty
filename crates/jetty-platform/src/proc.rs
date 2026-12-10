@@ -390,6 +390,14 @@ pub fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// The status change time of a file as (seconds, nanoseconds): an in-place rewrite moves it even
+/// when the modification time was set back.
+#[must_use]
+pub fn file_change_time(meta: &std::fs::Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ctime(), meta.ctime_nsec())
+}
+
 /// Creates `path` and any missing parents; directories created get mode 0700.
 ///
 /// # Errors
@@ -487,6 +495,19 @@ mod tests {
             create_new_private_file(&link).is_err(),
             "never follows a symlink"
         );
+    }
+
+    #[test]
+    fn file_change_time_moves_when_the_file_is_rewritten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"a").expect("write");
+        let before = file_change_time(&std::fs::metadata(&path).expect("metadata"));
+        assert_ne!(before, (0, 0));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, b"b").expect("rewrite");
+        let after = file_change_time(&std::fs::metadata(&path).expect("metadata"));
+        assert!(after > before, "{before:?} then {after:?}");
     }
 
     #[test]

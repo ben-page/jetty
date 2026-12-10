@@ -5,13 +5,12 @@
 
 use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jetty_core::agent::{AgentIntegration, IntegrationError};
-use jetty_platform::{create_new_private_file, file_identity};
+use jetty_platform::{create_new_private_file, file_change_time, file_identity};
 
 use crate::files::{MAX_READ, Symlink, open_regular, read_capped, read_regular};
 use crate::host::guarded;
@@ -103,7 +102,7 @@ impl Stamp {
             id: file_identity(meta),
             len: meta.len(),
             modified: meta.modified().ok(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
+            changed: file_change_time(meta),
         }
     }
 }
@@ -210,7 +209,7 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
 }
 
 /// Fails unless `target` is still what was read: absent if it was absent, otherwise the same
-/// regular file (identity, size, modification time). A symlink swapped in is not a regular file.
+/// regular file (identity, size, modification and change time). A symlink swapped in is not a regular file.
 /// A change between this check and the rename cannot be seen; the read-back catches what it can.
 fn still_the_one_read(target: &Path, original: Option<&Original>) -> Result<(), WriteError> {
     let now = fs::symlink_metadata(target);
