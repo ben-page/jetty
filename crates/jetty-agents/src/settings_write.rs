@@ -3,14 +3,14 @@
 //! Runs only after the user chose Add in the consent dialog. The file is never left half
 //! written: the new contents go to a temp file beside it, synced, then renamed over it.
 
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jetty_core::agent::{AgentIntegration, IntegrationError};
-use jetty_platform::create_new_private_file;
+use jetty_platform::{create_new_private_file, file_identity};
 
 use crate::files::{MAX_READ, Symlink, open_regular, read_capped, read_regular};
 use crate::host::guarded;
@@ -36,6 +36,10 @@ pub(crate) enum WriteError {
     /// The adapter panicked; nothing was written.
     #[error("the adapter failed while preparing the change")]
     AdapterPanicked,
+    /// The file is no longer the one Jetty read (changed, replaced, deleted, created or swapped
+    /// for a symlink); nothing was written.
+    #[error("{0} changed while Jetty prepared the change; nothing was written")]
+    ChangedSinceRead(PathBuf),
     /// The backup could not be written.
     #[error("cannot back up {path}: {source}")]
     Backup {
@@ -79,6 +83,34 @@ pub(crate) enum AfterFailedVerify {
     LeftAsIs,
 }
 
+/// How many `<file>.jetty-backup-<secs>` files stay after a good write.
+const BACKUPS_KEPT: usize = 3;
+
+/// What identifies the file Jetty read: which file it was, how big and when last written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    id: (u64, u64),
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(meta: &Metadata) -> Self {
+        Self {
+            id: file_identity(meta),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
+
+/// The settings file as Jetty read it.
+struct Original {
+    bytes: Vec<u8>,
+    perms: Permissions,
+    stamp: Stamp,
+}
+
 /// What to do with a settings file that failed its read-back check, given whether it existed
 /// before Jetty wrote it, what it holds now (`None`: unreadable or gone) and what Jetty wrote.
 /// Only a file still holding Jetty's own bytes is touched: anything else is another writer's.
@@ -104,7 +136,8 @@ enum Undo {
 /// go to `<target>.jetty-backup-<unix seconds>` first. The new contents keep the original's mode
 /// (a new file gets 0600), and are read back and checked with
 /// [`integration_present`](AgentIntegration::integration_present). A file that already has the
-/// integration is left as it is.
+/// integration is left as it is. The file is checked again just before the rename, and after a
+/// good write only the newest three backups stay.
 ///
 /// # Errors
 /// [`WriteError`]. The original file is unchanged, except after a failed read-back: a file still
@@ -114,19 +147,22 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
     let target = resolve(path)?;
     let original = read_original(&target)?;
     let new = guarded("apply integration", || {
-        integration.apply_integration(original.as_ref().map(|(b, _)| b.as_slice()))
+        integration.apply_integration(original.as_ref().map(|o| o.bytes.as_slice()))
     })
     .ok_or(WriteError::AdapterPanicked)??;
-    if original.as_ref().is_some_and(|(b, _)| *b == new) {
+    if original.as_ref().is_some_and(|o| o.bytes == new) {
         return Ok(());
     }
-    if let Some((bytes, _)) = &original {
-        write_backup(&target, bytes).map_err(|source| WriteError::Backup {
+    // Checked before the backup (a refused write leaves none) and again before the rename.
+    still_the_one_read(&target, original.as_ref())?;
+    if let Some(o) = &original {
+        write_backup(&target, &o.bytes).map_err(|source| WriteError::Backup {
             path: target.clone(),
             source,
         })?;
     }
-    let perms = original.as_ref().map(|(_, p)| p.clone());
+    still_the_one_read(&target, original.as_ref())?;
+    let perms = original.as_ref().map(|o| o.perms.clone());
     replace(&target, &new, perms.clone()).map_err(|source| WriteError::Write {
         path: target.clone(),
         source,
@@ -137,13 +173,14 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
         integration.integration_present(reread.as_deref())
     }) == Some(true)
     {
+        prune_backups(&target);
         return Ok(());
     }
     let after = match (
         after_failed_verify(original.is_some(), reread.as_deref(), &new),
         &original,
     ) {
-        (Undo::Restore, Some((bytes, _))) => match replace(&target, bytes, perms) {
+        (Undo::Restore, Some(o)) => match replace(&target, &o.bytes, perms) {
             Ok(()) => AfterFailedVerify::Restored,
             Err(e) => {
                 tracing::error!(path = %target.display(), error = %e, "could not restore the settings file; its backup is beside it");
@@ -165,6 +202,59 @@ pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(
     })
 }
 
+/// Fails unless `target` is still what was read: absent if it was absent, otherwise the same
+/// regular file (identity, size, modification time). A symlink swapped in is not a regular file.
+/// A change between this check and the rename cannot be seen; the read-back catches what it can.
+fn still_the_one_read(target: &Path, original: Option<&Original>) -> Result<(), WriteError> {
+    let now = fs::symlink_metadata(target);
+    let same = match (&now, original) {
+        (Err(e), None) => e.kind() == io::ErrorKind::NotFound,
+        (Ok(m), Some(o)) => m.is_file() && Stamp::of(m) == o.stamp,
+        _ => false,
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(WriteError::ChangedSinceRead(target.to_path_buf()))
+    }
+}
+
+/// Deletes all but the newest [`BACKUPS_KEPT`] of `target`'s backups. Only regular files named
+/// exactly `<file name>.jetty-backup-<ASCII digits>` in its folder count or are touched; the
+/// newest has the largest number. A failure is logged: the write itself was good.
+fn prune_backups(target: &Path) {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let prefix = format!("{name}.jetty-backup-");
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(path = %dir.display(), error = %e, "could not list old settings backups");
+            return;
+        }
+    };
+    let mut found: Vec<(u128, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let file_name = e.file_name();
+            let digits = file_name.to_str()?.strip_prefix(&prefix)?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some((digits.parse().ok()?, e.path()))
+        })
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, old) in found.into_iter().skip(BACKUPS_KEPT) {
+        if let Err(e) = fs::remove_file(&old) {
+            tracing::warn!(path = %old.display(), error = %e, "could not delete an old settings backup");
+        }
+    }
+}
+
 /// The file to write: `path`, or its symlink's final target.
 fn resolve(path: &Path) -> Result<PathBuf, WriteError> {
     let read_err = |source| WriteError::Read {
@@ -179,9 +269,9 @@ fn resolve(path: &Path) -> Result<PathBuf, WriteError> {
     }
 }
 
-/// The target's bytes and mode, or `None` when it does not exist. Opened once, without waiting
+/// The target's bytes, mode and stamp, or `None` when it does not exist. Opened once, without waiting
 /// on a FIFO, and checked through that open file.
-fn read_original(target: &Path) -> Result<Option<(Vec<u8>, Permissions)>, WriteError> {
+fn read_original(target: &Path) -> Result<Option<Original>, WriteError> {
     let read_err = |source| WriteError::Read {
         path: target.to_path_buf(),
         source,
@@ -198,7 +288,11 @@ fn read_original(target: &Path) -> Result<Option<(Vec<u8>, Permissions)>, WriteE
         return Err(WriteError::NotAFile(target.to_path_buf()));
     }
     let bytes = read_capped(file).map_err(read_err)?;
-    Ok(Some((bytes, meta.permissions())))
+    Ok(Some(Original {
+        bytes,
+        perms: meta.permissions(),
+        stamp: Stamp::of(&meta),
+    }))
 }
 
 /// `path` with `suffix` appended to its file name.
