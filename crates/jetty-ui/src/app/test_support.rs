@@ -43,6 +43,11 @@
 //! a double click; [`ClientApp::pass`] and [`ClientApp::hover`] take their own
 //! time, which must stay ahead of it.
 //!
+//! [`ClientApp::hover_with`] runs a frame with modifiers held (Ctrl arms a
+//! link) and returns the cursor it set. The link worker runs inline over a
+//! [`FakeFiles`] that knows no file; [`ClientApp::flush_worker`] applies its
+//! ready replies.
+//!
 //! Saving the scratch terminal's height starts a thread: a test that drags
 //! the scratch terminal's edge should not change its height.
 
@@ -60,6 +65,7 @@ use egui::{
 use jetty_config::{Loaded, SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use jetty_platform::{Desktop, DesktopApp};
+use jetty_preview::{FileFacts, FileReader, PreviewError};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView,
     TerminalId, WorkspaceView,
@@ -165,6 +171,48 @@ impl Desktop for FakeDesktop {
             .push(DesktopCall::DefaultApp(mime.to_owned()));
         let apps = self.apps.lock().expect("apps lock");
         apps.iter().find(|(m, _)| m == mime).map(|(_, a)| a.clone())
+    }
+}
+
+/// A [`FileReader`] answering from a table of paths, counting its calls; a path not in the table is
+/// unreadable (an error).
+#[derive(Default)]
+pub(super) struct FakeFiles {
+    table: Mutex<Vec<(String, Option<FileFacts>)>>,
+    calls: Mutex<usize>,
+}
+
+impl FakeFiles {
+    /// A reader answering `entries` (path, facts).
+    pub(super) fn with(entries: &[(&str, Option<FileFacts>)]) -> Arc<Self> {
+        Arc::new(Self {
+            table: Mutex::new(
+                entries
+                    .iter()
+                    .map(|(p, f)| ((*p).to_owned(), f.clone()))
+                    .collect(),
+            ),
+            calls: Mutex::new(0),
+        })
+    }
+
+    /// How many times `facts` was called.
+    pub(super) fn calls(&self) -> usize {
+        *self.calls.lock().expect("calls lock")
+    }
+}
+
+impl FileReader for FakeFiles {
+    fn facts(&self, path: &Path) -> Result<Option<FileFacts>, PreviewError> {
+        *self.calls.lock().expect("calls lock") += 1;
+        let table = self.table.lock().expect("table lock");
+        match table.iter().find(|(p, _)| Path::new(p) == path) {
+            Some((_, f)) => Ok(f.clone()),
+            None => Err(PreviewError::Io {
+                path: path.display().to_string(),
+                source: io::Error::other("unreadable"),
+            }),
+        }
     }
 }
 
@@ -343,6 +391,12 @@ impl ClientApp {
             select: None,
             desktop: Arc::new(FakeDesktop::default()),
             editor_env: super::EditorVars::default(),
+            links: crate::links::LinkState::default(),
+            link_worker: super::link_worker::LinkWorker::inline(
+                FakeFiles::with(&[]),
+                Arc::new(FakeDesktop::default()),
+            ),
+            link_pill: None,
             link: Link::Failed(String::new()),
             new_shortcuts: NewShortcuts::new(&bindings),
             bindings,
@@ -798,6 +852,26 @@ impl ClientApp {
         app.focused = Some(term(1));
         app.key_frame(Vec::new());
         app
+    }
+
+    /// One frame where the modifiers become `mods` (held from then on, as in egui) and the pointer
+    /// moves to `pos` at `time`; the real `pointer` runs on the panes' layer. Returns the cursor the
+    /// frame set.
+    pub(super) fn hover_with(&mut self, time: f64, pos: Pos2, mods: Modifiers) -> egui::CursorIcon {
+        let events = vec![Event::ModifiersChanged(mods), Event::PointerMoved(pos)];
+        let input = input_at(AREA, time, events.clone());
+        let mut icon = egui::CursorIcon::Default;
+        self.pass_input(input, |app, ui| {
+            app.events.clone_from(&events);
+            app.pointer(LayerId::background());
+            icon = ui.ctx().output(|o| o.cursor_icon);
+        });
+        icon
+    }
+
+    /// Applies every reply the (inline) link worker has ready.
+    pub(super) fn flush_worker(&mut self) {
+        self.drain_link_worker();
     }
 
     /// The messages sent since the last call.

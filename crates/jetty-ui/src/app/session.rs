@@ -1,9 +1,9 @@
 //! The connection's lifecycle (background connect, restart) and the
 //! server's messages: workspace views, screen updates, copied text, Recently
 //! closed, busy flags, notices, windows to open, tabs other windows dropped,
-//! search answers (for the search bar) and activity; the Overview's views,
-//! requests and preview updates; raises and Overview requests (see `raise`);
-//! plus `Pace` and `FrameDone`.
+//! search answers (for the search bar), the link under the pointer (see
+//! `links`) and activity; the Overview's views, requests and preview updates;
+//! raises and Overview requests (see `raise`); plus `Pace` and `FrameDone`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,6 +24,7 @@ use crate::conn::{Connection, STOP_GRACE, SocketTransport, UiError, connect_or_s
 use crate::consent::OpenDialog;
 use crate::focus_report::FocusState;
 use crate::latency::FrameStamps;
+use crate::links::update_drops_hover;
 use crate::overview::overlay::{OverviewState, UpdateRoute};
 use crate::scratch::scratch_focus_after;
 use crate::status::seen_to_send;
@@ -141,6 +142,7 @@ impl ClientApp {
         self.pending_paste = None;
         self.copy_targets.clear();
         self.pending_span = None;
+        self.links = crate::links::LinkState::default();
         self.last_report_cell = None;
         self.reset_windows();
         self.workspaces.reset();
@@ -187,6 +189,7 @@ impl ClientApp {
                     }
                 }
                 self.search_updated(&u);
+                self.drop_redrawn_link(&u);
                 let view = self.terms.entry(u.term).or_default();
                 if self
                     .selection
@@ -217,6 +220,11 @@ impl ClientApp {
                 request,
                 range,
             } => self.apply_span(term, request, range),
+            ServerMsg::Link {
+                term,
+                request,
+                link,
+            } => self.apply_link(term, request, link),
             ServerMsg::SearchResult {
                 term,
                 request,
@@ -257,6 +265,20 @@ impl ClientApp {
             | ServerMsg::OpenOverview { .. }) => self.summoned(msg),
             ServerMsg::SizeReleased { term } => self.size_released(term),
             _ => {}
+        }
+    }
+
+    /// Drops the link under the pointer when update `u` (not applied yet) redraws a row it covers or
+    /// scrolls its terminal: the underline never sits on text that is no longer the link.
+    fn drop_redrawn_link(&mut self, u: &jetty_protocol::TermUpdate) {
+        let Some(v) = self.terms.get(&u.term) else {
+            return;
+        };
+        let dims = (v.grid.cols(), v.grid.rows());
+        if self.links.hover().is_some_and(|h| {
+            h.term == u.term && update_drops_hover(h.rows, v.display_offset, dims, u)
+        }) {
+            self.links.drop_hover();
         }
     }
 
@@ -323,6 +345,9 @@ impl ClientApp {
         for t in gone {
             self.terms.remove(&t);
             self.removed.push(ViewKey::Terminal(t));
+        }
+        if self.links.hover().is_some_and(|h| !live(h.term)) {
+            self.links.drop_hover();
         }
         self.busy.retain(|t, _| live(*t));
         self.statuses.terminals = ws

@@ -14,6 +14,8 @@ jetty-config.workspace = true
 jetty-platform = { workspace = true, features = ["wayland", "desktop-settings"] }
 jetty-core.workspace = true
 jetty-render.workspace = true
+# Checking and sniffing a link's file (on the window's link worker).
+jetty-preview.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 eframe.workspace = true

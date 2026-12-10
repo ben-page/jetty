@@ -5,7 +5,7 @@ use super::INSTANCE_SIZE;
 use super::cpu::CpuState;
 use crate::atlas::{Atlas, FontFamilies, Rect};
 use egui_wgpu::wgpu;
-use jetty_config::{ColorScheme, CursorStyle, FontSettings};
+use jetty_config::{ColorScheme, CursorStyle, FontSettings, Rgb};
 
 /// State shared by every terminal of one window: pipeline, sampler, atlas texture and CPU atlas.
 pub struct RenderShared {
@@ -238,6 +238,13 @@ impl RenderShared {
     /// Applies a new color scheme; all grids rebuild on their next `prepare` when it changed.
     pub fn set_colors(&mut self, c: &ColorScheme) {
         self.cpu.set_colors(c);
+    }
+
+    /// Applies the link colours: `hover` underlines the link under the pointer, `armed` draws an
+    /// armed link's text and underline. They outlast [`set_colors`](Self::set_colors); all grids
+    /// rebuild on their next `prepare` when they changed.
+    pub fn set_link_colors(&mut self, hover: Rgb, armed: Rgb) {
+        self.cpu.set_link_colors(hover, armed);
     }
 
     /// Applies the configured cursor style (the shape drawn when the program chose none); all

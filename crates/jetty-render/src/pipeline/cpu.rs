@@ -3,10 +3,10 @@
 
 use crate::atlas::{Atlas, CellMetrics, FontFamilies};
 use crate::color::Palette;
-use crate::grid::{DrawnShape, RowCtx, RowLayers, RowSearch, build_row, cursor_shape_of};
+use crate::grid::{DrawnShape, RowCtx, RowLayers, RowLink, RowSearch, build_row, cursor_shape_of};
 use crate::ligature::LigaturePlanner;
 use cosmic_text::fontdb;
-use jetty_config::{ColorScheme, CursorStyle, FontSettings};
+use jetty_config::{ColorScheme, CursorStyle, FontSettings, Rgb};
 use jetty_protocol::DecodedCell;
 
 /// The atlas, palette, cursor shape, opacity and ligature planner of one window, and the epoch
@@ -23,6 +23,8 @@ pub(crate) struct CpuState {
     unfocused_dim: f32,
     /// The ligature planner while `[font] ligatures` is on.
     ligatures: Option<LigaturePlanner>,
+    /// The link colours the window chose (`(hover, armed)`), kept over a new colour scheme.
+    link_colors: Option<(Rgb, Rgb)>,
     /// Bumped when a setting kept here changes: colours, cursor shape, opacity or ligatures. The
     /// font's changes bump the atlas's own epoch instead.
     settings_epoch: u64,
@@ -38,6 +40,7 @@ impl CpuState {
             opacity: 1.0,
             unfocused_dim: 0.0,
             ligatures: ligatures.then(LigaturePlanner::new),
+            link_colors: None,
             settings_epoch: 0,
         }
     }
@@ -50,9 +53,25 @@ impl CpuState {
 
     /// Applies a new color scheme; all grids rebuild on their next `prepare` when it changed.
     pub(crate) fn set_colors(&mut self, c: &ColorScheme) {
-        let palette = Palette::new(c);
+        let mut palette = Palette::new(c);
+        if let Some((hover, armed)) = self.link_colors {
+            palette.link_hover = hover;
+            palette.link_armed = armed;
+        }
         if palette != self.palette {
             self.palette = palette;
+            self.settings_epoch += 1;
+        }
+    }
+
+    /// Applies the link colours: `hover` underlines the link under the pointer, `armed` draws an
+    /// armed link's text and underline. They outlast [`set_colors`](Self::set_colors); all grids
+    /// rebuild on their next `prepare` when they changed.
+    pub(crate) fn set_link_colors(&mut self, hover: Rgb, armed: Rgb) {
+        if self.link_colors != Some((hover, armed)) {
+            self.link_colors = Some((hover, armed));
+            self.palette.link_hover = hover;
+            self.palette.link_armed = armed;
             self.settings_epoch += 1;
         }
     }
@@ -187,6 +206,7 @@ impl RowBench {
             row,
             None,
             search,
+            RowLink::default(),
             &mut self.out,
         );
         self.out.bg.len() + self.out.fg.len()

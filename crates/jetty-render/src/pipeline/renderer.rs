@@ -5,7 +5,7 @@ use super::cpu::CpuState;
 use super::frame::{CursorCell, FrameMemory};
 use super::{INSTANCE_SIZE, PrepareStats, RenderShared, until_stable};
 use crate::grid::{
-    CURSOR_SLOTS, FG_SLOTS_PER_CELL, GridView, Instance, PaneFocus, RowLayers, RowSearch,
+    CURSOR_SLOTS, FG_SLOTS_PER_CELL, GridView, Instance, PaneFocus, RowLayers, RowLink, RowSearch,
     SLOTS_PER_CELL, build_row, cursor_instance, hollow_cursor, premul,
 };
 use bytemuck::{Pod, Zeroable};
@@ -78,6 +78,8 @@ struct RowWriter {
     scratch: RowLayers,
     /// One row's other-match columns, rebuilt per row (reused).
     row_matches: Vec<(u16, u16)>,
+    /// One row's link columns, rebuilt per row (reused).
+    row_link: Vec<(u16, u16)>,
 }
 
 /// The clear's color. At full opacity it is the opaque default background. Below it the clear is
@@ -234,7 +236,25 @@ impl RowWriter {
                     .and_then(|s| s.cols_on_row(r, grid.cols())),
                 others: &self.row_matches,
             };
-            build_row(&mut ctx, grid.row(r), r, sel, search, &mut self.scratch);
+            self.row_link.clear();
+            let mut link = RowLink::default();
+            if let Some((ranges, look)) = &grid.link {
+                self.row_link
+                    .extend(ranges.iter().filter_map(|l| l.cols_on_row(r, grid.cols())));
+                link = RowLink {
+                    cols: &self.row_link,
+                    look: *look,
+                };
+            }
+            build_row(
+                &mut ctx,
+                grid.row(r),
+                r,
+                sel,
+                search,
+                link,
+                &mut self.scratch,
+            );
             let first = usize::from(r) * cols;
             let bg_at = (1 + first) as u64 * INSTANCE_SIZE;
             let fg_at = (1 + cells + first * FG_SLOTS_PER_CELL) as u64 * INSTANCE_SIZE;

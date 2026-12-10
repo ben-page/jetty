@@ -15,11 +15,12 @@
 //! Overview's rows, actions and outcomes (`overview`), the search bar's
 //! query, matches and requests (`search`), select mode's keyboard
 //! cursor and selection (`select_mode`), the latency trace's update
-//! stamps (`latency`), the window title (`window_title`), and a launch's
+//! stamps (`latency`), the window title (`window_title`), a launch's
 //! handoff to the window used most recently in single window mode
 //! (`handoff`, which connects before the window opens), a lost GPU
-//! device closing the window with a failure (`device_loss`), and the GPU
-//! power preference a window asks for (`gpu`).
+//! device closing the window with a failure (`device_loss`), the GPU
+//! power preference a window asks for (`gpu`), and the link under the
+//! pointer with its pill's text (`links`).
 //!
 //! On top of that, the egui chrome (`tabs`, `menus`) and the eframe app
 //! (`app::ClientApp`), which draws grids with `jetty-render`. Nothing here
@@ -44,6 +45,7 @@ pub mod input;
 pub mod input_router;
 mod key_tags;
 pub mod latency;
+mod links;
 pub mod menu_keys;
 pub mod menu_tree;
 pub mod menus;

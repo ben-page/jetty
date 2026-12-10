@@ -17,6 +17,7 @@ jetty-platform.workspace = true
 jetty-protocol.workspace = true
 jetty-core.workspace = true
 jetty-persist.workspace = true
+jetty-preview.workspace = true
 eframe.workspace = true
 egui.workspace = true
 anyhow.workspace = true

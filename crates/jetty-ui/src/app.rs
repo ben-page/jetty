@@ -38,9 +38,11 @@
 //! (raising this window and others with activation tokens, reporting
 //! focus), `search` (the search bar: its keys, the server's answers, the
 //! highlights and the overlay),
-//! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), and in
-//! tests only `test_support` (a `ClientApp` without a window, for routing
-//! tests), `pointer_tests`, `ime_tests` and `activity_tests`.
+//! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), `links`
+//! (the link under the pointer: its requests, underline, hand pointer and pill),
+//! `link_worker` (the thread that checks a link's file and asks the desktop),
+//! and in tests only `test_support` (a `ClientApp` without a window, for routing
+//! tests), `pointer_tests`, `ime_tests`, `activity_tests` and `links_tests`.
 
 #[cfg(test)]
 mod activity_tests;
@@ -66,6 +68,10 @@ mod key_text_tests;
 #[cfg(test)]
 mod keypad_tests;
 mod keys;
+mod link_worker;
+mod links;
+#[cfg(test)]
+mod links_tests;
 mod menu_mode;
 mod modes;
 mod notice;
@@ -112,6 +118,7 @@ use egui::Event;
 use jetty_config::{Action, Chord, Loaded, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_platform::{Desktop, KeyTap, NoKeyTap};
+use jetty_preview::FileReader;
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView,
     TabId, TerminalId, WorkspaceId, WorkspaceView,
@@ -236,6 +243,8 @@ pub struct AppOptions {
     pub desktop: Arc<dyn Desktop>,
     /// `$VISUAL` and `$EDITOR`, for opening a link's file in an editor.
     pub editor_env: EditorVars,
+    /// Checks and sniffs a link's file (on the window's link worker, never the UI thread).
+    pub files: Arc<dyn FileReader>,
     /// The profile this window's first tab runs (a window opened by New Tab
     /// with `new_terminal = "window"`); `None`, or a name no profile has:
     /// the default profile.
@@ -591,9 +600,14 @@ pub struct ClientApp {
     client_env: ClientEnv,
     open_window: OpenWindow,
     desktop: Arc<dyn Desktop>,
-    /// `$VISUAL` and `$EDITOR`, read once at start; used when a clicked file opens in an editor.
-    #[expect(dead_code)] // read by the link opener
+    /// `$VISUAL` and `$EDITOR`, read once at start; they name the editor a link's file opens in.
     editor_env: EditorVars,
+    /// The link under the pointer (see `crate::links`).
+    links: crate::links::LinkState,
+    /// Checks files and asks the desktop for links, off the UI thread.
+    link_worker: link_worker::LinkWorker,
+    /// The armed link's pill, as last laid out.
+    link_pill: Option<links::PillCache>,
     link: Link,
     /// The latency trace's arrival stamps, shared with every connection's
     /// reader.
@@ -822,6 +836,8 @@ impl ClientApp {
             move || monospace.answer(),
         );
         shared.set_cursor_style(s.cursor.style);
+        let (link_hover, link_armed) = chrome::link_colors(&chrome);
+        shared.set_link_colors(link_hover, link_armed);
         let transparent = s.window.opacity < 1.0;
         shared.set_opacity(s.window.opacity);
         shared.set_unfocused_dim(s.panes.unfocused_dim);
@@ -880,8 +896,14 @@ impl ClientApp {
             frame_trace,
             paint_stamp,
             open_window: opts.open_window,
+            link_worker: link_worker::LinkWorker::spawn(opts.files, Arc::clone(&opts.desktop), {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
             desktop: opts.desktop,
             editor_env: opts.editor_env,
+            links: crate::links::LinkState::default(),
+            link_pill: None,
             link,
             chrome,
             tab_style: s.tabs.style,
@@ -1193,6 +1215,7 @@ impl eframe::App for ClientApp {
         // Here rather than in `ui`: eframe calls only `logic` while the
         // window is hidden, and the reader thread keeps delivering.
         self.drain();
+        self.drain_link_worker();
         self.carry_out_raise(frame);
         self.frame_free_logic(ctx);
         self.reveal_tokens(frame);

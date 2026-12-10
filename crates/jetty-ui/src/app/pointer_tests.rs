@@ -352,7 +352,12 @@ fn sep_drag_loses_its_tab(leave: fn(&mut ClientApp), other: usize) {
     app.move_to(pos2(g.x, g.y - 100.0));
     assert_eq!(ratio_of(&app, 0), dragged, "the drag resumed");
     app.release_at(g);
-    assert_eq!(app.take_sent(), [], "sent twice");
+    // A move over a pane asks about its link; no ratio goes again.
+    let sent = app.take_sent();
+    assert!(
+        !sent.iter().any(|m| matches!(m, ClientMsg::SetRatio { .. })),
+        "sent twice: {sent:?}"
+    );
 }
 
 #[test]
@@ -507,7 +512,11 @@ fn a_lost_release_ends_the_separator_drag_like_its_release() {
         "{sent:?}"
     );
     app.move_to(g.center() + egui::vec2(0.0, 80.0));
-    assert_eq!(app.take_sent(), []);
+    let sent = app.take_sent();
+    assert!(
+        !sent.iter().any(|m| matches!(m, ClientMsg::SetRatio { .. })),
+        "the drag is over: {sent:?}"
+    );
 }
 
 #[test]

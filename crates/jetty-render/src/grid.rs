@@ -102,6 +102,15 @@ impl SelRange {
     }
 }
 
+/// How the link under the pointer is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkLook {
+    /// Under the pointer: an underline in a quiet colour.
+    Hover,
+    /// Under the pointer with Ctrl held: text and underline in the accent.
+    Armed,
+}
+
 /// The visible cells of one terminal.
 ///
 /// Ownership: the app owns it and mutates it in place when a terminal update arrives; the
@@ -133,6 +142,9 @@ pub struct GridView {
     pub search_matches: Vec<SelRange>,
     /// Whether the pane has the keyboard. Changing it needs no dirty-row bookkeeping.
     pub focus: PaneFocus,
+    /// The link under the pointer: its visible cells and its look. Assign it only when the link or
+    /// its look changes, so a frame copies nothing; changing it needs no dirty-row bookkeeping.
+    pub link: Option<(Vec<SelRange>, LinkLook)>,
 }
 
 impl GridView {
@@ -370,6 +382,36 @@ pub(crate) fn colours_under_cursor(grid: &GridView, palette: &Palette) -> CellCo
     }
 }
 
+/// The link under the pointer on one row: its column ranges `[c0, c1)` and its look. Empty when no
+/// link is on the row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowLink<'a> {
+    pub cols: &'a [(u16, u16)],
+    pub look: LinkLook,
+}
+
+impl Default for RowLink<'_> {
+    fn default() -> Self {
+        Self {
+            cols: &[],
+            look: LinkLook::Hover,
+        }
+    }
+}
+
+impl RowLink<'_> {
+    /// The colour the link draws `col` in, if the link covers it.
+    fn color_at(&self, col: u16, palette: &Palette) -> Option<Rgb> {
+        self.cols
+            .iter()
+            .any(|&(a, b)| col >= a && col < b)
+            .then_some(match self.look {
+                LinkLook::Hover => palette.link_hover,
+                LinkLook::Armed => palette.link_armed,
+            })
+    }
+}
+
 /// One row's instances, by layer: `bg` holds one per cell, `fg` [`FG_SLOTS_PER_CELL`] per cell.
 /// Reused across rows.
 #[derive(Debug, Default)]
@@ -446,15 +488,17 @@ impl GlyphPlan for Joined<'_> {
 
 /// Appends exactly `cells.len()` background and `cells.len() * FG_SLOTS_PER_CELL` foreground
 /// instances for one row. `selected` is the selected column range `[c0, c1)` on this row;
-/// `search` the search highlights on it (the selection is drawn over them). With ligatures on, a
-/// joined run draws one glyph in its first cell's slot; with them off this is one branch per row
-/// and no planner call.
+/// `search` the search highlights on it (the selection is drawn over them); `link` the link under
+/// the pointer, whose underline takes the underline slot (armed, it tints the text too). With
+/// ligatures on, a joined run draws one glyph in its first cell's slot; with them off this is one
+/// branch per row and no planner call.
 pub(crate) fn build_row(
     ctx: &mut RowCtx<'_>,
     cells: &[DecodedCell],
     row: u16,
     selected: Option<(u16, u16)>,
     search: RowSearch<'_>,
+    link: RowLink<'_>,
     out: &mut RowLayers,
 ) {
     if let Some(planner) = ctx.ligatures.as_deref_mut() {
@@ -467,6 +511,7 @@ pub(crate) fn build_row(
             row,
             selected,
             search,
+            link,
             plan,
             out,
         );
@@ -478,6 +523,7 @@ pub(crate) fn build_row(
             row,
             selected,
             search,
+            link,
             PerCell,
             out,
         );
@@ -563,6 +609,7 @@ fn build_cells<P: GlyphPlan>(
     row: u16,
     selected: Option<(u16, u16)>,
     search: RowSearch<'_>,
+    link: RowLink<'_>,
     mut plan: P,
     out: &mut RowLayers,
 ) {
@@ -596,6 +643,11 @@ fn build_cells<P: GlyphPlan>(
         if cell.style.flags & flags::HIDDEN != 0 {
             continue;
         }
+        let link_color = link.color_at(col, palette);
+        let fg = match (link.look, link_color) {
+            (LinkLook::Armed, Some(accent)) => accent,
+            _ => fg,
+        };
         let fg_px = premul(fg, 1.0);
         let bold = cell.style.flags & flags::BOLD != 0;
         let italic = cell.style.flags & flags::ITALIC != 0;
@@ -625,7 +677,10 @@ fn build_cells<P: GlyphPlan>(
             }
             CellGlyph::Covered => {}
         }
-        if cell.style.flags & flags::UNDERLINE != 0 {
+        if let Some(color) = link_color {
+            slots[UNDERLINE_SLOT] =
+                fill(x, y + m.underline_y, width, m.line_th, premul(color, 1.0));
+        } else if cell.style.flags & flags::UNDERLINE != 0 {
             slots[UNDERLINE_SLOT] = fill(x, y + m.underline_y, width, m.line_th, fg_px);
         }
         if cell.style.flags & flags::STRIKE != 0 {
@@ -951,6 +1006,7 @@ mod tests {
             1,
             Some((1, 3)),
             RowSearch::default(),
+            RowLink::default(),
             &mut layers,
         );
         let out = interleaved(&layers);
@@ -978,6 +1034,7 @@ mod tests {
             1,
             Some((1, 3)),
             RowSearch::default(),
+            RowLink::default(),
             &mut layers,
         );
         let out = interleaved(&layers);
@@ -1030,7 +1087,15 @@ mod tests {
             palette: &palette,
             ligatures: Some(&mut planner),
         };
-        build_row(&mut ctx, &cells, 0, Some((1, 2)), search, &mut layers);
+        build_row(
+            &mut ctx,
+            &cells,
+            0,
+            Some((1, 2)),
+            search,
+            RowLink::default(),
+            &mut layers,
+        );
         let out = interleaved(&layers);
         let m = atlas.metrics;
         assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL);
@@ -1480,7 +1545,15 @@ mod tests {
         };
         let mut out = RowLayers::default();
         let sel = g.selection.and_then(|s| s.cols_on_row(1, 10));
-        build_row(&mut ctx, g.row(1), 1, sel, RowSearch::default(), &mut out);
+        build_row(
+            &mut ctx,
+            g.row(1),
+            1,
+            sel,
+            RowSearch::default(),
+            RowLink::default(),
+            &mut out,
+        );
         assert_eq!(
             out.bg[2].color,
             premul(want.bg, 1.0),
@@ -1598,6 +1671,72 @@ mod tests {
         assert_eq!(cell_bg(bg, 3, None, Some(&search), &palette), current);
         assert_eq!(cell_bg(bg, 3, None, None, &palette), bg);
         assert!(RowSearch::default().is_empty());
+    }
+
+    #[test]
+    fn link_underline_covers_its_columns() {
+        let mut atlas = test_atlas(TEST_FAMILY);
+        let mut palette = Palette::new(&jetty_config::ColorScheme::default());
+        palette.link_hover = Rgb(1, 2, 3);
+        palette.link_armed = Rgb(200, 100, 50);
+        let d = Color::Default;
+        let cells: Vec<DecodedCell> = "abcdef"
+            .chars()
+            .map(|c| styled(&c.to_string(), d, d, 0))
+            .collect();
+        let m = atlas.metrics;
+        let underline =
+            |out: &[Instance], cell: usize| out[cell * SLOTS_PER_CELL + 1 + UNDERLINE_SLOT];
+        let glyph = |out: &[Instance], cell: usize| out[cell * SLOTS_PER_CELL + 1];
+        for (look, color) in [
+            (LinkLook::Hover, palette.link_hover),
+            (LinkLook::Armed, palette.link_armed),
+        ] {
+            let mut layers = RowLayers::default();
+            let mut ctx = RowCtx {
+                atlas: &mut atlas,
+                palette: &palette,
+                ligatures: None,
+            };
+            let cols = [(1, 3), (5, 6)];
+            let link = RowLink { cols: &cols, look };
+            build_row(
+                &mut ctx,
+                &cells,
+                2,
+                None,
+                RowSearch::default(),
+                link,
+                &mut layers,
+            );
+            let out = interleaved(&layers);
+            for c in [1, 2, 5] {
+                let u = underline(&out, c);
+                assert_eq!(u.kind, KIND_FILL, "{look:?} cell {c}");
+                assert_eq!(
+                    u.pos,
+                    [c as f32 * m.w, 2.0 * m.h + m.underline_y],
+                    "{look:?} cell {c}"
+                );
+                assert_eq!(u.size, [m.w, m.line_th], "{look:?} cell {c}");
+                assert_eq!(u.color, premul(color, 1.0), "{look:?} cell {c}");
+            }
+            for c in [0, 3, 4] {
+                assert_eq!(underline(&out, c), Instance::default(), "{look:?} cell {c}");
+                assert_eq!(
+                    glyph(&out, c).color,
+                    premul(palette.foreground, 1.0),
+                    "{look:?} cell {c}"
+                );
+            }
+            // Armed tints the text too; plain hover leaves it.
+            let text = if look == LinkLook::Armed {
+                color
+            } else {
+                palette.foreground
+            };
+            assert_eq!(glyph(&out, 1).color, premul(text, 1.0), "{look:?}");
+        }
     }
 
     #[test]

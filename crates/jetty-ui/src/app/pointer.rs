@@ -4,7 +4,9 @@
 //! presses and motion to the drags (separators and the activity panel's
 //! edge in `drags`, the scratch terminal's bottom edge in `scratch`,
 //! scrollbar thumbs: a press on a pane's scrollbar lane is the bar's, see
-//! `scrollbar_view`). The scratch terminal, when shown, is the topmost pane.
+//! `scrollbar_view`), and the pointer's cell and Ctrl to the link under it
+//! (`links`; hovering changes nothing a program is told). The scratch
+//! terminal, when shown, is the topmost pane.
 
 use egui::{Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
 use jetty_protocol::{ClientMsg, MouseEvent, MouseKind, MouseMode, Pos, TabId, TerminalId};
@@ -49,6 +51,7 @@ impl ClientApp {
         if covered {
             self.sel_drag = None;
             self.end_drags();
+            self.drop_link_hover();
             return;
         }
         // A lost release or lost focus ends every drag as a release would.
@@ -58,6 +61,8 @@ impl ClientApp {
         if (!primary_down && !released) || focus_lost {
             self.end_drags();
         }
+        // Pressing or releasing Ctrl with the pointer still arms or disarms the link under it.
+        self.link_ctrl(mods.ctrl);
         let events = std::mem::take(&mut self.events);
         for ev in &events {
             match ev {
@@ -76,7 +81,8 @@ impl ClientApp {
                 Event::MiddleClickPaste { pos, text } => {
                     self.middle_paste(*pos, text, mods, layer);
                 }
-                Event::PointerMoved(pos) => self.moved(*pos, mods),
+                Event::PointerMoved(pos) => self.moved(*pos, mods, layer),
+                Event::PointerGone => self.drop_link_hover(),
                 Event::MouseWheel {
                     unit,
                     delta,
@@ -92,6 +98,7 @@ impl ClientApp {
         }
         self.events = events;
         self.resize_cursor(hover, layer);
+        self.link_cursor();
     }
 
     pub(super) fn on_panes(&self, pos: Pos2, layer: LayerId) -> bool {
@@ -134,7 +141,7 @@ impl ClientApp {
     }
 
     /// The cell of `term` under `pos` (clamped to its grid).
-    fn cell(&self, term: TerminalId, pos: Pos2) -> Option<(u16, u16)> {
+    pub(super) fn cell(&self, term: TerminalId, pos: Pos2) -> Option<(u16, u16)> {
         let inner = self.inner_of(term)?;
         let v = self.terms.get(&term)?;
         let rel = (
@@ -145,7 +152,7 @@ impl ClientApp {
     }
 
     /// The position of the cell (`col`, `row`) of `term`.
-    fn pos_of(&self, term: TerminalId, cell: (u16, u16)) -> Option<Pos> {
+    pub(super) fn pos_of(&self, term: TerminalId, cell: (u16, u16)) -> Option<Pos> {
         self.terms.get(&term)?.pos_at(cell.1, cell.0)
     }
 
@@ -290,6 +297,7 @@ impl ClientApp {
         }
         self.selection = Some(sel);
         self.sel_drag = Some(term);
+        self.drop_link_hover();
     }
 
     fn release(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers) {
@@ -326,7 +334,7 @@ impl ClientApp {
         }
     }
 
-    fn moved(&mut self, pos: Pos2, keymods: Modifiers) {
+    fn moved(&mut self, pos: Pos2, keymods: Modifiers, layer: LayerId) {
         if self.drag_edge(pos) || self.drag_panel(pos) || self.drag_scroll(pos) {
             return;
         }
@@ -357,6 +365,11 @@ impl ClientApp {
         }
         // With buttons held, motion goes to the lowest one's terminal.
         let held = self.reported.iter().flatten().next().copied();
+        // A button held for the program is its drag: no link is asked about meanwhile. Either
+        // way what the program is told below is as it was.
+        if held.is_none() {
+            self.link_pointer_at(pos, layer);
+        }
         let target = match held {
             Some(r) => Some((r.term, r.button)),
             None => self.pane_at(pos).map(|(t, _)| (t, NO_BUTTON)),

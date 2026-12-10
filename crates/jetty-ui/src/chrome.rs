@@ -276,6 +276,23 @@ pub fn chrome_colors(scheme: &ColorScheme) -> ChromeColors {
     }
 }
 
+/// The link colours the grid draws: `(hover, armed)`. A hovered link's underline takes the quiet
+/// `dim` text colour; an armed link's text and underline take the accent egui's visuals give selected
+/// text (light blue on a dark chrome, dark blue on a light one).
+#[must_use]
+pub fn link_colors(colors: &ChromeColors) -> (Rgb, Rgb) {
+    let accent = if colors.dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    }
+    .selection
+    .stroke
+    .color;
+    let rgb = |c: Color32| Rgb(c.r(), c.g(), c.b());
+    (rgb(colors.dim), rgb(accent))
+}
+
 /// The bundled fonts: Inter Regular first in `Proportional`, egui's defaults
 /// after it (they carry the glyphs Inter lacks); [`MEDIUM`] holds Inter Medium
 /// then the same fallbacks.

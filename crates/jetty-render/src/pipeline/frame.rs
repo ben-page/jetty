@@ -3,7 +3,8 @@
 
 use crate::color::Palette;
 use crate::grid::{
-    CURSOR_SLOTS, CellColours, GridView, PaneFocus, SLOTS_PER_CELL, SelRange, colours_under_cursor,
+    CURSOR_SLOTS, CellColours, GridView, LinkLook, PaneFocus, SLOTS_PER_CELL, SelRange,
+    colours_under_cursor,
 };
 use jetty_protocol::{CursorView, flags};
 
@@ -33,6 +34,8 @@ pub(crate) struct FrameMemory {
     last_selection: Option<SelRange>,
     last_search_current: Option<SelRange>,
     last_search_matches: Vec<SelRange>,
+    /// The link last built, tracked like `last_selection`.
+    last_link: Option<(Vec<SelRange>, LinkLook)>,
     /// The cursor as last written; `None` rewrites it.
     last_cursor: Option<CursorCell>,
     /// Instance slots the GPU buffer holds.
@@ -68,6 +71,7 @@ impl FrameMemory {
             last_selection: None,
             last_search_current: None,
             last_search_matches: Vec::new(),
+            last_link: None,
             last_cursor: None,
             capacity: 1,
             rows: Vec::new(),
@@ -124,6 +128,7 @@ impl FrameMemory {
         }
         self.mark_selection(grid.selection, rows);
         self.mark_search(grid, rows);
+        self.mark_link(grid, rows);
         self.rows.sort_unstable();
         self.rows.dedup();
         let cursor = self.cursor_changed(grid, palette);
@@ -177,6 +182,18 @@ impl FrameMemory {
             }
             self.last_search_current = grid.search_current;
             self.last_search_matches.clone_from(&grid.search_matches);
+        }
+    }
+
+    /// Marks the rows of the old and the new link under the pointer when it or its look changed.
+    fn mark_link(&mut self, grid: &GridView, rows: u16) {
+        if grid.link != self.last_link {
+            let old = self.last_link.iter().flat_map(|(r, _)| r);
+            let new = grid.link.iter().flat_map(|(r, _)| r);
+            for s in old.chain(new) {
+                self.rows.extend(rows_of(*s, rows));
+            }
+            self.last_link.clone_from(&grid.link);
         }
     }
 

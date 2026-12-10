@@ -28,6 +28,10 @@ pub(crate) struct Palette {
     pub cursor: Rgb,
     /// Selection tint color.
     pub selection: Rgb,
+    /// The underline of the link under the pointer (a quiet colour; the window sets the chrome's).
+    pub link_hover: Rgb,
+    /// The text and underline of an armed link (an accent; the window sets the chrome's).
+    pub link_armed: Rgb,
     ansi: [Rgb; 16],
 }
 
@@ -117,6 +121,8 @@ impl Palette {
             background: s.background,
             cursor: s.cursor,
             selection: s.selection,
+            link_hover: mix(s.background, s.foreground, 1, 2),
+            link_armed: s.palette[12],
             ansi: s.palette,
         }
     }

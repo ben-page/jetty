@@ -1,0 +1,562 @@
+//! Hover, arm and the pill, through the real `ClientApp` (see `test_support`), and the pill's text.
+
+use std::sync::Arc;
+
+use egui::{CursorIcon, Modifiers, Pos2, Rect, vec2};
+use jetty_platform::DesktopApp;
+use jetty_preview::{FileFacts, FileKind};
+use jetty_protocol::{
+    ClientMsg, EncodedRow, LayoutNode, LinkTargetView, LinkView, MouseKind, MouseMode, Pos,
+    PosRange, ScreenView, ServerMsg, TabView, TermUpdate, WorkspaceView,
+};
+use jetty_render::{LinkLook, SelRange};
+
+use super::ClientApp;
+use super::link_worker::LinkWorker;
+use super::test_support::{AREA, CELL_PX, FakeDesktop, FakeFiles, term, term_view};
+use crate::links::{PillText, pill_text};
+
+/// A workspace whose one tab shows terminal 1 alone.
+fn one_pane() -> WorkspaceView {
+    let mut tab = TabView::default();
+    tab.layout.nodes = vec![LayoutNode::Leaf(term(1))];
+    tab.focused = term(1);
+    let mut ws = WorkspaceView::default();
+    ws.tabs.push(tab);
+    ws
+}
+
+/// Terminal 1 alone, 80 × 24 with 10 lines of scrollback, live.
+fn app() -> ClientApp {
+    let mut app = ClientApp::for_test();
+    app.show(one_pane());
+    app.add_term(term(1), term_view(80, 24, 10, 0));
+    app
+}
+
+/// The rect of terminal 1's cell (`col`, `row`).
+fn cell_rect(app: &ClientApp, col: u16, row: u16) -> Rect {
+    let (inner, _) = app.pane_rects(term(1));
+    let min = inner.min + vec2(f32::from(col) * CELL_PX.0, f32::from(row) * CELL_PX.1);
+    Rect::from_min_size(min, vec2(CELL_PX.0, CELL_PX.1))
+}
+
+/// The middle of terminal 1's cell (`col`, `row`).
+fn at(app: &ClientApp, col: u16, row: u16) -> Pos2 {
+    cell_rect(app, col, row).center()
+}
+
+/// The position of terminal 1's cell (`col`, `row`) (its rows start at lines 0, 1, 2, …).
+fn p(col: u16, row: u16) -> Pos {
+    Pos::new(ScreenView::Primary, u64::from(row), u32::from(col))
+}
+
+/// The `LinkAt` requests sent since the last call: (id, position).
+fn requests(app: &ClientApp) -> Vec<(u32, Pos)> {
+    app.take_sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::LinkAt {
+                term: t,
+                request,
+                at,
+            } if t == term(1) => Some((request, at)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one request sent since the last call.
+fn one_request(app: &ClientApp) -> (u32, Pos) {
+    let r = requests(app);
+    assert_eq!(r.len(), 1, "{r:?}");
+    r[0]
+}
+
+/// A link over row `row`, columns `c0..=c1`, naming `target`.
+fn link(row: u16, c0: u16, c1: u16, target: LinkTargetView) -> LinkView {
+    LinkView::new(vec![PosRange::new(p(c0, row), p(c1, row))], target)
+}
+
+fn url(row: u16, c0: u16, c1: u16) -> LinkView {
+    link(
+        row,
+        c0,
+        c1,
+        LinkTargetView::Url("https://a.example/x".into()),
+    )
+}
+
+fn file(row: u16, c0: u16, c1: u16, path: &str) -> LinkView {
+    let target = LinkTargetView::File {
+        path: path.into(),
+        line: None,
+        col: None,
+    };
+    link(row, c0, c1, target)
+}
+
+/// The server answers request `request` in terminal 1 with `link`.
+fn answer(app: &mut ClientApp, request: u32, link: Option<LinkView>) {
+    app.inbox.push(ServerMsg::Link {
+        term: term(1),
+        request,
+        link,
+    });
+    app.drain();
+}
+
+/// Terminal 1's link as its grid will draw it, after the frame's sync.
+fn grid_link(app: &mut ClientApp) -> Option<(Vec<SelRange>, LinkLook)> {
+    app.sync_link_view();
+    app.terms[&term(1)].grid.link.clone()
+}
+
+/// The pointer at terminal 1's cell (`col`, `row`), hovering a URL over row `row`, columns
+/// `c0..=c1`.
+fn hovering_url(app: &mut ClientApp, col: u16, row: u16, c0: u16, c1: u16) {
+    app.move_to(at(app, col, row));
+    let (id, _) = one_request(app);
+    answer(app, id, Some(url(row, c0, c1)));
+    assert!(app.links.hover().is_some(), "hovering");
+}
+
+/// An update of terminal 1 at its size and positions, changing `rows`, scrolled back `offset`.
+fn update(app: &ClientApp, rows: &[u16], offset: u32) -> ServerMsg {
+    let v = &app.terms[&term(1)];
+    let mut u = TermUpdate::default();
+    u.term = term(1);
+    u.cols = v.grid.cols();
+    u.rows = v.grid.rows();
+    u.history = v.history;
+    u.display_offset = offset;
+    u.row_starts.clone_from(&v.row_starts);
+    u.changed = rows
+        .iter()
+        .map(|&index| {
+            let mut r = EncodedRow::default();
+            r.index = index;
+            r
+        })
+        .collect();
+    ServerMsg::TermUpdate(u)
+}
+
+/// The next frame's time.
+fn next(app: &ClientApp) -> f64 {
+    app.ctx.input(|i| i.time) + 1.0
+}
+
+#[test]
+fn moving_into_a_new_cell_sends_one_link_request() {
+    let mut app = app();
+    app.move_to(at(&app, 3, 2));
+    assert_eq!(one_request(&app).1, p(3, 2));
+    // Elsewhere in the same cell: still that cell.
+    app.move_to(at(&app, 3, 2) + vec2(2.0, 3.0));
+    assert_eq!(requests(&app), []);
+    app.move_to(at(&app, 4, 2));
+    assert_eq!(one_request(&app).1, p(4, 2));
+}
+
+#[test]
+fn moving_within_the_hover_sends_nothing() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    app.move_to(at(&app, 9, 2));
+    assert_eq!(requests(&app), []);
+    assert!(app.links.hover().is_some(), "still hovering");
+    // Out of its ranges: dropped, and the new cell is asked about.
+    app.move_to(at(&app, 11, 2));
+    assert_eq!(one_request(&app).1, p(11, 2));
+    assert!(app.links.hover().is_none());
+}
+
+#[test]
+fn a_stale_reply_is_dropped() {
+    let mut app = app();
+    app.move_to(at(&app, 3, 2));
+    let (a, _) = one_request(&app);
+    app.move_to(at(&app, 4, 2));
+    let (b, _) = one_request(&app);
+    answer(&mut app, a, Some(url(2, 2, 10)));
+    assert!(app.links.hover().is_none(), "an older request's answer");
+    // The pending answer, but the pointer is not on it.
+    answer(&mut app, b, Some(url(5, 0, 10)));
+    assert!(app.links.hover().is_none(), "the pointer is not on it");
+    answer(&mut app, b, Some(url(2, 2, 10)));
+    assert!(app.links.hover().is_none(), "answered once");
+    app.move_to(at(&app, 5, 2));
+    let (c, _) = one_request(&app);
+    answer(&mut app, c, Some(url(2, 2, 10)));
+    assert!(app.links.hover().is_some());
+}
+
+#[test]
+fn a_file_hover_waits_for_the_worker() {
+    let mut app = app();
+    let text = FileFacts {
+        kind: FileKind::Text,
+        mime: Some("text/plain".into()),
+    };
+    let files = FakeFiles::with(&[("/p/gone", None), ("/p/a.rs", Some(text.clone()))]);
+    app.link_worker = LinkWorker::inline(files, Arc::new(FakeDesktop::default()));
+    app.move_to(at(&app, 3, 2));
+    let (a, _) = one_request(&app);
+    answer(&mut app, a, Some(file(2, 2, 10, "/p/gone")));
+    app.flush_worker();
+    assert!(app.links.hover().is_none(), "a missing file is no link");
+
+    app.move_to(at(&app, 4, 2));
+    let (b, _) = one_request(&app);
+    answer(&mut app, b, Some(file(2, 2, 10, "/p/a.rs")));
+    assert!(app.links.hover().is_none(), "not before the worker answers");
+    app.flush_worker();
+    let hover = app.links.hover().expect("a file that is there is a link");
+    assert_eq!(hover.facts, Some(text));
+    assert!(grid_link(&mut app).is_some());
+}
+
+#[test]
+fn ctrl_arms_without_moving() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    let cells = vec![SelRange {
+        start: (2, 2),
+        end: (2, 10),
+        block: false,
+    }];
+    assert_eq!(grid_link(&mut app), Some((cells.clone(), LinkLook::Hover)));
+    let here = at(&app, 3, 2);
+    let icon = app.hover_with(next(&app), here, Modifiers::CTRL);
+    assert_eq!(requests(&app), [], "arming asks nothing");
+    assert!(app.links.hover().is_some_and(|h| h.armed));
+    assert_eq!(icon, CursorIcon::PointingHand);
+    assert_eq!(grid_link(&mut app), Some((cells.clone(), LinkLook::Armed)));
+    assert!(app.armed_link_at(term(1), (5, 2)).is_some());
+    assert!(
+        app.armed_link_at(term(1), (11, 2)).is_none(),
+        "off the link"
+    );
+    let icon = app.hover_with(next(&app), here, Modifiers::NONE);
+    assert!(app.links.hover().is_some_and(|h| !h.armed));
+    assert_eq!(icon, CursorIcon::Default);
+    assert_eq!(grid_link(&mut app), Some((cells, LinkLook::Hover)));
+    assert!(app.armed_link_at(term(1), (5, 2)).is_none(), "not armed");
+}
+
+#[test]
+fn a_redrawn_row_drops_the_hover() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    let other = update(&app, &[5], 0);
+    app.inbox.push(other);
+    app.drain();
+    assert!(app.links.hover().is_some(), "another row changed");
+    let mine = update(&app, &[2], 0);
+    app.inbox.push(mine);
+    app.drain();
+    assert!(app.links.hover().is_none(), "its row was redrawn");
+    assert_eq!(grid_link(&mut app), None);
+    assert_eq!(
+        requests(&app),
+        [],
+        "nothing is asked until the pointer moves"
+    );
+}
+
+#[test]
+fn scrolling_drops_the_hover() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    let scrolled = update(&app, &[], 1);
+    app.inbox.push(scrolled);
+    app.drain();
+    assert!(app.links.hover().is_none());
+    assert_eq!(requests(&app), []);
+}
+
+#[test]
+fn a_selection_drag_or_leaving_the_pane_drops_the_hover() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    app.press_at(at(&app, 3, 2));
+    assert!(app.links.hover().is_none(), "a selection drag started");
+    app.release_at(at(&app, 3, 2));
+    app.take_sent();
+    hovering_url(&mut app, 4, 2, 2, 10);
+    app.feed(vec![egui::Event::PointerGone]);
+    assert!(app.links.hover().is_none(), "the pointer left the window");
+    assert_eq!(requests(&app), []);
+}
+
+#[test]
+fn hovering_leaves_mouse_reports_as_they_were() {
+    let mut app = app();
+    app.terms.get_mut(&term(1)).expect("terminal 1").modes.mouse = MouseMode::Motion;
+    app.move_to(at(&app, 3, 2));
+    let sent = app.take_sent();
+    let moves: Vec<_> = sent
+        .iter()
+        .filter_map(|m| match m {
+            ClientMsg::Mouse { event, .. } => Some((event.kind, event.col, event.row)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, [(MouseKind::Move, 3, 2)]);
+    assert!(
+        sent.iter().any(|m| matches!(m, ClientMsg::LinkAt { .. })),
+        "and the link is asked about"
+    );
+}
+
+#[test]
+fn the_pill_shows_only_while_armed() {
+    let mut app = app();
+    crate::chrome::install_fonts(&app.ctx);
+    hovering_url(&mut app, 3, 2, 2, 10);
+    let mut drawn = Some(Rect::NOTHING);
+    let t = next(&app);
+    app.frame_in(AREA, t, Vec::new(), |app, ui| {
+        drawn = app.draw_link_pill(ui);
+    });
+    assert_eq!(drawn, None, "plain hover only underlines");
+}
+
+/// The pill's rect and the cell's for a hover held with Ctrl at terminal 1's cell (`col`, `row`),
+/// its grid as tall as its pane (as a window sizes it); `row` is given the grid's height.
+fn armed_pill(col: u16, row: impl FnOnce(u16) -> u16) -> (Rect, Rect) {
+    let mut app = app();
+    let (inner, _) = app.pane_rects(term(1));
+    // Whole cells: the cast cannot truncate past them.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rows = (inner.height() / CELL_PX.1) as u16;
+    app.add_term(term(1), term_view(80, rows, 10, 0));
+    let row = row(rows);
+    crate::chrome::install_fonts(&app.ctx);
+    hovering_url(&mut app, col, row, col, col + 8);
+    let here = at(&app, col, row);
+    app.hover_with(next(&app), here, Modifiers::CTRL);
+    let mut rect = None;
+    for _ in 0..3 {
+        let t = next(&app);
+        app.frame_in(AREA, t, Vec::new(), |app, ui| rect = app.draw_link_pill(ui));
+    }
+    (rect.expect("the pill is drawn"), cell_rect(&app, col, row))
+}
+
+#[test]
+fn the_pill_flips_above_at_the_bottom_row() {
+    let (pill, cell) = armed_pill(2, |_| 3);
+    assert!(
+        pill.top() >= cell.bottom(),
+        "under the link: {pill:?} {cell:?}"
+    );
+    assert!((pill.left() - cell.left()).abs() < 1.0, "at its first cell");
+    let (pill, cell) = armed_pill(2, |rows| rows - 1);
+    assert!(
+        pill.bottom() <= cell.top(),
+        "above the link: {pill:?} {cell:?}"
+    );
+    let (_, outer) = app().pane_rects(term(1));
+    assert!(outer.contains_rect(pill), "inside the pane");
+}
+
+fn facts(kind: FileKind, mime: &str) -> FileFacts {
+    FileFacts {
+        kind,
+        mime: Some(mime.into()),
+    }
+}
+
+fn file_target(path: &str, line: Option<u32>) -> LinkTargetView {
+    LinkTargetView::File {
+        path: path.into(),
+        line,
+        col: None,
+    }
+}
+
+/// `text` with `bold` as the bold part.
+fn pill(text: &str, bold: Option<&str>) -> PillText {
+    PillText {
+        text: text.into(),
+        bold: bold.map(|b| {
+            let at = text.find(b).expect("the bold part is in the text");
+            at..at + b.len()
+        }),
+    }
+}
+
+#[test]
+fn pill_text_for_each_target() {
+    let home = Some("/home/u");
+    let text = facts(FileKind::Text, "text/plain");
+    let src = file_target("/home/u/src/main.rs", Some(12));
+    assert_eq!(
+        pill_text(&src, Some(&text), Some("Kate"), home),
+        pill("Open in Kate · ~/src/main.rs, line 12", Some("Kate")),
+        "a text file at a line"
+    );
+    assert_eq!(
+        pill_text(
+            &file_target("/home/u/src/main.rs", None),
+            Some(&text),
+            Some("Kate"),
+            home
+        ),
+        pill("Open in Kate · ~/src/main.rs", Some("Kate")),
+        "a text file with no line"
+    );
+    assert_eq!(
+        pill_text(&src, Some(&text), None, home),
+        pill("Open · ~/src/main.rs, line 12", None),
+        "a text file for the desktop opener"
+    );
+    let png = facts(FileKind::Image, "image/png");
+    let shot = file_target("/home/u/shot.png", None);
+    assert_eq!(
+        pill_text(&shot, Some(&png), Some("Gwenview"), home),
+        pill("Open in Gwenview · ~/shot.png", Some("Gwenview")),
+        "media"
+    );
+    assert_eq!(
+        pill_text(&shot, Some(&png), None, home),
+        pill("Open · ~/shot.png", None),
+        "media with no known app"
+    );
+    let dir = facts(FileKind::Folder, "inode/directory");
+    assert_eq!(
+        pill_text(&file_target("/tmp/out", None), Some(&dir), None, home),
+        pill("Open folder · /tmp/out", None),
+        "a folder"
+    );
+    assert_eq!(
+        pill_text(&file_target("/home/u", None), Some(&dir), None, home),
+        pill("Open folder · ~", None),
+        "home itself"
+    );
+    assert_eq!(
+        pill_text(&file_target("/home/uv/x", None), Some(&dir), None, home),
+        pill("Open folder · /home/uv/x", None),
+        "a sibling of home is not under it"
+    );
+    assert_eq!(
+        pill_text(
+            &LinkTargetView::Url("https://a.example/x".into()),
+            None,
+            None,
+            home
+        ),
+        pill("Open https://a.example/x", Some("https://a.example/x")),
+        "a URL"
+    );
+    let bin = facts(FileKind::Other, "application/x-executable");
+    assert_eq!(
+        pill_text(
+            &file_target("/home/u/bin/tool", None),
+            Some(&bin),
+            None,
+            home
+        ),
+        pill("~/bin/tool · Jetty opens text and media files only", None),
+        "another file type"
+    );
+    assert_eq!(
+        pill_text(
+            &LinkTargetView::RefusedScheme("ssh".into()),
+            None,
+            None,
+            home
+        ),
+        pill("Jetty doesn't open ssh: links", None),
+        "another scheme"
+    );
+    assert_eq!(
+        pill_text(&LinkTargetView::RefusedHost("box".into()), None, None, home),
+        pill("File on box, not this computer", None),
+        "another machine's file"
+    );
+}
+
+#[test]
+fn pill_text_escapes_controls_and_bidi() {
+    let target = LinkTargetView::Url("https://a.example/\u{202E}x\x1b[2J\u{85}\u{2067}y".into());
+    let shown = "https://a.example/\u{FFFD}x\u{FFFD}[2J\u{FFFD}\u{FFFD}y";
+    assert_eq!(
+        pill_text(&target, None, None, None),
+        pill(&format!("Open {shown}"), Some(shown))
+    );
+    let host = LinkTargetView::RefusedHost("evil\u{202D}\u{7f}".into());
+    assert_eq!(
+        pill_text(&host, None, None, None).text,
+        "File on evil\u{FFFD}\u{FFFD}, not this computer"
+    );
+    let name = Some("Ka\u{1b}te");
+    let text = facts(FileKind::Text, "text/plain");
+    assert_eq!(
+        pill_text(&file_target("/a\u{9b}b", None), Some(&text), name, None),
+        pill("Open in Ka\u{FFFD}te · /a\u{FFFD}b", Some("Ka\u{FFFD}te"))
+    );
+}
+
+#[test]
+fn a_text_file_pill_names_the_editor_plan_open_chose() {
+    let mut app = app();
+    app.editor_env.visual = Some("nvim".into());
+    app.home = Some("/home/u".into());
+    let text = facts(FileKind::Text, "text/plain");
+    let files = FakeFiles::with(&[("/home/u/a.rs", Some(text))]);
+    let desktop = FakeDesktop::default();
+    desktop.apps.lock().expect("apps lock").push((
+        "text/plain".into(),
+        DesktopApp {
+            id: "org.kde.kate.desktop".into(),
+            name: "Kate".into(),
+        },
+    ));
+    app.link_worker = LinkWorker::inline(files, Arc::new(desktop));
+    app.move_to(at(&app, 3, 2));
+    let (a, _) = one_request(&app);
+    let target = LinkTargetView::File {
+        path: "/home/u/a.rs".into(),
+        line: Some(4),
+        col: None,
+    };
+    answer(&mut app, a, Some(link(2, 2, 10, target)));
+    app.flush_worker();
+    let hover = app.links.hover().expect("hovering").clone();
+    assert_eq!(hover.app.as_ref().map(|a| a.name.as_str()), Some("Kate"));
+    let shown = app.hover_pill_text(&hover);
+    assert!(
+        shown.text.starts_with("Open in ") && shown.text.ends_with(" · ~/a.rs, line 4"),
+        "{shown:?}"
+    );
+    assert_ne!(shown.bold, None, "$VISUAL names the editor");
+    // With no $VISUAL or $EDITOR, the desktop's text app.
+    app.editor_env.visual = None;
+    let shown = app.hover_pill_text(&hover);
+    assert_eq!(shown, pill("Open in Kate · ~/a.rs, line 4", Some("Kate")));
+}
+
+#[test]
+fn a_dialog_drops_the_hover() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    assert!(app.open_dialog(super::Dialog::About));
+    app.move_to(at(&app, 3, 2));
+    assert!(app.links.hover().is_none());
+}
+
+#[test]
+fn a_hover_on_a_terminal_no_longer_drawn_is_dropped() {
+    let mut app = app();
+    hovering_url(&mut app, 3, 2, 2, 10);
+    let mut other = one_pane();
+    other.tabs[0].layout.nodes = vec![LayoutNode::Leaf(term(2))];
+    other.tabs[0].focused = term(2);
+    app.add_term(term(2), term_view(80, 24, 10, 0));
+    app.show(other);
+    assert_eq!(grid_link(&mut app), None);
+    assert!(app.links.hover().is_none(), "terminal 1 is not drawn");
+}

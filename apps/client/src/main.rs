@@ -551,6 +551,7 @@ fn main() -> anyhow::Result<ExitCode> {
         client_state_store,
         open_window,
         desktop: Arc::new(jetty_platform::XdgDesktop),
+        files: Arc::new(jetty_preview::LocalFiles),
         editor_env: jetty_ui::EditorVars {
             visual: std::env::var("VISUAL").ok(),
             editor: std::env::var("EDITOR").ok(),

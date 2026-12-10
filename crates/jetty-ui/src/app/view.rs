@@ -267,6 +267,7 @@ impl ClientApp {
         self.pointer(layer);
         self.update_selection_ranges();
         self.update_pane_focus();
+        self.sync_link_view();
         self.update_search_highlights();
         self.update_select_cursor();
         // After the geometry, the pointer and the cursor: they are this frame's.
@@ -321,6 +322,7 @@ impl ClientApp {
         self.draw_search_bar(ui);
         self.draw_select_hint(ui);
         self.draw_notice(ui);
+        self.draw_link_pill(ui);
         if let Some((rects, grid)) = overview {
             self.draw_overview(&rects, grid);
         }
@@ -382,6 +384,8 @@ impl ClientApp {
         };
         if changes.colors {
             res.shared.set_colors(&self.settings.colors);
+            let (hover, armed) = crate::chrome::link_colors(&self.chrome);
+            res.shared.set_link_colors(hover, armed);
         }
         if changes.emoji {
             res.shared.set_emoji_font(&self.settings.emoji_font);
