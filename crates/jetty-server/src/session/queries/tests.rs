@@ -8,7 +8,7 @@ use jetty_term::EventBatch;
 use parking_lot::Mutex;
 
 use super::*;
-use crate::client::{Outbox, Outgoing, QueueBudget, outbox};
+use crate::client::{Control, Outbox, Outgoing, QueueBudget, outbox};
 use crate::damage::ClientDamage;
 use crate::latency::KeyStamps;
 use crate::query::Ask;
@@ -21,6 +21,7 @@ struct Fixture {
     out: Outbox,
     peer: FrameReader<Stream>,
     router: Receiver<RouterMsg>,
+    _ctl: crossbeam_channel::Sender<Control>,
     _dir: tempfile::TempDir,
 }
 
@@ -32,7 +33,7 @@ fn fixture() -> Fixture {
     set_read_timeout(&peer, Some(Duration::from_secs(5))).expect("timeout");
     let stream = SharedStream::new(accept(&listener).expect("accept"));
     let (out, inbox) = outbox(QueueBudget::default());
-    let (_ctl_tx, ctl_rx) = bounded(1);
+    let (ctl_tx, ctl_rx) = bounded(1);
     let (wake_tx, wake_rx) = bounded(1);
     let (router_tx, router) = unbounded();
     let session = Session::new(
@@ -51,6 +52,7 @@ fn fixture() -> Fixture {
         out,
         peer: FrameReader::new(peer),
         router,
+        _ctl: ctl_tx,
         _dir: dir,
     }
 }
@@ -193,7 +195,7 @@ fn a_superseded_search_is_answered_at_once() {
     );
     assert_eq!(f.queued(), 2);
     for request in [2, 3] {
-        f.session.query_step().expect("step");
+        f.session.query_step_with(&mut Query::step).expect("step");
         assert!(
             matches!(
                 f.read(),
@@ -215,7 +217,7 @@ fn a_selection_over_the_limit_is_answered_empty_with_a_notice() {
         whole(&state),
         4,
     ));
-    f.session.query_step().expect("step");
+    f.session.query_step_with(&mut Query::step).expect("step");
     assert_eq!(
         f.read(),
         ServerMsg::SelectedText {
@@ -246,7 +248,7 @@ fn a_query_superseded_while_waiting_for_its_lock_gives_up_the_wait() {
         let (done_tx, done) = bounded(1);
         let session = &mut f.session;
         let stepper = s.spawn(move || {
-            let stepped = session.query_step();
+            let stepped = session.query_step_with(&mut Query::step);
             let _ = done_tx.send(());
             stepped
         });
@@ -266,7 +268,7 @@ fn a_query_superseded_while_waiting_for_its_lock_gives_up_the_wait() {
             ..
         }
     ));
-    f.session.query_step().expect("step");
+    f.session.query_step_with(&mut Query::step).expect("step");
     assert!(matches!(
         f.read(),
         ServerMsg::SearchResult {
@@ -275,5 +277,63 @@ fn a_query_superseded_while_waiting_for_its_lock_gives_up_the_wait() {
             ..
         }
     ));
+    assert_eq!(f.queued(), 0);
+}
+
+/// A long unlocked query takes one chunk per turn, and every message ready
+/// at a turn's look is written before that turn's chunk (not one message per
+/// chunk), so the window's own updates do not wait on its query.
+#[test]
+fn every_ready_message_is_written_before_the_next_chunk() {
+    const MESSAGES: usize = 3;
+    let mut f = fixture();
+    let t = TerminalId::from(1);
+    let state = Arc::new(Mutex::new(TermState::new(20, 5, 1000)));
+    for n in 0..2000 {
+        state.lock().feed(
+            format!("line {n}\r\n").as_bytes(),
+            Instant::now(),
+            &mut EventBatch::new(),
+        );
+    }
+    assert!(f.out.query(Query::new(
+        t,
+        Some(Arc::clone(&state)),
+        whole(&state),
+        usize::MAX
+    )));
+    for n in 0..MESSAGES {
+        assert!(f.out.msg(ServerMsg::Notice {
+            text: n.to_string()
+        }));
+    }
+    let steps = std::cell::Cell::new(0);
+    let mut step = |q: &mut Query, s: &TermState| {
+        steps.set(steps.get() + 1);
+        q.step(s)
+    };
+    // The first turn: the query is taken in (it was queued first), then the
+    // messages behind it are all written, then one chunk.
+    assert!(f.session.turn_with(&mut step).expect("turn"));
+    assert_eq!(steps.get(), 1, "one chunk in the turn");
+    assert!(!f.session.queries.is_empty(), "the query needs more chunks");
+    assert_eq!(f.queued(), 1, "only the unanswered query is still counted");
+    let mut turns = 1;
+    while !f.session.queries.is_empty() {
+        assert!(f.session.turn_with(&mut step).expect("turn"));
+        turns += 1;
+        assert!(turns < 100, "the query never finished");
+    }
+    assert!(steps.get() >= 2, "several chunks: {}", steps.get());
+    for n in 0..MESSAGES {
+        assert_eq!(
+            f.read(),
+            ServerMsg::Notice {
+                text: n.to_string()
+            },
+            "in arrival order"
+        );
+    }
+    assert!(matches!(f.read(), ServerMsg::SelectedText { .. }));
     assert_eq!(f.queued(), 0);
 }

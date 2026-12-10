@@ -40,6 +40,7 @@ use parking_lot::MutexGuard;
 use crate::client::{Control, Inbox, Latest, Outgoing, SharedStream, Shown};
 use crate::damage::ClientDamage;
 use crate::latency::KeyStamps;
+use crate::query::{Answer, Query};
 use crate::router::{RouterMsg, panic_text};
 use queries::Queries;
 
@@ -183,11 +184,7 @@ impl Session {
             } else {
                 // Queries wait: a look at the other inputs without sleeping,
                 // then one query step.
-                let event = self.next_event(Some(Duration::ZERO));
-                match self.handle(event) {
-                    Ok(true) => self.query_step().map(|()| true),
-                    other => other,
-                }
+                self.turn_with(&mut Query::step)
             };
             match result {
                 Ok(true) => {}
@@ -199,6 +196,32 @@ impl Session {
             }
         }
         tracing::debug!("session ended");
+    }
+
+    /// One turn while queries wait: handles every event ready now (in arrival
+    /// order, query hand-overs joining the queue in order), then takes one
+    /// query step. The drain is bounded by the events queued when the look
+    /// starts, so a window flooding messages cannot starve its own query:
+    /// what arrives meanwhile waits for the next turn. `Ok(false)` once the
+    /// reader or the router has let go of this client.
+    fn turn_with(
+        &mut self,
+        step: &mut impl FnMut(&mut Query, &TermState) -> Option<Answer>,
+    ) -> io::Result<bool> {
+        // Messages and controls ready now, plus one for the wake signal.
+        let mut ready = self.out.rx.len() + self.ctl.len() + 1;
+        while ready > 0 {
+            ready -= 1;
+            match self.next_event(Some(Duration::ZERO)) {
+                Event::Timeout => break,
+                event => {
+                    if !self.handle(event)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        self.query_step_with(step).map(|()| true)
     }
 
     /// Acts on one event. `Ok(false)` once the reader or the router has let

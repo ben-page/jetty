@@ -1,7 +1,7 @@
 //! The session's queries (`crate::query`): kept in the order the router handed
 //! them over and answered in that order, with at most one step between two
-//! looks at the session's other inputs, so other messages for the window may
-//! overtake a running query. A newer search supersedes one of the same
+//! looks at the session's other inputs (every message ready at a look is
+//! handled first), so other messages for the window overtake a running query. A newer search supersedes one of the same
 //! terminal not yet answered, and a visible-match search one of its own kind:
 //! the older is answered at once, empty (`Gone` for a search), and dropped.
 //!
@@ -99,13 +99,9 @@ fn write_answer(
 }
 
 impl Session {
-    /// Spends at most one step on the next query.
-    pub(super) fn query_step(&mut self) -> io::Result<()> {
-        self.query_step_with(&mut Query::step)
-    }
-
-    /// [`query_step`](Self::query_step) with any step, so a panic in it can be
-    /// tested. The terminal's lock is awaited as for a push, writing the
+    /// Spends at most one step, `step`, on the next query (`Query::step`; a
+    /// test may pass another, so a panic in it can be tested).
+    /// The terminal's lock is awaited as for a push, writing the
     /// router's messages meanwhile; a query superseded while it waits is not
     /// stepped.
     pub(super) fn query_step_with(
