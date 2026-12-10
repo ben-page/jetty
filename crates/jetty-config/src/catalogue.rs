@@ -12,8 +12,9 @@ use serde::de::DeserializeOwned;
 
 use crate::schemes;
 use crate::settings::{
-    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, DEFAULT_EMOJI_FONT, MAX_FONT_SIZE,
-    MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings, spelling,
+    ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, MAX_FONT_SIZE, MAX_OPACITY, MAX_SCROLLBACK,
+    MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY, Settings, emoji_font_or_default,
+    family_or_default, spelling,
 };
 use crate::write::{SettingEdit, SettingValue};
 
@@ -282,7 +283,11 @@ static ENTRIES: &[Entry] = &[
         applies: Applies::Now,
         previews: true,
         read: |s| name_or_none(s.font.family.as_ref()),
-        write: |s, v| set_name_or_none(&mut s.font.family, v),
+        write: |s, v| {
+            if let SettingValue::Str(name) = v {
+                s.font.family = family_or_default(name);
+            }
+        },
     },
     Entry {
         key: "font.size_px",
@@ -322,11 +327,7 @@ static ENTRIES: &[Entry] = &[
         read: |s| SettingValue::Str(s.emoji_font.clone()),
         write: |s, v| {
             if let SettingValue::Str(name) = v {
-                s.emoji_font = if name.is_empty() {
-                    DEFAULT_EMOJI_FONT.to_owned()
-                } else {
-                    name.clone()
-                };
+                s.emoji_font = emoji_font_or_default(name.clone());
             }
         },
     },

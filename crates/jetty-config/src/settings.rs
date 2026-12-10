@@ -19,6 +19,8 @@ pub(crate) use error::Problem;
 pub(crate) use load::load_strict;
 pub use load::{Loaded, load};
 pub(crate) use load::{line_col, parse};
+#[cfg(test)]
+pub(crate) use sections::DEFAULT_EMOJI_FONT;
 pub use sections::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, CursorSettings,
     CursorStyle, FontSettings, KeyOverrides, KeyboardSettings, MAX_FONT_FALLBACK_BYTES,
@@ -27,6 +29,6 @@ pub use sections::{
     WindowMode, WindowSettings, WorkspaceSettings,
 };
 pub(crate) use sections::{
-    DEFAULT_EMOJI_FONT, MAX_FONT_SIZE, MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE,
-    MIN_OPACITY, spelling,
+    MAX_FONT_SIZE, MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY,
+    emoji_font_or_default, family_or_default, spelling,
 };

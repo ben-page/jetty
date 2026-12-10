@@ -1201,7 +1201,7 @@ mod tests {
             &[edit("emoji_font", Some(SettingValue::Str(String::new())))],
         );
         assert_eq!(out, "emoji_font = \"\"\n");
-        assert_eq!(loaded(&out).emoji_font, "");
+        assert_eq!(loaded(&out).emoji_font, crate::settings::DEFAULT_EMOJI_FONT);
     }
 
     #[test]

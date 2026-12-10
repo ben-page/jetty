@@ -531,13 +531,15 @@ fn font_names_are_capped() {
                 .unwrap_or_else(|err| panic!("{key} at {} bytes should load: {err}", name.len()));
         }
     }
-    // Empty is the default font, as before: stored as it is written.
+    // Empty is the default font: it loads as the default, as the dialog sets it.
     let loaded =
         load_strict(&write(&dir, "[font]\nfamily = \"\"\n")).expect("an empty family loads");
-    assert_eq!(loaded.font.family.as_deref(), Some(""));
+    assert_eq!(loaded.font.family, None);
+    assert_eq!(loaded, Settings::default());
     let loaded =
         load_strict(&write(&dir, "emoji_font = \"\"\n")).expect("an empty emoji_font loads");
-    assert_eq!(loaded.emoji_font, "");
+    assert_eq!(loaded.emoji_font, DEFAULT_EMOJI_FONT);
+    assert_eq!(loaded, Settings::default());
     for (text, key, needle) in [
         (
             format!("[font]\nfamily = \"{}\"\n", a(max + 1)),

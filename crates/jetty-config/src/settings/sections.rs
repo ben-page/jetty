@@ -44,9 +44,10 @@ fn font_name_problem(what: &str, name: &str) -> Option<String> {
 #[non_exhaustive]
 pub struct FontSettings {
     /// Font family, at most [`MAX_FONT_FALLBACK_BYTES`] bytes with no NUL;
-    /// `None` (or empty) asks for "Noto Sans Mono". When that is not
-    /// installed, an installed monospaced font nearest regular weight is used
-    /// (a proportional font only if no monospaced font is installed).
+    /// `None` asks for "Noto Sans Mono". When that is not installed, an
+    /// installed monospaced font nearest regular weight is used (a
+    /// proportional font only if no monospaced font is installed). An empty
+    /// name in the file loads as `None` ([`family_or_default`]).
     pub family: Option<String>,
     /// Size in pixels (4.0 to 200.0). Default 14.0.
     pub size_px: f32,
@@ -94,7 +95,7 @@ impl Check for FontSettings {
                 .at("size_px"),
             );
         }
-        // An empty family is the system monospace font, as `None` is.
+        // An empty family is unset, as `None` is.
         if let Some(family) = self.family.as_deref().filter(|f| !f.is_empty())
             && let Some(why) = font_name_problem("font.family", family)
         {
@@ -119,7 +120,9 @@ impl Check for FontSettings {
 }
 
 /// A choice value's spelling in the file: what serde writes for it (its
-/// `rename_all`), the one place a choice enum's file values are spelled.
+/// `rename_all`). serde is the source of every choice enum's file values; the
+/// catalogue's `Kind::Choice` lists are tied to it both ways by tests
+/// (`choices_match_the_loader`, `a_setting_change_writes_the_catalogue_spelling`).
 pub(crate) fn spelling<T: Serialize>(value: T) -> String {
     // A unit enum always serializes to a string, so the fallback never runs;
     // `choices_match_the_loader` reads every choice back to prove it.
@@ -526,7 +529,8 @@ pub struct Settings {
     /// Scrollback history per terminal (at most 1,000,000). Default 10,000.
     pub scrollback_lines: usize,
     /// Emoji font family, at most [`MAX_FONT_FALLBACK_BYTES`] bytes with no
-    /// NUL; empty means the default. Default `Noto Color Emoji`.
+    /// NUL. An empty name in the file loads as the default
+    /// ([`emoji_font_or_default`]). Default `Noto Color Emoji`.
     pub emoji_font: String,
     /// Key binding overrides.
     pub keys: KeyOverrides,
@@ -595,6 +599,32 @@ pub(crate) const MAX_SCROLLBACK: usize = 1_000_000;
 /// The default `emoji_font`.
 pub(crate) const DEFAULT_EMOJI_FONT: &str = "Noto Color Emoji";
 
+/// A `font.family` name as the settings hold it: empty is `None`, unset
+/// ([`FontSettings::family`] says what that selects). The loader and the
+/// catalogue both set the family through it, so the file and the dialog
+/// agree.
+pub(crate) fn family_or_default(name: &str) -> Option<String> {
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// An `emoji_font` name as the settings hold it: empty is
+/// [`DEFAULT_EMOJI_FONT`]. The loader and the catalogue both set it through
+/// this.
+pub(crate) fn emoji_font_or_default(name: String) -> String {
+    if name.is_empty() {
+        DEFAULT_EMOJI_FONT.to_owned()
+    } else {
+        name
+    }
+}
+
+/// A `[font]` table as the loader stores it: its family through
+/// [`family_or_default`].
+pub(super) fn tidy_font(mut font: FontSettings) -> FontSettings {
+    font.family = font.family.as_deref().and_then(family_or_default);
+    font
+}
+
 impl Settings {
     /// The strict check: the first rule any key breaks, or a whole-file rule.
     /// The loader's result always passes it.
@@ -608,32 +638,53 @@ impl Settings {
     /// Every rule each key's value breaks, with its top-level key (each key's
     /// own check, in field order), then the first whole-file rule broken.
     fn problems(&self) -> Vec<(&'static str, Problem)> {
+        // No `..`: a new field does not compile until it gets its check here.
+        let Self {
+            font,
+            colors,
+            tabs,
+            cursor,
+            keyboard,
+            scrollback_lines,
+            emoji_font,
+            keys,
+            shell,
+            profiles,
+            default_profile,
+            shell_integration,
+            menus,
+            window,
+            new_terminal,
+            workspaces,
+            status,
+            activity_panel,
+            overview,
+            notifications,
+            tray,
+        } = self;
         let mut out = Vec::new();
         let mut add = |key, ps: Vec<Problem>| out.extend(ps.into_iter().map(|p| (key, p)));
-        add("font", self.font.problems());
-        add("colors", self.colors.problems());
-        add("tabs", self.tabs.problems());
-        add("cursor", self.cursor.problems());
-        add("keyboard", self.keyboard.problems());
-        add(
-            "scrollback_lines",
-            scrollback_problems(&self.scrollback_lines),
-        );
-        add("emoji_font", emoji_font_problems(&self.emoji_font));
-        add("keys", self.keys.problems());
-        add("shell", shell_problems(&self.shell));
-        add("profiles", profiles::problems(&self.profiles));
-        add("default_profile", no_rules(&self.default_profile));
-        add("shell_integration", self.shell_integration.problems());
-        add("menus", self.menus.problems());
-        add("window", self.window.problems());
-        add("new_terminal", no_rules(&self.new_terminal));
-        add("workspaces", self.workspaces.problems());
-        add("status", self.status.problems());
-        add("activity_panel", self.activity_panel.problems());
-        add("overview", self.overview.problems());
-        add("notifications", self.notifications.problems());
-        add("tray", self.tray.problems());
+        add("font", font.problems());
+        add("colors", colors.problems());
+        add("tabs", tabs.problems());
+        add("cursor", cursor.problems());
+        add("keyboard", keyboard.problems());
+        add("scrollback_lines", scrollback_problems(scrollback_lines));
+        add("emoji_font", emoji_font_problems(emoji_font));
+        add("keys", keys.problems());
+        add("shell", shell_problems(shell));
+        add("profiles", crate::profiles::problems(profiles));
+        add("default_profile", no_rules(default_profile));
+        add("shell_integration", shell_integration.problems());
+        add("menus", menus.problems());
+        add("window", window.problems());
+        add("new_terminal", no_rules(new_terminal));
+        add("workspaces", workspaces.problems());
+        add("status", status.problems());
+        add("activity_panel", activity_panel.problems());
+        add("overview", overview.problems());
+        add("notifications", notifications.problems());
+        add("tray", tray.problems());
         if let Some((pair, p)) = Pair::ALL.iter().find_map(|r| r.check(self).map(|p| (r, p))) {
             out.push((pair.keys().1.name(), p));
         }

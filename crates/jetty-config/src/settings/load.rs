@@ -11,7 +11,8 @@ use toml::de::{DeTable, DeValue, ValueDeserializer};
 
 use super::error::{ConfigError, Problem, Seg};
 use super::sections::{
-    Check, Pair, Settings, Tied, emoji_font_problems, no_rules, scrollback_problems, shell_problems,
+    Check, Pair, Settings, Tied, emoji_font_or_default, emoji_font_problems, no_rules,
+    scrollback_problems, shell_problems, tidy_font,
 };
 use crate::profiles::{self, Profile};
 
@@ -175,13 +176,16 @@ impl<'a> Loader<'a> {
             ($field:ident) => {
                 take!($field, Check::problems)
             };
-            ($field:ident, $rules:expr) => {{
+            ($field:ident, $rules:expr) => {
+                take!($field, $rules, std::convert::identity)
+            };
+            ($field:ident, $rules:expr, $tidy:expr) => {{
                 let e = Entry {
                     name: stringify!($field),
                     key_span,
                     value,
                 };
-                self.out.$field = self.take(&e, &b.$field, &d.$field, $rules).0;
+                self.out.$field = self.take(&e, &b.$field, &d.$field, $rules, $tidy).0;
             }};
         }
         macro_rules! tie {
@@ -191,20 +195,21 @@ impl<'a> Loader<'a> {
                     key_span,
                     value,
                 };
-                let (v, source) = self.take(&e, &b.$field, &d.$field, $rules);
+                let (v, source) =
+                    self.take(&e, &b.$field, &d.$field, $rules, std::convert::identity);
                 self.out.$field = v;
                 self.sources[$tied as usize] = source;
                 self.tied[$tied as usize] = Some(e);
             }};
         }
         match name {
-            "font" => take!(font),
+            "font" => take!(font, Check::problems, tidy_font),
             "colors" => take!(colors),
             "tabs" => take!(tabs),
             "cursor" => take!(cursor),
             "keyboard" => take!(keyboard),
             "scrollback_lines" => take!(scrollback_lines, scrollback_problems),
-            "emoji_font" => take!(emoji_font, emoji_font_problems),
+            "emoji_font" => take!(emoji_font, emoji_font_problems, emoji_font_or_default),
             "keys" => tie!(keys, Tied::Keys, Check::problems),
             "shell" => take!(shell, shell_problems),
             "profiles" => tie!(profiles, Tied::Profiles, |p: &Vec<Profile>| {
@@ -236,17 +241,20 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// The file's value for `entry`, or the kept value when it does not
-    /// deserialize or breaks a rule (each rule broken is an error).
+    /// The file's value for `entry` as `tidy` stores it, or the kept value
+    /// when it does not deserialize or breaks a rule (each rule broken is an
+    /// error).
     fn take<T: DeserializeOwned + Clone>(
         &mut self,
         entry: &Entry<'a>,
         base: &T,
         default: &T,
         rules: impl Fn(&T) -> Vec<Problem>,
+        tidy: impl Fn(T) -> T,
     ) -> (T, Source) {
         match T::deserialize(ValueDeserializer::from(entry.value.clone())) {
             Ok(v) => {
+                let v = tidy(v);
                 let problems = rules(&v);
                 if problems.is_empty() {
                     return (v, Source::File);
