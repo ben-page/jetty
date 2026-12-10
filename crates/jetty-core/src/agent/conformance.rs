@@ -40,8 +40,8 @@ fn assert_reads_ask_for_bytes(outs: &[AgentOutput], what: &str) {
 ///
 /// Checks that the id round-trips, an empty context detects `No`, `detect` accepts every one of
 /// `samples`, and a monitor survives a fixed stream of garbage inputs without emitting
-/// `Activity`, and every `Read` it asks for names a `max_bytes` above zero. An adapter with an [`integration`](AgentAdapter::integration) is also held to
-/// the integration's contract.
+/// `Activity`, and every `Read` it asks for names a `max_bytes` above zero. An adapter with an
+/// [`integration`](AgentAdapter::integration) is also held to the integration's contract.
 ///
 /// # Panics
 /// On any contract violation.

@@ -12,11 +12,12 @@
 //! # Host contract
 //!
 //! - `Read` of a file answers `FileRead` with its bytes; a file larger than the read's `max_bytes`
-//!   or than 64 MiB answers `FileMissing`. `Read` of a directory
-//!   answers `FileRead` with its UTF-8 entry names, sorted, one per line (`\n`-separated, one
-//!   level, no `.`/`..`; the last names are dropped past the cap). A missing or unreadable path, a symlink, and anything but a regular
-//!   file or folder answer `FileMissing`: reads never follow a symlink in the last component nor
-//!   wait on a FIFO (the path is opened once, `O_NOFOLLOW | O_NONBLOCK`, and checked by `fstat`).
+//!   or than 64 MiB answers `FileMissing`. `Read` of a directory answers `FileRead` with its
+//!   UTF-8 entry names, sorted, one per line (`\n`-separated, one level, no `.`/`..`; the last
+//!   names are dropped past the cap). A missing or unreadable path, a symlink, and anything but a
+//!   regular file or folder answer `FileMissing`: reads never follow a symlink in the last
+//!   component nor wait on a FIFO (the path is opened once, `O_NOFOLLOW | O_NONBLOCK`, and
+//!   checked by `fstat`).
 //! - Reads and watches are confined to the adapter's `file_roots` (read once at start, compared
 //!   lexically by component): outside them a `Read` answers `FileMissing` and a `Watch` is not
 //!   started.
