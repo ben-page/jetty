@@ -247,6 +247,7 @@ impl Router {
         if !self.observers.contains_key(&w) {
             return;
         }
+        let mut notice = None;
         let attached = match to {
             AttachTo::Workspace(id) => {
                 let ws = WorkspaceId::from(*id);
@@ -265,11 +266,16 @@ impl Router {
                 let launch = launch.map_or_default(launch_of);
                 self.model.attach_window_to_new(w, cwd, launch)
             }
-            AttachTo::Default => self.model.attach_window_with(
-                w,
-                launch.and_then(path_of),
-                launch.map_or_default(launch_of),
-            ),
+            AttachTo::Default => self
+                .attach_default(
+                    w,
+                    launch.and_then(path_of),
+                    launch.map_or_default(launch_of),
+                )
+                .map(|(ws, fx, said)| {
+                    notice = said;
+                    (ws, fx)
+                }),
             _ => return,
         };
         // `w` is an empty window (an observer), so the model shows nothing in it and never refuses here.
@@ -297,6 +303,9 @@ impl Router {
             focused_at: o.focused_at,
         };
         self.register_client(w, o.link, ws, fx, carried);
+        if let Some(text) = notice {
+            self.send(w, ServerMsg::Notice { text });
+        }
     }
 
     /// How a workspace reaches connection `w` when it asked for one that is

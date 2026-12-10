@@ -797,6 +797,12 @@ impl Model {
         })
     }
 
+    /// How many workspaces are detached (shown in no window).
+    #[must_use]
+    pub fn detached_count(&self) -> usize {
+        self.detached.len()
+    }
+
     /// Whether the server may exit: no live terminals and no clients.
     #[must_use]
     pub fn should_exit(&self, connected_clients: usize) -> bool {
@@ -1315,6 +1321,21 @@ mod tests {
         let fresh = ids[0];
         assert!(fresh > 50, "{fresh}");
         assert_eq!(ids.iter().filter(|&&i| i == fresh).count(), 1);
+    }
+
+    #[test]
+    fn detached_count_follows_detach_and_reattach() {
+        let mut m = Model::new(vec![]);
+        let (a, _) = m.attach_window(w(1)).unwrap();
+        let (b, _) = m.attach_window(w(2)).unwrap();
+        assert_eq!(m.detached_count(), 0);
+        m.detach_window(w(1), UnixSeconds(2));
+        m.detach_window(w(2), UnixSeconds(3));
+        assert_eq!(m.detached_count(), 2);
+        let (again, _) = m.attach_window(w(3)).unwrap();
+        assert_eq!(again, b, "the most recently detached");
+        assert_eq!(m.detached_count(), 1);
+        assert_ne!(a, b);
     }
 
     #[test]

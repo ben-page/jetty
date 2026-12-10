@@ -638,6 +638,7 @@ impl Router {
         let w = link.window;
         let launch = link.launch.as_deref().map_or_default(launch_of);
         let launch_path = link.launch.as_deref().and_then(path_of);
+        let mut notice = None;
         let attached = match &link.attach {
             AttachTo::Workspace(id) => {
                 let id = WorkspaceId::from(id.0);
@@ -651,7 +652,12 @@ impl Router {
                 self.attach_observer(link);
                 return;
             }
-            _ => self.model.attach_window_with(w, launch_path, launch),
+            _ => self
+                .attach_default(w, launch_path, launch)
+                .map(|(ws, fx, said)| {
+                    notice = said;
+                    (ws, fx)
+                }),
         };
         // A new connection's window id is fresh, so only a workspace shown elsewhere or gone is refused here.
         let Some((ws, fx)) = attached else {
@@ -661,6 +667,9 @@ impl Router {
             return;
         };
         self.register_client(w, link, ws, fx, Carried::default());
+        if let Some(text) = notice {
+            self.send(w, ServerMsg::Notice { text });
+        }
     }
 
     /// Registers window `w`, which the model shows `ws` in, applies `fx` and

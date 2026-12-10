@@ -68,7 +68,9 @@ A split (Split Right, Split Down, their shortcuts) opens a shell in the same pla
 - **Closing a window detaches its workspace.** Its terminals keep running in the Jetty server, and the workspace stays
   in the switcher and the [Overview](notifications-and-tray.md#the-overview), ready to open again.
 - **Running `jetty`** opens the workspace you detached most recently, or a new workspace when none is detached. (In
-  [single window mode](#window-modes) it raises the window you used last instead.)
+  [single window mode](#window-modes) it raises the window you used last instead.) When other workspaces are still
+  detached, a notice at the bottom says so, for example "Reattached brave-otter (2 more detached)"; find them in the
+  switcher or the Overview.
 - **A terminal ends only** when its program exits, when you close it, when you end its workspace, with **File →
   Quit and End Everything**, or when the Jetty server stops (see [After a crash, a reboot or an
   upgrade](#after-a-crash-a-reboot-or-an-upgrade)). Closing it, ending its workspace and Quit and End Everything put

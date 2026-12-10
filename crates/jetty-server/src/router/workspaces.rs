@@ -86,7 +86,38 @@ fn follows(dest: WorkspaceDest) -> bool {
     matches!(dest, WorkspaceDest::Repo)
 }
 
+/// What a launch that reattached workspace `name` says while `more` other
+/// workspaces are still detached: closing a window detaches its workspace,
+/// so they would otherwise pile up unseen.
+fn reattach_notice(name: &str, more: usize) -> String {
+    format!("Reattached {name} ({more} more detached)")
+}
+
 impl Router {
+    /// Shows a workspace in window `w` as `AttachTo::Default` does: the most
+    /// recently detached one, else a new one with `cwd` and `launch`. Returns
+    /// the model's answer (`None` when `w` already shows one) and, when it
+    /// reattached one while others are still detached, the notice to send `w`
+    /// once it is registered.
+    pub(super) fn attach_default(
+        &mut self,
+        w: WindowId,
+        cwd: Option<String>,
+        launch: Launch,
+    ) -> Option<(WorkspaceId, Vec<Effect>, Option<String>)> {
+        let before = self.model.detached_count();
+        let (ws, fx) = self.model.attach_window_with(w, cwd, launch)?;
+        let more = self.model.detached_count();
+        let notice = (more < before && more > 0)
+            .then(|| {
+                self.model
+                    .workspace(ws)
+                    .map(|wk| reattach_notice(&wk.name, more))
+            })
+            .flatten();
+        Some((ws, fx, notice))
+    }
+
     /// Window `w`'s workspace preferences, as its client resolved them. When
     /// auto workspace per repo turns on, its workspace may adopt its repo now
     /// (the prefs may arrive after the context). With it on, adoption also

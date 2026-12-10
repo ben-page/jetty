@@ -79,6 +79,45 @@ fn attach_to_a_named_workspace_shows_it() {
     assert_eq!(later.workspace.as_ref().map(|w| w.id), Some(extra_id));
 }
 
+/// Detaches window `c`, leaving its workspace detached, and returns that workspace.
+#[allow(clippy::expect_used)]
+fn detach(mut c: TestClient) -> WorkspaceView {
+    let view = c.workspace.clone().expect("workspace");
+    c.send(&ClientMsg::Detach);
+    c.wait_eof();
+    view
+}
+
+#[test]
+fn a_launch_that_reattaches_says_how_many_more_are_detached() {
+    let server = TestServer::start();
+    let (mut keep, _) = attach(&server);
+    // Both attached first, so each gets a workspace of its own.
+    let (first, _) = attach(&server);
+    let (second, _) = attach(&server);
+    let older = detach(first);
+    let newest = detach(second);
+    // A plain launch reattaches the newest and names the other.
+    let (mut a, _) = attach(&server);
+    assert_eq!(a.workspace.as_ref().map(|w| w.id), Some(newest.id));
+    a.wait_until("the reattach notice", |c| !c.notices.is_empty());
+    assert_eq!(
+        a.notices,
+        [format!("Reattached {} (1 more detached)", newest.name)]
+    );
+    // The last detached one: reattached with no notice, nothing else waits.
+    let (mut b, _) = attach(&server);
+    assert_eq!(b.workspace.as_ref().map(|w| w.id), Some(older.id));
+    round_trip(&mut b);
+    assert!(b.notices.is_empty(), "{:?}", b.notices);
+    // A new workspace says nothing either; nor does the window that was there.
+    let (mut c, _) = attach(&server);
+    round_trip(&mut c);
+    assert!(c.notices.is_empty(), "{:?}", c.notices);
+    flush(&mut keep);
+    assert!(keep.notices.is_empty(), "{:?}", keep.notices);
+}
+
 #[test]
 fn attach_to_a_shown_workspace_is_refused() {
     let server = TestServer::start();
