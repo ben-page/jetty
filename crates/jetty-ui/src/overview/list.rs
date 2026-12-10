@@ -716,6 +716,11 @@ fn row_clicks(s: &OverviewState, i: usize, r: Rect, resp: &egui::Response, click
 fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
     if let Some((i, now)) = clicks.press {
         s.row_press = key_of(&s.rows()[i]).map(|k| (k, s.row_presses.press(now, k)));
+        // A row that does nothing (a heading, a notice) ends a row's count,
+        // as a press off the rows does.
+        if s.row_press.is_none() {
+            s.row_presses = ClickCounter::default();
+        }
     }
     // The click ends the second press of a double click on its row.
     let open = clicks

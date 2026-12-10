@@ -455,3 +455,75 @@ fn a_click_elsewhere_between_two_clicks_on_a_row_is_no_double_click() {
         "opened: {sent:?}"
     );
 }
+
+/// A click on a row, one on a status heading (a row that does nothing),
+/// then one on the row again, all within `MULTI_CLICK_SECS`: no double
+/// click (the heading ends the row's count, as a press off the rows does).
+#[test]
+fn a_click_on_a_heading_between_two_clicks_on_a_row_is_no_double_click() {
+    let mut app = with_overview();
+    let mut view = jetty_view(&app);
+    let mut tab = OverviewTab::default();
+    tab.id = TabId::from(11);
+    tab.terminals = vec![overview_term(term(3), StatusView::Done)];
+    let mut docs = OverviewWorkspace::default();
+    docs.id = WorkspaceId::from(99);
+    docs.name = "docs".to_owned();
+    docs.tabs = vec![tab];
+    view.workspaces.push(docs);
+    app.overview_view(view);
+    app.refresh_overview();
+    for _ in 0..2 {
+        app.overview_frame(&[], |_| {});
+    }
+    app.take_sent();
+    let (row, heading) = {
+        let ov = app.overview.as_ref().expect("open");
+        let rows = ov.rows();
+        let find = |p: &dyn Fn(&Row) -> bool| {
+            rows.iter()
+                .position(p)
+                .unwrap_or_else(|| panic!("{rows:?}"))
+        };
+        let x = find(&|r| matches!(r, Row::Terminal { id, .. } if *id == term(3)));
+        let h = find(&|r| matches!(r, Row::StatusHeader { .. }));
+        let tops = ov.row_tops();
+        let list = layout().list;
+        let at = |i: usize| {
+            pos2(
+                list.center().x,
+                list.top() + f32::midpoint(tops[i], tops[i + 1]),
+            )
+        };
+        (at(x), at(h))
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let t0 = app.ctx.input(|i| i.time) + 1.0;
+    for (dt, events) in [
+        (0.0, vec![Event::PointerMoved(row), button(row, true)]),
+        (0.05, vec![button(row, false)]),
+        (
+            0.1,
+            vec![Event::PointerMoved(heading), button(heading, true)],
+        ),
+        (0.15, vec![button(heading, false)]),
+        (0.2, vec![Event::PointerMoved(row), button(row, true)]),
+        (0.25, vec![button(row, false)]),
+        (0.35, vec![]),
+    ] {
+        app.overview_frame_at(t0 + dt, &events, |_| {});
+    }
+    let sent = app.take_sent();
+    assert!(
+        !sent.contains(&ClientMsg::Reveal {
+            term: term(3),
+            activation_token: None,
+        }),
+        "opened: {sent:?}"
+    );
+}
