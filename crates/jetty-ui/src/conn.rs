@@ -699,7 +699,7 @@ fn connect_or_start_at(
 }
 
 /// The attach for a server this window just started: a window with no
-/// workspace attaches as by default instead (R25: only `jetty --overview`
+/// workspace attaches as by default instead (only `jetty --overview`
 /// on the command line can start the server, as a tray implies a running
 /// one), and opens the Overview over its workspace.
 fn attach_after_start(attach: AttachTo) -> AttachTo {
@@ -1590,7 +1590,7 @@ mod tests {
         assert_eq!(c.attach(), &AttachTo::Overview);
         drop(c);
 
-        // No server: it is started, and the window attaches by default (R25).
+        // No server: it is started, and the window attaches by default.
         let path = dir.path().join("t.sock");
         let server = Arc::new(Mutex::new(None));
         let (slot, p) = (Arc::clone(&server), path.clone());

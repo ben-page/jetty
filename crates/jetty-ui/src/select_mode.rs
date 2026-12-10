@@ -1,6 +1,6 @@
 //! Select mode's model (pure, tested): a keyboard cursor over a terminal's
 //! text that moves, extends a selection and copies it (Windows Terminal's
-//! mark mode keys, D6).
+//! mark mode keys).
 //!
 //! The cursor and the selection's anchor are [`Pos`]itions, so they stay on
 //! their text while output streams and across a resize. Left, Right, Home,
@@ -341,7 +341,7 @@ impl MarkMode {
             || self.cursor < view.oldest
     }
 
-    /// Reads one input event (D6 keys). Arrows move; Ctrl+Left/Right move by
+    /// Reads one input event. Arrows move; Ctrl+Left/Right move by
     /// word; Page Up/Down move a page; Home/End go to the row's ends; Shift
     /// with any of these extends the selection, and a move without Shift
     /// drops it. Enter or the copy chord copies (once owed moves are done);

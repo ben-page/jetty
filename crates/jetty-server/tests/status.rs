@@ -150,7 +150,7 @@ fn program_notification_reaches_its_window_once_per_event() {
         assert_eq!(n.body, "B");
     }
 
-    // A burst of 20 from another terminal: 10 reach the window (D17).
+    // A burst of 20 from another terminal: 10 reach the window.
     a.send(&ClientMsg::NewTab { cwd_from: None });
     let ws = a.wait_workspace(|w| w.tabs.len() == 2);
     let t2 = leaves(&ws.tabs[1])[0];
@@ -223,10 +223,9 @@ fn program_exit_drops_working() {
     assert!(back.elapsed() < limit, "took {:?}", back.elapsed());
 }
 
-/// R22: a profile's command starts through the login shell, which `exec`s it,
+/// A profile's command starts through the login shell, which `exec`s it,
 /// so its foreground pid is the shell's for life; it still counts as a
-/// program in the foreground, and its bell in a hidden tab raises Needs you
-/// (D11).
+/// program in the foreground, and its bell in a hidden tab raises Needs you.
 #[test]
 fn profile_command_bell_in_hidden_tab_needs_you() {
     let server = TestServer::start();

@@ -1,5 +1,5 @@
-# RIS and DECSTR (plan 03). Case format: see src/spec/. Every expected value is a ruling
-# under design §6.1, with its sources (one quote per entry) and principle.
+# RIS and DECSTR. Case format: see src/spec/. Every expected value is a ruling
+# under the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -18,7 +18,7 @@ sources = [
   "xterm charproc.c, ReallyReset() (line 14516): '/* Reset modifier-resources to initial state */ xw->keyboard.modify_now = xw->keyboard.modify_1st;'",
   "xterm charproc.c, ReallyReset() (line 14643): 'CursorSet(screen, 0, 0, xw->flags); CursorSave(xw); } else { /* DECSTR */'",
   "xterm charproc.c, ReallyReset() (line 14621): 'screen->paste_brackets = OFF;'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), RIS contents: \"| RIS contents | What a full reset resets | P | P | — | v1 |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), RIS contents: \"| RIS contents | What a full reset resets | P | P | — | v1 |\"",
 ]
 [case.expect]
 screen = ["X", "", ""]
@@ -30,7 +30,7 @@ modify_other_keys = 0
 
 # No source speaks to kitty flags and RIS: xterm has no kitty keyboard protocol and the kitty specification does not
 # mention a full reset. The expected value follows the inventory's RIS row (a full reset resets everything the
-# program set) and design 5.4 (the engine owns its state); the owner confirms it in the plan's rulings.
+# program set) and jetty-vt.md § Scope (the engine owns its state).
 [[case]]
 name = "ris_empties_the_kitty_flag_stack"
 covers = ["`ESC c`", "RIS contents"]
@@ -39,7 +39,7 @@ steps = [ { bytes = '\e[>1u\e[>2u\ec' } ]
 principle = 4
 sources = [
   "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), RIS contents: \"| RIS contents | What a full reset resets | P | P | — | v1 |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), RIS contents: \"| RIS contents | What a full reset resets | P | P | — | v1 |\"",
 ]
 [case.expect]
 kitty_flags = 0
@@ -96,7 +96,7 @@ principle = 4
 sources = [
   "xterm charproc.c, ReallyReset() (line 14607): 'xw->flags = xw->initflags;'",
   "xterm charproc.c, case CASE_RIS (line 6202): 'case CASE_RIS: TRACE((\"CASE_RIS\\n\")); VTReset(xw, True, True);'",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
 ]
 [case.expect]
 damage = { rows = [0, 1, 2], full = true, cursor_or_modes = true }
@@ -132,7 +132,7 @@ sources = [
   "xterm charproc.c, ReallyReset() (line 14494): '/* reset scrolling region */ resetMarginMode(xw); bitclr(&xw->flags, ORIGIN);'",
   "VT510 RM, DECSTR (https://vt100.net/docs/vt510-rm/DECSTR.html), Table 5–9: \"Autowrap DECAWM No autowrap.\"",
   "xterm manual (xterm.man), autoWrap resource: \"Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSTR contents: \"| DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), DECSTR contents: \"| DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |\"",
 ]
 [case.expect]
 screen = ["abX", "", ""]
@@ -152,7 +152,7 @@ sources = [
   "xterm charproc.c, ReallyReset() (line 14529): 'if (full) { /* RIS */ if (screen->bellOnReset) Bell(xw, XkbBI_TerminalBell, 0); reset_displayed_graphics(screen); /* reset the mouse mode */ screen->send_mouse_pos = MOUSE_OFF;'",
   "xterm charproc.c, ReallyReset() (line 14621): 'screen->paste_brackets = OFF;'",
   "xterm charproc.c, case CASE_DECSTR (line 6207): 'case CASE_DECSTR: TRACE((\"CASE_DECSTR\\n\")); VTReset(xw, False, False);'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSTR contents: \"| DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), DECSTR contents: \"| DECSTR contents | Soft reset per VT510: modes, SGR, margins, charsets, saved cursor; screen kept | N | N | — | v1 | Decision 1. |\"",
 ]
 [case.expect]
 modes = { set = ["?1000", "?1004", "?2004"] }

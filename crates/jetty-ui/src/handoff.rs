@@ -1,4 +1,4 @@
-//! A launch's handoff in single window mode (spec §7): before it shows a
+//! A launch's handoff in single window mode (ADR-0031): before it shows a
 //! window, `jetty` (and `jetty --new-workspace`, `--attach-workspace`)
 //! attaches with `AttachTo::Handoff`. With a window open, the server carries
 //! out the request in the window used most recently, raises it with the

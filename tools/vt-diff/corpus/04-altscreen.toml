@@ -1,5 +1,5 @@
-# Alternate screens: modes 47, 1047, 1048 and 1049, per-screen saved cursors and kitty flags (plan 04). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Alternate screens: modes 47, 1047, 1048 and 1049, per-screen saved cursors and kitty flags. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08). Ghostty main c459db3 and kitty master e970d21, read 2026-12-08.
 
 [[case]]
@@ -40,7 +40,7 @@ sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), DECSET: \"Ps = 1 0 4 9 ⇒ Save cursor as in DECSC, xterm. After saving the cursor, switch to the Alternate Screen Buffer, clearing it first.\"; DECRST: \"Ps = 1 0 4 9 ⇒ Use Normal Screen Buffer and restore cursor as in DECRC, xterm.\"",
   "xterm-snapshots fe8ad11 charproc.c, dpmodes() (line 7587), case srm_OPT_ALTBUF_CURSOR (line 7825): 'if (IsSM()) { CursorSave(xw); ToAlternate(xw, True); ClearScreen(xw); } else { FromAlternate(xw, False); CursorRestore(xw); }': the clear is on entry only",
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
 ]
 [case.expect]
 screen = ["b", "c"]
@@ -182,7 +182,7 @@ steps = [ { bytes = '\e[?1049h1\r\n2\r\n3' } ]
 principle = 1
 sources = [
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
 ]
 [case.expect]
 screen = ["2", "3"]
@@ -197,7 +197,7 @@ steps = [ { bytes = '\e[>1u\e[?1049h' } ]
 principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Terminals must maintain separate stacks for the main and alternate screens.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
 ]
 [case.expect]
 kitty_flags = 0
@@ -211,7 +211,7 @@ steps = [ { bytes = '\e[>1u\e[?1049h\e[>5u\e[?1049l' } ]
 principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"Terminals must maintain separate stacks for the main and alternate screens.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
 ]
 [case.expect]
 kitty_flags = 1
@@ -224,7 +224,7 @@ steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?1049h' } ]
 principle = 4
 sources = [
   "xterm-snapshots fe8ad11 charproc.c, SwitchBufs() (line 9657), last statement (line 9686): 'ScrnUpdate(xw, 0, 0, rows, MaxCols(screen), False);': a buffer switch repaints every row",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
 ]
 [case.expect]
 damage = { rows = [0, 1, 2], full = true, cursor_or_modes = true }

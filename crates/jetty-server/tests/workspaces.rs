@@ -444,9 +444,9 @@ fn end_workspace_records_last_folders() {
     });
 }
 
-// Single window mode (spec §7): nothing opens a second window; a delivery
+// Single window mode (ADR-0031): nothing opens a second window; a delivery
 // that would open one switches the window used instead, and a move picked
-// from a menu leaves the window where it is, as in switcher mode (R24).
+// from a menu leaves the window where it is, as in switcher mode.
 
 /// A workspace no window shows, with two tabs (the second active), and the
 /// first tab's terminal.
@@ -493,7 +493,7 @@ fn single_mode_menu_move_tab_to_new_workspace_stays_here() {
         tab,
         to: WorkspaceTarget::New,
     });
-    // As in switcher mode (R24): a move picked from a menu leaves the window
+    // As in switcher mode: a move picked from a menu leaves the window
     // where it is and the new workspace detached.
     a.wait_workspace(|w| w.tabs.len() == 1);
     a.wait_until("a second, detached workspace", |c| {

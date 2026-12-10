@@ -1,5 +1,5 @@
-# Text extraction and occupied line length (plan 06). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle. All cases are query cases: rio-vt and alacritty report them not supported.
+# Text extraction and occupied line length. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle. All cases are query cases: rio-vt and alacritty report them not supported.
 # Sources read 2026-12-08: xterm(1), kitty changelog, Vim options, VS Code shell integration, the semantic prompts proposal (raw text), the jetty-vt design and inventory.
 
 [[case]]
@@ -9,8 +9,8 @@ size = [5, 3]
 steps = [ { bytes = 'abcdefgh' }, { text = { from = [0, 0], to = [1, 4] }, result = 'abcdefgh' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]
@@ -20,8 +20,8 @@ size = [10, 3]
 steps = [ { bytes = 'ab\r\ncd' }, { text = { from = [0, 0], to = [1, 9] }, result = 'ab\ncd' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]
@@ -32,7 +32,7 @@ steps = [ { bytes = 'ab   c   \r\nd' }, { text = { from = [0, 0], to = [1, 9] },
 principle = 3
 sources = [
   "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), resource trimSelection: \"If this resource is true, xterm will trim trailing spaces from text which is selected. It does not affect spaces which result in a wrapped line, nor will it trim the trailing newline from your selection. The default is \"false\".\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
 ]
 
 [[case]]
@@ -43,7 +43,7 @@ steps = [ { bytes = 'abcd efgh' }, { text = { from = [0, 0], to = [1, 4] }, resu
 principle = 3
 sources = [
   "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), resource trimSelection: \"If this resource is true, xterm will trim trailing spaces from text which is selected. It does not affect spaces which result in a wrapped line, nor will it trim the trailing newline from your selection. The default is \"false\".\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
 ]
 
 [[case]]
@@ -54,7 +54,7 @@ steps = [ { bytes = 'a\r\n\r\nb' }, { text = { from = [0, 0], to = [2, 4] }, res
 principle = 3
 sources = [
   "xterm(1) (https://invisible-island.net/xterm/manpage/xterm.html), resource trimSelection: \"If this resource is true, xterm will trim trailing spaces from text which is selected. It does not affect spaces which result in a wrapped line, nor will it trim the trailing newline from your selection. The default is \"false\".\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
 ]
 
 [[case]]
@@ -64,8 +64,8 @@ size = [10, 3]
 steps = [ { bytes = 'abcdef\r\nghijkl\r\nmnopqr' }, { text = { from = [0, 1], to = [2, 3], block = true }, result = 'bcd\nhij\nnop' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]
@@ -75,8 +75,8 @@ size = [5, 2]
 steps = [ { bytes = 'abcdefgh' }, { text = { from = [0, 0], to = [1, 4], block = true }, result = 'abcde\nfgh' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]
@@ -86,8 +86,8 @@ size = [10, 1]
 steps = [ { bytes = 'a中b' }, { text = { from = [0, 2], to = [0, 3] }, result = '中b' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]
@@ -97,8 +97,8 @@ size = [5, 1]
 steps = [ { bytes = 'e\xcc\x81x' }, { text = { from = [0, 0], to = [0, 1] }, result = 'e\xcc\x81x' } ]
 principle = 4
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
 ]
 
 [[case]]
@@ -108,8 +108,8 @@ size = [5, 2]
 steps = [ { bytes = 'abcd中' }, { text = { from = [0, 0], to = [1, 1] }, result = 'abcd中' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]
@@ -120,8 +120,8 @@ config = { scrollback = 10 }
 steps = [ { bytes = 'a\r\nb\r\nc' }, { text = { from = [-1, 0], to = [1, 0] }, result = 'a\nb\nc' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
 ]
 [case.expect]
 scrollback = ["a"]
@@ -134,8 +134,8 @@ config = { scrollback = 10 }
 steps = [ { bytes = 'ab' }, { mark = "s", at = [0, 0] }, { mark = "e", at = [0, 1] }, { bytes = '\r\nc\r\nd\r\n' }, { text = { from = "s", to = "e" }, result = 'ab' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
 ]
 [case.expect]
 positions = { s = [-2, 0] }
@@ -148,8 +148,8 @@ config = { scrollback = 10 }
 steps = [ { bytes = 'abcdefghijkl' }, { mark = "s", at = [0, 0] }, { mark = "e", at = [1, 1] }, { resize = [5, 3] }, { text = { from = "s", to = "e" }, result = 'abcdefghijkl' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
 ]
 
 [[case]]
@@ -160,7 +160,7 @@ steps = [ { bytes = 'a\tb' }, { text = { from = [0, 0], to = [0, 19] }, result =
 principle = 3
 sources = [
   "kitty changelog 0.14.5 (https://sw.kovidgoyal.net/kitty/changelog/): \"Implement a hack to (mostly) preserve tabs when cat-ting a file with them and then copying the text or passing screen contents to another program\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
 
 [[case]]

@@ -1,5 +1,5 @@
-# Escape sequences: save and restore cursor, index, tab set, character sets, keypad (plan 02). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Escape sequences: save and restore cursor, index, tab set, character sets, keypad. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -134,7 +134,7 @@ sources = [
   "xterm charproc.c, case CASE_IND (line 5484): 'TRACE((\"CASE_IND - index\\n\")); xtermIndex(xw, 1);'",
   "xterm cursor.c, xtermIndex() (line 297): 'indexing when below scrolling region is cursor down. ... if (screen->cur_row > screen->bot_marg || screen->cur_row + amount <= screen->bot_marg ... CursorDown(screen, j = screen->bot_marg - screen->cur_row); xtermScroll(xw, amount - j);'",
   "xterm util.c, xtermScroll() (line 968): 'limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return; ... Boolean scroll_all_lines = (Boolean) (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0);'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
 ]
 [case.expect]
 screen = ["", " b", ""]

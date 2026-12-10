@@ -269,7 +269,7 @@ fn newer_client_is_welcomed_at_the_servers_version() {
     }
 }
 
-/// The order a client that speaks several versions uses (D6): nothing after
+/// The order a client that speaks several versions uses (ADR-0029): nothing after
 /// `Hello` until `Welcome` arrives.
 #[test]
 fn attach_after_welcome_is_accepted() {

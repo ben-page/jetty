@@ -1,6 +1,6 @@
 # Jetty VT engine: inventory and tiers
 
-Status: tiers approved by the owner, 2026-12-07.
+Status: tiers approved by the owner; as of 2026-12-07, written while Jetty ran on rio-vt. "Design" below is the retired jetty-vt design (`git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md`); its live rules are in `jetty-vt.md`.
 
 This is the checklist for Jetty's own VT engine: every control, sequence, mode, reply and engine behavior a terminal
 may be asked for, with the version of Jetty that needs it.

@@ -1,5 +1,5 @@
-# Scroll up and down (plan 02). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Scroll up and down. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -11,7 +11,7 @@ principle = 3
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps ; Ps ; Ps ; Ps ; Ps T Initiate highlight mouse tracking (XTHIMOUSE), xterm.\"",
   "xterm charproc.c, case CASE_TRACK_MOUSE (line 4083): 'A single parameter other than zero is always scroll-down. ... if (nparam > 1 || GetParam(0) == 0) {'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), row XTHIMOUSE: \"| `CSI Ps ; Ps ; Ps ; Ps ; Ps T` | XTHIMOUSE | P | P | obsolete | won't | Both scroll down by the first parameter instead; consume it. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), row XTHIMOUSE: \"| `CSI Ps ; Ps ; Ps ; Ps ; Ps T` | XTHIMOUSE | P | P | obsolete | won't | Both scroll down by the first parameter instead; consume it. |\"",
 ]
 [case.expect]
 screen = ["a", "b", "c"]
@@ -26,8 +26,8 @@ principle = 2
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"CSI Ps S Scroll up Ps lines (default = 1) (SU), VT420, ECMA-48.\"",
   "xterm charproc.c, case CASE_SU (line 5435): 'xtermScroll(xw, one_if_default(0));'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), row `CSI Ps S`: \"| `CSI Ps S` | SU scroll up | Y | Y | yes | v1 | Lines go to scrollback per decision 9. |\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), row `CSI Ps S`: \"| `CSI Ps S` | SU scroll up | Y | Y | yes | v1 | Lines go to scrollback per decision 9. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
 ]
 [case.expect]
 screen = ["c", "", ""]
@@ -41,7 +41,7 @@ size = [5, 4]
 steps = [ { bytes = 'a\r\nb\r\nc\r\nd\e[2;3r\e[S' } ]
 principle = 2
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"9. **A scroll region pushes lines into scrollback only when it covers the whole screen.** Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\"",
   "xterm util.c, xtermScroll() (line 968): 'limit = screen->bot_marg - screen->top_marg + 1; if (amount > limit) amount = limit; if (amount <= 0) return; ... Boolean scroll_all_lines = (Boolean) (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0);'",
 ]
 [case.expect]

@@ -146,7 +146,7 @@ fn zero_width_attaches_to_the_previous_cell() {
     assert!(screen.cursor.pending_wrap());
 }
 
-// Ruling (design 6.1, principle 3): a mark at column 0 is dropped, as Ghostty does; xterm turns it into a base cell.
+// Ruling (jetty-vt.md principle 3): a mark at column 0 is dropped, as Ghostty does; xterm turns it into a base cell.
 #[test]
 fn zero_width_at_column_zero_is_dropped() {
     let mut screen = screen(5, 2);

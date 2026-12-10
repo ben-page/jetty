@@ -2,7 +2,7 @@
 //! terminal (spec §6.3). Menus only report the [`Command`] the user picked;
 //! the app carries it out.
 //!
-//! The bar's menus are arranged by noun (D3): File, Edit, Pane, Tab,
+//! The bar's menus are arranged by noun: File, Edit, Pane, Tab,
 //! Workspace, Window, Help. Each is built as [`Entry`] data by [`menu_entries`], with
 //! chord letters from [`crate::menu_tree`], and drawn from that data. Menu
 //! mode ([`crate::menu_keys`]) draws the same entries with key badges.
@@ -723,7 +723,7 @@ pub fn pane_menu(
     picked
 }
 
-/// The right-click menu of the scratch terminal (no activity panel, D16).
+/// The right-click menu of the scratch terminal (no activity panel).
 pub fn scratch_menu(ui: &mut Ui, term: TerminalId, has_selection: bool) -> Option<Command> {
     let mut picked = None;
     if ui.add_enabled(has_selection, Button::new("Copy")).clicked() {

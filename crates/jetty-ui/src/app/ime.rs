@@ -1,7 +1,7 @@
-//! Input-method composition in the window (D11, D12). `Event::Ime` goes to the keyboard's
+//! Input-method composition in the window. `Event::Ime` goes to the keyboard's
 //! terminal (`key_target`, the scratch terminal when it has the keyboard): the preedit is drawn
 //! into its grid (the overlay of [`TermView::set_preedit`]), a commit goes there as
-//! `ClientMsg::Text` (typed input; the server encodes it, jetty-vt 09 D4), and while a preedit
+//! `ClientMsg::Text` (typed input; the server encodes it), and while a preedit
 //! shows no key press, repeat or text reaches the terminal. Once a frame the window tells egui
 //! where the cursor cell is ([`IMEOutput`], purpose `Terminal`) while IME is allowed, and nothing
 //! otherwise, which turns the platform's IME off. The decisions are pure ([`ImeUi`], [`allowed`],
@@ -22,7 +22,7 @@ pub(super) struct ImeUi {
     state: ImeState,
     /// The terminal the composition belongs to: the keyboard's when its preedit last changed.
     term: Option<TerminalId>,
-    /// Ask egui to interrupt the composition (D12), once.
+    /// Ask egui to interrupt the composition, once.
     interrupt: bool,
     /// The preedit laid out, reused from one layout to the next.
     cells: Vec<PreeditCell>,
@@ -45,7 +45,7 @@ pub(super) enum ImeStep {
 }
 
 impl ImeUi {
-    /// Routes one event (D11): an `Ime` event is always taken; while a preedit shows, so are key
+    /// Routes one event: an `Ime` event is always taken; while a preedit shows, so are key
     /// presses, repeats and `Text`, so no key leaks into the terminal under the preedit. Key
     /// releases go on to the key router, which sends only the releases of presses it sent.
     pub(super) fn route(&mut self, ev: &Event) -> ImeStep {
@@ -77,8 +77,8 @@ impl ImeUi {
     }
 
     /// At a frame boundary: ends a showing preedit when the keyboard's terminal (`target`) is not
-    /// the one it belongs to (D12), or IME is no longer allowed (focus lost, a dialog, a keyboard
-    /// mode or the Overview, the setting off; D11). See [`end`](Self::end).
+    /// the one it belongs to, or IME is no longer allowed (focus lost, a dialog, a keyboard
+    /// mode or the Overview, the setting off). See [`end`](Self::end).
     pub(super) fn boundary(
         &mut self,
         target: Option<TerminalId>,
@@ -125,8 +125,8 @@ impl ImeUi {
     }
 }
 
-/// What IME availability depends on (D11), one flag per condition.
-// One flag per condition D11 names; the table test flips each in turn.
+/// What IME availability depends on, one flag per condition.
+// One flag per condition, so the table test can flip each in turn.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ImeGate {
@@ -149,9 +149,8 @@ pub(super) struct ImeGate {
     pub(super) overview: bool,
 }
 
-/// Whether IME may run (D11): the setting on, the terminal area focused, and no dialog, keyboard
-/// mode (menu, resize, select, the search bar) or Overview. A plan that adds a key-taking mode
-/// adds it here.
+/// Whether IME may run: the setting on, the terminal area focused, and no dialog, keyboard
+/// mode (menu, resize, select, the search bar) or Overview. A new key-taking mode goes here.
 #[must_use]
 pub(super) fn allowed(g: ImeGate) -> bool {
     g.setting
@@ -176,11 +175,11 @@ pub(super) fn cursor_rect(
 
 impl ClientApp {
     /// Handles `Event::Ime` (always consumed), and while a preedit shows, consumes key presses,
-    /// repeats and `Text` (D11; releases pass). The preedit is drawn into the keyboard's
+    /// repeats and `Text` (releases pass). The preedit is drawn into the keyboard's
     /// terminal; a commit goes there as `ClientMsg::Text` through `send_text` (typed input: it
     /// returns the terminal to the live screen and clears the selection). While IME is not
     /// allowed, what the platform still sends is neither shown nor typed. Nor is what it sends
-    /// for a preedit shown in a terminal that has since lost the keyboard (D12: the composition
+    /// for a preedit shown in a terminal that has since lost the keyboard (the composition
     /// ends there), up to the frame's output, which carries the interrupt: winit delivers the
     /// end of a composition as a batch (an empty preedit, then the commit).
     pub(super) fn ime_event(&mut self, ev: &Event) -> bool {
@@ -237,8 +236,8 @@ impl ClientApp {
     }
 
     /// Once a frame, after the pointer (the keyboard's terminal and the cursor are this
-    /// frame's): ends a preedit IME may no longer show (D11) or whose terminal lost the keyboard
-    /// (D12), draws the preedit again into a view that dropped it (a new size) or had none, and
+    /// frame's): ends a preedit IME may no longer show or whose terminal lost the keyboard,
+    /// draws the preedit again into a view that dropped it (a new size) or had none, and
     /// sets `PlatformOutput::ime` while IME is allowed. Otherwise `ime` stays as it is (`None`,
     /// or a dialog's text field's), and egui-winit turns the platform's IME off. `area` (the
     /// panes area) stands in for the keyboard terminal's grid until that has a rect and a
@@ -525,7 +524,7 @@ mod tests {
                 ImeStep::Consumed,
                 ImeStep::Consumed,
                 ImeStep::Consumed,
-                // A release goes on to the key router (R5).
+                // A release goes on to the key router.
                 ImeStep::Pass,
                 ImeStep::Commit("你".to_owned()),
                 ImeStep::Pass,

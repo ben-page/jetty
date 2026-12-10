@@ -10,7 +10,7 @@
 //!
 //! A preview streams a terminal to a connection that does not show it: a
 //! window with its Overview open, or an empty window. The terminal then counts
-//! as visible (R9), and the connection may type into it and resize it, but
+//! as visible, and the connection may type into it and resize it, but
 //! never scrolls or clicks it: those stay with the window showing it. A window
 //! may also preview a terminal of its own workspace; one it shows is not
 //! streamed again. While a window's Overview is open, its panes count as
@@ -231,7 +231,7 @@ impl Router {
         }
     }
 
-    /// Empty window `w` chose a workspace (`SwitchWorkspace`, R5): a
+    /// Empty window `w` chose a workspace (`SwitchWorkspace`): a
     /// detached one, or a new one with one tab running `launch` (its folder
     /// as for `Attach`); or, for a plain launch's handoff (`Default`), the
     /// most recently detached one, else a new one. It then becomes a window

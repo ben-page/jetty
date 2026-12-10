@@ -1,4 +1,4 @@
-# Conformance cases for what the jetty-term workarounds used to patch (plan 08). Case format: see src/spec/mod.rs. Every expected value is a ruling under design §6.1,
+# Conformance cases for what the jetty-term workarounds used to patch. Case format: see src/spec/mod.rs. Every expected value is a ruling under the ruling principles in docs/engineering/jetty-vt.md,
 # with its sources (one quote per entry) and principle. The output list holds one entry per reply, event or host-input step that produced bytes, in order.
 # Versions read (2026-12-08): kitty shell integration, kitty desktop notifications, VS Code terminal shell integration, the OSC 7501 Program Status Protocol, ConEmu ANSI escape codes,
 # xterm ctlseqs and xterm's terminfo, all as served on that date; the jetty-vt design and inventory from this repository.
@@ -11,8 +11,8 @@ steps = [ { bytes = '\e]133;C;cmdline_url=git%20status;jetty=n0nce\e\\' } ]
 principle = 4
 sources = [
   "kitty shell integration (https://sw.kovidgoyal.net/kitty/shell-integration/): \"<OSC>133;C;cmdline_url=cmdline as UTF-8 URL %-escaped text<ST>\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**OSC 133/633 shell marks** with every option as raw key/value pairs (Jetty checks `jetty=` and reads `cmdline_url`)\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**OSC 133/633 shell marks** with every option as raw key/value pairs (Jetty checks `jetty=` and reads `cmdline_url`)\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'shell-mark 133;C;cmdline_url=git%20status;jetty=n0nce' } ]
@@ -26,7 +26,7 @@ principle = 4
 sources = [
   "VS Code terminal shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"OSC 633 ; E ; <commandline> [; <nonce>] ST: Explicitly set the command line with an optional nonce.\"",
   "VS Code terminal shell integration (https://code.visualstudio.com/docs/terminal/shell-integration): \"It's required to escape semicolons (0x3b) and characters 0x20 and below, which is particularly important for newlines and semicolons.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'shell-mark 633;E;echo a\\x3bb;n' } ]
@@ -39,7 +39,7 @@ steps = [ { bytes = '\e]7;file://otherhost/tmp/a%20b\e\\' } ]
 principle = 4
 sources = [
   "WezTerm shell integration (https://wezterm.org/shell-integration.html): \"The current working directory can be specified as a URL like this: printf \"\\033]7;file://HOSTNAME/CURRENT/DIR\\033\\\\\"\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 7: \"rio refuses remote hosts; Jetty ignores the host. Typed event (workaround 1).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 7: \"rio refuses remote hosts; Jetty ignores the host. Typed event (workaround 1).\"",
 ]
 [case.expect]
 output = [ { event = 'cwd file://otherhost/tmp/a%20b' } ]
@@ -53,7 +53,7 @@ principle = 4
 sources = [
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status): \"The body is a list of key=value pairs separated by : and nothing else.\"",
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status): \"value := [A-Za-z0-9_.,+/=-]*\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'program-status state=working:id=a/b' } ]
@@ -67,7 +67,7 @@ principle = 4
 sources = [
   "kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/): \"The design of the escape code is fundamentally chunked, this is because different terminal emulators have different limits on how large a single escape code can be.\"",
   "kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/): \"A value of 0 means the notification is not yet done and the terminal emulator should hold off displaying it.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'notify-99 i=1:d=0;Hello' }, { event = 'notify-99 i=1:p=body;World' } ]
@@ -80,7 +80,7 @@ steps = [ { bytes = '\e]9;4;1;50\e\\' } ]
 principle = 4
 sources = [
   "ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html): \"ESC ] 9 ; 4 ; st ; pr ST Set progress state on Windows 7 taskbar and ConEmu title. When st is 0: remove progress. When st is 1: set progress value to pr (number, 0-100).\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**OSC 9;4** progress, each typed but unvalidated beyond framing;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**OSC 9;4** progress, each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'progress set 50' } ]
@@ -93,7 +93,7 @@ steps = [ { bytes = '\e]7501;?\e\\\e[c' } ]
 principle = 4
 sources = [
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status): \"To avoid waiting, send primary device attributes (CSI c) right after the query.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them:\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them:\"",
 ]
 [case.expect]
 output = [ { event = 'program-status-query' }, { reply = '\e[?62;22c' } ]
@@ -107,7 +107,7 @@ principle = 1
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Send Device Attributes (Primary DA): \"⇒  CSI ? 6 2 ; Ps c (\"VT220\")\"",
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), Send Device Attributes (Primary DA): \"Ps = 2 2 ⇒  ANSI color, e.g., VT525.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 7: \"The DA1 answer: `CSI ? 62 ; 22 c` (VT220 with ANSI color).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Decisions, 7: \"The DA1 answer: `CSI ? 62 ; 22 c` (VT220 with ANSI color).\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?62;22c' } ]
@@ -119,8 +119,8 @@ size = [20, 1]
 steps = [ { bytes = '\e[>qab' } ]
 principle = 4
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 2: \"Until v2 Jetty sends no reply, as it does today.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.1 Input to the program: \"which reply kinds are on (the host turns off what it has not judged);\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Decisions, 2: \"Until v2 Jetty sends no reply, as it does today.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.1 Input to the program: \"which reply kinds are on (the host turns off what it has not judged);\"",
 ]
 [case.expect]
 screen = ["ab"]
@@ -133,7 +133,7 @@ size = [10, 3]
 steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?2026hcd' }, { resize = [12, 4] }, { take_damage = true } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
 ]
 [case.expect]
 damage = { rows = [], full = false, cursor_or_modes = false }
@@ -146,8 +146,8 @@ size = [10, 3]
 steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?2026hcd' }, { resize = [12, 4] }, { bytes = '\e[?2026l' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"**Damage:** rows changed since the last take, plus \"cursor or modes changed\", so the host never adds the cursor row by hand (workaround 5).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"While a synchronized update is pending, damage accumulates and is reported when it ends. A resize keeps a pending synchronized update and its deadline.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"**Damage:** rows changed since the last take, plus \"cursor or modes changed\", so the host never adds the cursor row by hand (workaround 5).\"",
 ]
 [case.expect]
 damage = { rows = [0, 1, 2, 3], full = true, cursor_or_modes = true }
@@ -160,7 +160,7 @@ config = { scrollback = 10 }
 steps = [ { bytes = 'one\r\ntwo' }, { mark = "a", at = [0, 0] }, { bytes = '\r\nthree\r\nfour' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change.\"",
 ]
 [case.expect]
 screen = ["three", "four"]
@@ -174,7 +174,7 @@ size = [10, 3]
 steps = [ { bytes = 'abcdefgh\r\nx' }, { mark = "a", at = [0, 6] }, { resize = [4, 3] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"A selection, search match or mark made before a resize names the same text after it;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"A selection, search match or mark made before a resize names the same text after it;\"",
 ]
 [case.expect]
 screen = ["abcd", "efgh", "x"]
@@ -188,7 +188,7 @@ config = { scrollback = 1 }
 steps = [ { bytes = 'a' }, { mark = "a", at = [0, 0] }, { bytes = '\r\nb\r\nc' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away;\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away;\"",
 ]
 [case.expect]
 screen = ["c"]
@@ -202,7 +202,7 @@ size = [5, 2]
 steps = [ { bytes = 'abcd中' }, { text = { from = [0, 0], to = [1, 1] }, result = 'abcd中' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"**Text:** stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first (workaround 7).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"**Text:** stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first (workaround 7).\"",
 ]
 
 [[case]]

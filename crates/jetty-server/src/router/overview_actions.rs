@@ -29,7 +29,7 @@ impl Router {
     /// selected and focused (or its scratch shown). Shown in `w`: nothing
     /// more. Shown in another window: that window gets its view, then
     /// `Raise` with `activation_token`. Detached: delivered to `w` as if it
-    /// followed it (R12): a window in window mode is told to open one, one
+    /// followed it: a window in window mode is told to open one, one
     /// in switcher or single window mode switches to it, an empty window
     /// shows it in place, the tray is told to open a window (while a window
     /// is in single window mode, the window used most recently shows it and

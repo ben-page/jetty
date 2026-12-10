@@ -1,5 +1,5 @@
 //! The overlay's tests: focus, keys, preview subscription, opening and
-//! closing, dialogs and the outcomes Task 15 carries out. Logic level only:
+//! closing, dialogs and the outcomes the app carries out. Logic level only:
 //! drawing is checked by hand.
 
 use std::time::{Duration, Instant};
@@ -231,7 +231,7 @@ fn preview_keys_go_to_the_terminal_except_overlay_chords() {
         ]
     );
 
-    // The Overview's binding toggles it through the one owner (R15).
+    // The Overview's binding toggles it through the one owner.
     press(&mut s, &key(Key::O, CTRL_SHIFT));
     assert_eq!(
         s.take_effects(),
@@ -937,7 +937,7 @@ fn typing_into_the_preview_marks_it_seen_at_once() {
 
 #[test]
 fn outcomes_task_15_carries_out_reach_named_effects() {
-    // Hand-off: Task 15 implements these effects' handlers in the app.
+    // The app implements these effects' handlers.
     let mut s = open();
     s.select(row_of(&s, 3));
     s.take_effects();

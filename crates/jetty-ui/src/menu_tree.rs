@@ -1,4 +1,4 @@
-//! The menu bar as data (D3): the top menus by noun, each menu's entries,
+//! The menu bar as data: the top menus by noun, each menu's entries,
 //! and the chord letters that pick them from the keyboard.
 //!
 //! Pure: no egui types. `menus` builds the entries from the window's state
@@ -43,7 +43,7 @@ pub struct TopMenu {
     pub letter: char,
 }
 
-/// The bar, in order (D3): File `f`, Edit `e`, Pane `p`, Tab `t`,
+/// The bar, in order: File `f`, Edit `e`, Pane `p`, Tab `t`,
 /// Workspace `w`, Window `n`, Help `h`.
 pub const TOP_MENUS: &[TopMenu] = &[
     TopMenu {

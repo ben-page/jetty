@@ -1,4 +1,4 @@
-//! Randomized and hostile-input tests (plan decision F4): seeded generators on `rand`, 2000 cases each. A failure
+//! Randomized and hostile-input tests: seeded generators on `rand`, 2000 cases each. A failure
 //! names its seed and case; set `JETTY_DBUS_SEED=<n>` to replay or to explore other seeds.
 #![allow(clippy::unwrap_used)]
 
@@ -12,7 +12,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 const CASES: usize = 2000;
-/// Deepest signature the round trip generates, per the brief.
+/// Deepest signature the round trip generates.
 const MAX_GEN_DEPTH: usize = 6;
 
 fn seed(default: u64) -> u64 {

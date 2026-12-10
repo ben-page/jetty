@@ -1,5 +1,5 @@
-# Insert, delete, insert mode, REP, save and restore (plan 02). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Insert, delete, insert mode, REP, save and restore. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -353,8 +353,8 @@ size = [10, 3]
 steps = [ { bytes = '\e[4h' }, { take_damage = true }, { bytes = '\e[2;1Hx' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"rows changed since the last take, plus \"cursor or modes changed\", so the host never adds the cursor row by hand (workaround 5).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Damage tracking: \"Report cursor and mode changes too (workaround 5).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"rows changed since the last take, plus \"cursor or modes changed\", so the host never adds the cursor row by hand (workaround 5).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Damage tracking: \"Report cursor and mode changes too (workaround 5).\"",
 ]
 [case.expect]
 damage = { rows = [1], full = false, cursor_or_modes = true }

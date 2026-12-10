@@ -576,7 +576,7 @@ fn forget_lost_drag(ctx: &egui::Context) {
 
 /// A tab's width, gap included, for a title `text_w` wide. Every tab
 /// reserves room for the tint dot and a status marker (or the hover close
-/// button) whether they show or not (R25), so none appearing, and no change
+/// button) whether they show or not, so none appearing, and no change
 /// of state, alters a tab's width: a wrapped row never gains or loses a tab,
 /// which would resize every terminal.
 fn tab_width(text_w: f32) -> f32 {

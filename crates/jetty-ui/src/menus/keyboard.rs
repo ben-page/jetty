@@ -1,4 +1,4 @@
-//! Menu mode's drawing (D2): a boxed key badge on every title and entry, a
+//! Menu mode's drawing: a boxed key badge on every title and entry, a
 //! breadcrumb after the titles, and the open path as drop-downs anchored
 //! under or beside their parents, with the highlight. Everything here is
 //! built only while menu mode is on.

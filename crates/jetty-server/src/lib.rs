@@ -15,6 +15,11 @@
 //! This crate holds no OS-specific code (that is `jetty-platform`) and does no
 //! construction of concrete adapters: [`ServerConfig`] receives them from the
 //! composition root (`apps/server`).
+//!
+//! It does not depend on `jetty-config` and never reads `config.toml`:
+//! `apps/server` loads and watches the file and maps the server's settings into
+//! [`ServerConfig`] at start and [`LiveSettings`] on each reload. Profiles are
+//! resolved by the client and arrive as launch specs.
 #![forbid(unsafe_code)]
 
 mod client;
@@ -116,14 +121,14 @@ pub struct ServerConfig {
     /// Log the latency split trace's server half: for each key, the update that answered it, at `info` on
     /// target `jetty_latency` (`JETTY_LATENCY_TRACE=1`; see `crate::latency`). Off, nothing is recorded.
     pub latency_trace: bool,
-    /// Settings that change while the server runs (D9). The router applies the newest pending value;
+    /// Settings that change while the server runs. The router applies the newest pending value;
     /// `crossbeam_channel::never()` for none.
     pub live: Receiver<LiveSettings>,
     /// What `LiveSettings::helper_wanted` is at start, so a reload that leaves it on is not a change.
     pub helper_wanted: bool,
 }
 
-/// What the server applies while it runs when `config.toml` changes (D9).
+/// What the server applies while it runs when `config.toml` changes.
 ///
 /// `status` reaches every terminal at once; the rest applies to terminals started after the change.
 #[derive(Clone, Debug)]
@@ -140,7 +145,7 @@ pub struct LiveSettings {
     pub shell_integration: bool,
     /// The time limits of every terminal's status.
     pub status: StatusThresholds,
-    /// `[notifications] enabled || [tray] enabled` (Task 7).
+    /// `[notifications] enabled || [tray] enabled`.
     pub helper_wanted: bool,
 }
 

@@ -207,7 +207,7 @@ fn detected_agent_names_tab_and_reaches_view() {
         name: "Claude Code".into(),
     });
     let v = c.wait_workspace(|w| w.terminals[0].agent.is_some());
-    // The display name is for the UI, never the tab (D10).
+    // The display name is for the UI, never the tab.
     assert_ne!(v.tabs[0].title, "Claude Code");
     let agent = v.terminals[0].agent.clone().expect("agent view");
     assert_eq!(agent.adapter, "claude-code");
@@ -285,7 +285,7 @@ fn activity_snapshot_on_attach_then_upserts() {
     assert_eq!(upsert[0].id, entries[1].id, "replaces the running entry");
 }
 
-/// R26: one host event carrying more activity than a client's queue holds
+/// One host event carrying more activity than a client's queue holds
 /// messages (4096) reaches the window as one `Activity` with the changed
 /// entries the log kept, and the window stays connected.
 #[test]
@@ -326,7 +326,7 @@ fn a_long_replay_reaches_the_window_as_one_message() {
     c.drain_quiet(QUIET);
     let got = activity_for(&c, t, from);
     assert_eq!(got.len(), 2, "one message per batch");
-    assert_eq!(got[0].1.len(), 500, "the entries the log kept (D4)");
+    assert_eq!(got[0].1.len(), 500, "the entries the log kept");
     assert_eq!(got[1], (false, vec![EntryStateView::Passed]));
 
     // Still connected: a later event arrives.

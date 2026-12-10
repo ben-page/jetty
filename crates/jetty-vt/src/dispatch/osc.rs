@@ -29,7 +29,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, data: &[u8], truncated: bool) {
 
 /// Splits an OSC string into its number and the payload after the first `;` (empty without one). `None` when the
 /// number is missing or not all digits, and when the string was cut at the size cap and is not a title: a
-/// truncated payload of any other OSC would mislead its consumer (design 5.6).
+/// truncated payload of any other OSC would mislead its consumer (jetty-vt.md § Parser, Bounds).
 fn split(data: &[u8], truncated: bool) -> Option<(u32, &[u8])> {
     let (digits, payload) = match data.iter().position(|&byte| byte == b';') {
         Some(at) => (&data[..at], &data[at + 1..]),

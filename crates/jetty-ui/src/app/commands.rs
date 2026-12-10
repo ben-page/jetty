@@ -23,7 +23,7 @@ impl ClientApp {
         if !self.has_workspace()
             && let Some(index) = attach_new_profile(&cmd, self.settings.default_profile_index())
         {
-            // No workspace here: a new one attaches in place (Fork F1).
+            // No workspace here: a new one attaches in place.
             self.attach_new_here(index);
             return;
         }
@@ -436,7 +436,7 @@ enum Launch {
 
 /// The launch `cmd` starts (`None` for a command that launches nothing).
 /// Its folder is the keyboard's terminal's, `keys`: the scratch terminal's
-/// while it has the keyboard (D20). A split still goes beside the pane the
+/// while it has the keyboard. A split still goes beside the pane the
 /// command names.
 fn launch_of(cmd: Command, keys: Option<TerminalId>) -> Option<Launch> {
     let terminal = |profile, place| Launch::Terminal {

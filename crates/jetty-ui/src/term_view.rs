@@ -154,8 +154,7 @@ impl TermView {
         self.overlay.is_set()
     }
 
-    /// Whether a preedit overlay is drawn, so `grid.cursor` is its caret
-    /// (D10).
+    /// Whether a preedit overlay is drawn, so `grid.cursor` is its caret.
     #[must_use]
     pub fn preedit_drawn(&self) -> bool {
         self.overlay.is_drawn()

@@ -7,7 +7,7 @@
 //! grouping, Left and Right pick the workspace view's filter, and Down or
 //! Enter return to the list. Outside the preview Escape clears a search,
 //! else closes. In the preview every key is typed into the previewed
-//! terminal except the configured chords of the Overview and Paste (R15).
+//! terminal except the configured chords of the Overview and Paste.
 //! No F-keys.
 
 use egui::{Event, Key, Modifiers};
@@ -158,7 +158,7 @@ impl OverviewState {
     }
 
     /// In the preview every key is the terminal's, but the Overview's and
-    /// Paste's configured chords (R15) and Ctrl+Tab. The server's engine
+    /// Paste's configured chords and Ctrl+Tab. The server's engine
     /// encodes the keys, text and paste for the terminal's modes.
     fn preview_routed(&mut self, routed: Vec<Routed>) {
         let term = self.preview;

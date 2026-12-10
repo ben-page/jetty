@@ -1,5 +1,5 @@
-# Titles, icon names, the title stack and window operations (plan 03). Case format: see src/spec/. Every expected value is a ruling
-# under design §6.1, with its sources (one quote per entry) and principle.
+# Titles, icon names, the title stack and window operations. Case format: see src/spec/. Every expected value is a ruling
+# under the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -37,7 +37,7 @@ principle = 1
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), OSC Ps ; Pt: \"Ps = 1 ⇒ Change Icon Name to Pt.\"",
   "xterm misc.c, do_osc() (line 4197): 'case OSC_IconBoth: /* new icon name and title */ ChangeIconName(xw, buf); ChangeTitle(xw, buf); break; case OSC_IconOnly: /* new icon name only */ ChangeIconName(xw, buf); break;'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 13: \"OSC 1 (icon name): v1.** The engine stores it apart from the window title and honors `CSI 22 ; 1 t` / `CSI 23 ; 1 t`.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Decisions, 13: \"OSC 1 (icon name): v1.** The engine stores it apart from the window title and honors `CSI 22 ; 1 t` / `CSI 23 ; 1 t`.\"",
 ]
 [case.expect]
 output = [ { event = 'icon-name ic' } ]
@@ -50,8 +50,8 @@ steps = [ { bytes = '\e]2;a\x07\e]2;\x07\e]1;\x07' } ]
 principle = 1
 sources = [
   "xterm misc.c, do_osc() (line 4175): 'if (IsEmpty(buf)) { if (need_data) { switch (mode) { case 0: case 1: case 2: buf = strcpy(temp, \"xterm\"); break;'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 0 and OSC 2: \"rio drops titles over 255 bytes or with invalid UTF-8 (#109). Engine: truncate, replace invalid bytes. Empty: reset to the default title.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**title and icon name** (set, reset), already length-limited and truncated, never dropped (#109);\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 0 and OSC 2: \"rio drops titles over 255 bytes or with invalid UTF-8 (#109). Engine: truncate, replace invalid bytes. Empty: reset to the default title.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**title and icon name** (set, reset), already length-limited and truncated, never dropped (#109);\"",
 ]
 [case.expect]
 output = [ { event = 'title a' }, { event = 'title-reset' }, { event = 'icon-name-reset' } ]
@@ -64,8 +64,8 @@ steps = [ { bytes = '\e]2;a\xffb\x07' } ]
 principle = 3
 sources = [
   "xterm misc.c, ChangeGroup() (line 6290): 'TRACE((\"ChangeGroup: value is %sUTF-8\\n\", titleIsUTF8 ? \"\" : \"NOT \")); if (xtermEnvUTF8() && !titleIsUTF8) {'",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Invalid UTF-8 becomes U+FFFD; the inventory's \"UTF-8 decoding\" row gives the exact rule.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 0 and OSC 2: \"rio drops titles over 255 bytes or with invalid UTF-8 (#109). Engine: truncate, replace invalid bytes. Empty: reset to the default title.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Invalid UTF-8 becomes U+FFFD; the inventory's \"UTF-8 decoding\" row gives the exact rule.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 0 and OSC 2: \"rio drops titles over 255 bytes or with invalid UTF-8 (#109). Engine: truncate, replace invalid bytes. Empty: reset to the default title.\"",
 ]
 [case.expect]
 output = [ { event = 'title a�b' } ]
@@ -95,7 +95,7 @@ sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps ; Ps ; Ps t: \"Ps = 22 ; 0 ⇒ Save xterm icon and window title on stack. Ps = 22 ; 1 ⇒ Save xterm icon title on stack. Ps = 22 ; 2 ⇒ Save xterm window title on stack. Ps = 23 ; 0 ⇒ Restore xterm icon and window title from stack. Ps = 23 ; 1 ⇒ Restore xterm icon title from stack. Ps = 23 ; 2 ⇒ Restore xterm window title from stack.\"",
   "xterm charproc.c, window_ops(), case ewPushTitle (line 9360): 'case 0: item.iconName = get_icon_label(xw); item.windowName = get_window_label(xw); break; case 1: item.iconName = get_icon_label(xw); break; case 2: item.windowName = get_window_label(xw); break;'",
   "xterm charproc.c, window_ops(), case ewPopTitle (line 9387): 'case 0: ChangeIconName(xw, item.iconName); ChangeTitle(xw, item.windowName); break; case 1: ChangeIconName(xw, item.iconName); break; case 2: ChangeTitle(xw, item.windowName); break;'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 13: \"OSC 1 (icon name): v1.** The engine stores it apart from the window title and honors `CSI 22 ; 1 t` / `CSI 23 ; 1 t`.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Decisions, 13: \"OSC 1 (icon name): v1.** The engine stores it apart from the window title and honors `CSI 22 ; 1 t` / `CSI 23 ; 1 t`.\"",
 ]
 [case.expect]
 output = [ { event = 'icon-name i1' }, { event = 'title t1' }, { event = 'icon-name x' }, { event = 'title x' }, { event = 'title t1' } ]
@@ -123,7 +123,7 @@ sources = [
   "xterm ptyx.h (line 2373): '#define MAX_SAVED_TITLES 10'",
   "xterm misc.c, xtermPushTitle() (line 8020): 'if (which-- <= 0) { which = screen->saved_titles.used++; which %= MAX_SAVED_TITLES; }'",
   "xterm misc.c, xtermPopTitle() (line 8043): '} else if (screen->saved_titles.used > 0) { which = ((--(screen->saved_titles.used) + MAX_SAVED_TITLES) % MAX_SAVED_TITLES); popped = True; } else { result = False; }'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI 22 / 23 t: \"Both ignore Ps (icon vs window) and the optional slot. Depth 4096 in both.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), CSI 22 / 23 t: \"Both ignore Ps (icon vs window) and the optional slot. Depth 4096 in both.\"",
 ]
 [case.expect]
 output = [ { event = 'title t1' }, { event = 'title t2' }, { event = 'title t3' }, { event = 'title t4' }, { event = 'title t5' }, { event = 'title t6' }, { event = 'title t7' }, { event = 'title t8' }, { event = 'title t9' }, { event = 'title t10' }, { event = 'title t11' }, { event = 'title t11' }, { event = 'title t10' }, { event = 'title t9' }, { event = 'title t8' }, { event = 'title t7' }, { event = 'title t6' }, { event = 'title t5' }, { event = 'title t4' }, { event = 'title t3' }, { event = 'title t2' } ]
@@ -135,9 +135,9 @@ size = [10, 1]
 steps = [ { bytes = '\e[1t\e[3;5;5t\e[8;30;100t\e[14t\e[16t\e[20t\e[21tx' } ]
 principle = 5
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 10: \"Window operations (`CSI 1`-`10 t`, `CSI 24+ t`, `CSI 8 ; h ; w t`): won't; parse and ignore** (owner, 2026-12-07). Programs don't move or resize Jetty's windows. Title reports (`CSI 20 t`, `CSI 21 t`): won't, because they enable title echo-back attacks.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**Unknown or ignored sequences** are consumed to their end and produce nothing (window operations included).\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles: \"**Security beats compatibility** (no title reports; clipboard reads off by default; paste sanitizing).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Decisions, 10: \"Window operations (`CSI 1`-`10 t`, `CSI 24+ t`, `CSI 8 ; h ; w t`): won't; parse and ignore** (owner, 2026-12-07). Programs don't move or resize Jetty's windows. Title reports (`CSI 20 t`, `CSI 21 t`): won't, because they enable title echo-back attacks.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**Unknown or ignored sequences** are consumed to their end and produce nothing (window operations included).\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles): \"**Security beats compatibility** (no title reports; clipboard reads off by default; paste sanitizing).\"",
 ]
 [case.expect]
 screen = ["x"]
@@ -151,9 +151,9 @@ steps = [ { bytes = '\e]2;' }, { bytes = 'a', repeat = 1048586 }, { bytes = '\x0
 principle = 3
 sources = [
   "xterm misc.c, ChangeGroup() (line 6184): '* Ignore empty or too-long requests. */ if (value == NULL || strlen(value) > 1000) return;'",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**title and icon name** (set, reset), already length-limited and truncated, never dropped (#109);\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"String sequences (OSC, DCS, APC) have length limits; past a limit the sequence is consumed and either truncated (titles) or dropped (everything else), never mis-parsed.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), String size caps: \"Cap each kind; drop over-long strings.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**title and icon name** (set, reset), already length-limited and truncated, never dropped (#109);\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"String sequences (OSC, DCS, APC) have length limits; past a limit the sequence is consumed and either truncated (titles) or dropped (everything else), never mis-parsed.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), String size caps: \"Cap each kind; drop over-long strings.\"",
 ]
 [case.expect]
 screen = ["x"]

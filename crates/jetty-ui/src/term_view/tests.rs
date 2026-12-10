@@ -596,7 +596,7 @@ fn overlay_blanks_the_halves_of_wide_chars_it_cuts() {
 
 #[test]
 fn selection_check_ignores_the_preedit() {
-    // The overlay is display only (R4): positions and the text the
+    // The overlay is display only: positions and the text the
     // selection and range checks compare are the real cells.
     let mut v = view_with(&["abcde", "fghij", "klmno"]);
     let starts_before = v.row_starts.clone();

@@ -37,7 +37,7 @@ upstream = ""
 case = "reflow_narrow_then_wide"
 verdict = "policy"
 evidence = [
-  "docs/superpowers/plans/2026-12-07-rio-vt-spike.md, Correctness: after a reflow, alacritty_terminal drops a trailing space that spilled onto its own row; rio-vt keeps the row (one more history line); judged harmless",
+  "rio-vt spike results (git show 21d0096:docs/superpowers/plans/2026-12-07-rio-vt-spike.md), Correctness: after a reflow, alacritty_terminal drops a trailing space that spilled onto its own row; rio-vt keeps the row (one more history line); judged harmless",
   "Fuzz reproducer '0123456789<space><space> \\r\\n' then a narrow resize shows the same difference (spike write-up, fuzz table: policy difference, harmless)",
   "kitty kitty/resize.c, init_src_line() (lines 89-90, kitty 5db21cf): '// Trim trailing blanks' then 'while (r->src_x_limit && r->src.line.cpu_cells[r->src_x_limit - 1].ch_and_idx == BLANK_CHAR) r->src_x_limit--;', and kitty/data-types.h line 179 '#define BLANK_CHAR 0': only never-written or erased cells (codepoint 0) are trimmed, so a typed space (U+0020), the spilled cell in this case, is kept, as rio-vt keeps it (corrected 2026-12-07, issue #110: an earlier reading took this as agreeing with alacritty_terminal)",
   "Ghostty src/terminal/PageList.zig, ReflowCursor.reflowRow() (line 1746, ghostty c459db3): 'First up we trim non-semantic rightmost blanks', walking back while cells[cols_len - 1].isEmpty(); src/terminal/page.zig Cell.isEmpty (line 2689) is isBlank() for codepoint cells, and Cell.hasText (line 2652) is 'self.content.codepoint.data != 0', so a typed space is text and is kept, as in rio-vt",

@@ -370,7 +370,7 @@ impl ClientApp {
     }
 
     /// Applies `new` to the window: colours, font (a zoomed window keeps its
-    /// size, D14), ligatures, emoji, cursor, opacity, shortcuts, profiles, tab
+    /// size), ligatures, emoji, cursor, opacity, shortcuts, profiles, tab
     /// style and position, the activity panel and the chrome. Touches no
     /// channel and no writer.
     pub(super) fn apply_settings(&mut self, new: Settings) {
@@ -378,7 +378,7 @@ impl ClientApp {
             self.render_changes.colors = true;
         }
         // Family, size or fallbacks: `set_font` applies all three.
-        // A zoomed window keeps its size (D14); family or fallbacks apply.
+        // A zoomed window keeps its size; family or fallbacks apply.
         let next =
             view_settings::next_font_px(self.font_px, self.settings.font.size_px, new.font.size_px);
         let mut same_size = new.font.clone();
@@ -454,7 +454,7 @@ impl ClientApp {
         let (style, place) = (self.tab_style, self.tab_position);
         if let Some(Dialog::Settings(d)) = self.dialog.as_mut() {
             // The size the window had at opening follows the file like any
-            // window's would (D14): a zoomed one keeps its zoom.
+            // window's would: a zoomed one keeps its zoom.
             d.opened_font_px = view_settings::next_font_px(
                 d.opened_font_px,
                 d.draft.base().font.size_px,

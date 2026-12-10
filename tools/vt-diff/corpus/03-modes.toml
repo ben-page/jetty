@@ -1,5 +1,5 @@
-# DEC private modes and the cursor style (plan 03). Case format: see src/spec/. Every expected value is a ruling
-# under design §6.1, with its sources (one quote per entry) and principle.
+# DEC private modes and the cursor style. Case format: see src/spec/. Every expected value is a ruling
+# under the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -42,7 +42,7 @@ sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1003 ⇒ Use All Motion Mouse Tracking, xterm.\"",
   "xterm charproc.c, really_set_mousemode() (line 7529): 'TScreenOf(xw)->send_mouse_pos = enabled ? mode : MOUSE_OFF;'",
   "xterm charproc.c, dpmodes(), case srm_ANY_EVENT_MOUSE (line 7912): 'case srm_ANY_EVENT_MOUSE: set_mousemode(ANY_EVENT_MOUSE);'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 1000: \"| `DECSET 1000` | Mouse: press and release | Y | Y | yes | v1 | Mouse modes are exclusive. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), DECSET 1000: \"| `DECSET 1000` | Mouse: press and release | Y | Y | yes | v1 | Mouse modes are exclusive. |\"",
 ]
 [case.expect]
 modes = { set = ["?1003"], reset = ["?9", "?1000", "?1002"] }
@@ -98,8 +98,7 @@ steps = [ { bytes = 'x' } ]
 principle = 3
 sources = [
   "xterm manual (xterm.man), alternateScroll resource (line 2549): \"If “true”, the scroll-back and scroll-forw actions send cursor-up and -down keys when xterm is displaying the alternate screen. The default is “false”.\"",
-  "jetty-vt plan 01 (docs/superpowers/plans/2026-12-08-jetty-vt-01-foundation.md), Closing item 17: \"Alternate scroll (`?1007`) defaults on, as both engines do today and Jetty users rely on (principle 3); xterm's `alternateScroll` resource defaults off.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 1007: \"On by default in both.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), DECSET 1007: \"On by default in both.\"",
 ]
 [case.expect]
 modes = { set = ["?1007"] }
@@ -126,8 +125,8 @@ principle = 1
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI ? Pm h: \"Ps = 1042 ⇒ Enable Urgency window manager hint when Control-G is received, xterm.\"",
   "xterm charproc.c, dpmodes(), case srm_BELL_IS_URGENT (line 7987): 'case srm_BELL_IS_URGENT: set_bool_mode(screen->bellIsUrgent); update_bellIsUrgent(); break;'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 1042: \"Flag; the client acts on the bell.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"- **bell**;\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), DECSET 1042: \"Flag; the client acts on the bell.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"- **bell**;\"",
 ]
 [case.expect]
 modes = { set = ["?1042"] }
@@ -190,7 +189,7 @@ sources = [
   "xterm manual (xterm.man), c132 resource: \"Specifies whether or not the VT102 DECCOLM escape sequence, used to switch between 80 and 132 columns, should be honored. The default is “false”.\"",
   "xterm charproc.c, dpmodes(), case srm_DECCOLM (line 7652): 'case srm_DECCOLM: if (screen->c132) {'",
   "VT510 RM, DECCOLM (https://vt100.net/docs/vt510-rm/DECCOLM.html): \"Erases all data in page memory.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), DECSET 3: \"Both reset margins, home and clear on set and reset, without changing width or requiring mode 40. Keep that, as both do.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), DECSET 3: \"Both reset margins, home and clear on set and reset, without changing width or requiring mode 40. Keep that, as both do.\"",
 ]
 [case.expect]
 screen = ["abcX", ""]
@@ -271,7 +270,7 @@ sources = [
   "xterm charproc.c, case CASE_DECSCUSR (line 5013): 'case DEFAULT: /* FALLTHRU */ case DEFAULT_STYLE: /* FALLTHRU */ case BLINK_BLOCK: blinks = True; screen->cursor_shape = CURSOR_BLOCK; break;'",
   "ncurses terminfo.src (https://github.com/ThomasDickey/ncurses-snapshots/blob/master/misc/terminfo.src), xterm+tmux: \"# Se resets the cursor style to the terminal power-on default.\"",
   "ncurses terminfo.src (https://github.com/ThomasDickey/ncurses-snapshots/blob/master/misc/terminfo.src), xterm+tmux (used by xterm-256color through xterm-new): \"Ms=\\E]52;%p1%s;%p2%s\\007, Se=\\E[2 q, Ss=\\E[%p1%d q,\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI 0-6 SP q: \"0 restores the user's configured cursor (iTerm2's reading; xterm: blinking block).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), CSI 0-6 SP q: \"0 restores the user's configured cursor (iTerm2's reading; xterm: blinking block).\"",
 ]
 [case.expect]
 cursor_shape = "unset"

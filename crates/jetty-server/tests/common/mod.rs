@@ -159,7 +159,7 @@ impl TestServer {
         s
     }
 
-    /// A server whose settings follow the returned sender (D9); the
+    /// A server whose settings follow the returned sender; the
     /// configuration is changed by `tweak` first. The channel is a rendezvous: `send` returns once the
     /// router has taken the value, so what a test sends afterwards is handled under it.
     pub fn start_live(tweak: impl FnOnce(&mut ServerConfig)) -> (Self, Sender<LiveSettings>) {

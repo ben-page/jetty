@@ -6,7 +6,7 @@ use jetty_protocol::AttachTo;
 use super::{Router, now_unix};
 
 impl Router {
-    /// `EndWorkspace` from connection `w` (D1, D2): notes the terminals' folders ([`observe_cwds`]), switches a
+    /// `EndWorkspace` from connection `w`: notes the terminals' folders ([`observe_cwds`]), switches a
     /// switcher- or single-mode window showing it to the most recently detached other workspace (with none, the window
     /// closes), then applies `Model::end_workspace`. A window-mode window showing it closes. Unknown ids do
     /// nothing.

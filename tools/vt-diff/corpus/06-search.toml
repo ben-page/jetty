@@ -1,5 +1,5 @@
-# Regex search over scrollback and screen (plan 06). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle. All cases are query cases: rio-vt and alacritty report them not supported.
+# Regex search over scrollback and screen. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle. All cases are query cases: rio-vt and alacritty report them not supported.
 # Sources read 2026-12-08: xterm(1), kitty changelog, Vim options, VS Code shell integration, the semantic prompts proposal (raw text), the jetty-vt design and inventory.
 
 [[case]]
@@ -9,8 +9,8 @@ size = [20, 3]
 steps = [ { bytes = 'foo bar\r\nbar baz' }, { search = { pattern = "bar", from = [0, 0], case = "sensitive" }, result = [[0, 4], [0, 6]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
 ]
 
 [[case]]
@@ -20,8 +20,8 @@ size = [20, 3]
 steps = [ { bytes = 'foo bar\r\nbar baz' }, { search = { pattern = "bar", from = [0, 4], case = "sensitive" }, result = [[1, 0], [1, 2]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
 ]
 
 [[case]]
@@ -31,8 +31,8 @@ size = [20, 3]
 steps = [ { bytes = 'foo bar\r\nbar baz' }, { search = { pattern = "bar", from = [2, 0], backward = true, case = "sensitive" }, result = [[1, 0], [1, 2]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
 ]
 
 [[case]]
@@ -42,8 +42,8 @@ size = [5, 2]
 steps = [ { bytes = 'abcdefgh' }, { search = { pattern = "def", from = [0, 0], case = "sensitive" }, result = [[0, 3], [1, 0]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Regex search over scrollback: \"Both directions; matches across soft wraps\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Regex search over scrollback: \"Both directions; matches across soft wraps\"",
 ]
 
 [[case]]
@@ -53,8 +53,8 @@ size = [10, 2]
 steps = [ { bytes = 'abc\r\ndef' }, { search = { pattern = "cd", from = [0, 0], case = "sensitive" }, result = "none" } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
 ]
 
 [[case]]
@@ -65,8 +65,8 @@ config = { scrollback = 10 }
 steps = [ { bytes = 'needle\r\na\r\nb\r\nc' }, { search = { pattern = "needle", from = [1, 0], backward = true, case = "sensitive" }, result = [[-2, 0], [-2, 5]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"A selection, search match or mark made before a resize names the same text after it\"",
 ]
 
 [[case]]
@@ -77,8 +77,8 @@ config = { scrollback = 200 }
 steps = [ { bytes = 'needle\r\n' }, { bytes = 'x\r\n', repeat = 100 }, { bytes = 'y' }, { search = { pattern = "needle", from = [4, 0], backward = true, case = "sensitive" }, result = [[-97, 0], [-97, 5]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Work per call is bounded and resumable; matches come back as position ranges.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Work per call is bounded and resumable; matches come back as position ranges.\"",
 ]
 
 [[case]]
@@ -88,7 +88,7 @@ size = [10, 1]
 steps = [ { bytes = 'xFoo foo' }, { search = { pattern = "foo", from = [0, 0], case = "smart" }, result = [[0, 1], [0, 3]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Smart case and literal versus regex are parameters.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Smart case and literal versus regex are parameters.\"",
   "Vim options (https://vimhelp.org/options.txt.html), 'smartcase': \"Override the 'ignorecase' option if the search pattern contains upper case characters.\"",
 ]
 
@@ -99,7 +99,7 @@ size = [10, 1]
 steps = [ { bytes = 'xfoo Foo' }, { search = { pattern = "Foo", from = [0, 0], case = "smart" }, result = [[0, 5], [0, 7]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Smart case and literal versus regex are parameters.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Smart case and literal versus regex are parameters.\"",
   "Vim options (https://vimhelp.org/options.txt.html), 'smartcase': \"Override the 'ignorecase' option if the search pattern contains upper case characters.\"",
 ]
 
@@ -110,8 +110,8 @@ size = [10, 1]
 steps = [ { bytes = 'xabc a.c' }, { search = { pattern = "a.c", from = [0, 0], case = "sensitive" }, result = [[0, 5], [0, 7]] }, { search = { pattern = "a.c", from = [0, 0], regex = true, case = "sensitive" }, result = [[0, 1], [0, 3]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Smart case and literal versus regex are parameters.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"Smart case and literal versus regex are parameters.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
 ]
 
 [[case]]
@@ -121,8 +121,8 @@ size = [10, 1]
 steps = [ { bytes = 'x中文y' }, { search = { pattern = "文y", from = [0, 0], case = "sensitive" }, result = [[0, 3], [0, 5]] }, { search = { pattern = "中", from = [0, 0], case = "sensitive" }, result = [[0, 1], [0, 2]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Text: \"stream and block text between positions, joining soft wraps; the second cell of a wide character maps to the first\"",
 ]
 
 [[case]]
@@ -132,8 +132,8 @@ size = [10, 1]
 steps = [ { bytes = 'aaxx' }, { search = { pattern = "x*", from = [0, 0], regex = true, case = "sensitive" }, result = [[0, 2], [0, 3]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"matches come back as position ranges\"",
 ]
 
 [[case]]
@@ -143,6 +143,6 @@ size = [10, 1]
 steps = [ { bytes = 'ab   ' }, { search = { pattern = "b $", from = [0, 0], regex = true, case = "sensitive" }, result = "none" }, { search = { pattern = "b$", from = [0, 0], regex = true, case = "sensitive" }, result = [[0, 1], [0, 1]] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Search: \"forward and backward over scrollback and screen with `regex-automata`, matching across soft wraps and wide characters\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Occupied line length: \"Last non-blank cell, full width if soft-wrapped\"",
 ]

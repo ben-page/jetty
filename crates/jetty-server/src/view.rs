@@ -245,7 +245,7 @@ pub(crate) fn notification_view(t: TerminalId, n: &TerminalNotification) -> Noti
     v
 }
 
-/// A tab's title, first of (D10): its custom title, else its focused
+/// A tab's title, first of: its custom title, else its focused
 /// terminal's [`terminal_title`].
 pub(crate) fn tab_title(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> String {
     if let Some(t) = &tab.custom_title {
@@ -254,7 +254,7 @@ pub(crate) fn tab_title(tab: &Tab, model: &Model, inputs: &ViewInputs<'_>) -> St
     terminal_title(tab.focused, model, inputs)
 }
 
-/// A terminal's title, first of (D10): its detected agent's session name
+/// A terminal's title, first of: its detected agent's session name
 /// (the adapter's title, never its display name, which is for the UI); the
 /// title of its root status record (OSC 7501); its title from the program
 /// (OSC 0/2); the last part of its folder ([`terminal_cwd`]); `terminal`.

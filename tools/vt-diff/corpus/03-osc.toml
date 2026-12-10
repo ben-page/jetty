@@ -1,5 +1,5 @@
-# Typed OSC events: working directory, notifications, progress, cursor shape, shell marks, program status (plan 03). Case format: see src/spec/. Every expected value is a ruling
-# under design §6.1, with its sources (one quote per entry) and principle.
+# Typed OSC events: working directory, notifications, progress, cursor shape, shell marks, program status. Case format: see src/spec/. Every expected value is a ruling
+# under the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -12,8 +12,8 @@ sources = [
   "WezTerm shell integration (https://wezterm.org/shell-integration.html): \"OSC 7 means Operating System Command number 7. This is an escape sequence that originated in the macOS Terminal application that is used to advise the terminal of the current working directory.\"",
   "WezTerm shell integration (https://wezterm.org/shell-integration.html): \"The current working directory can be specified as a URL like this: printf \"\\033]7;file://HOSTNAME/CURRENT/DIR\\033\\\\\"\"",
   "foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c) (line 1362): 'case 7: /* Update terminal's understanding of PWD */ osc_set_pwd(term, string); break;'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 7: \"rio refuses remote hosts; Jetty ignores the host. Typed event (workaround 1).\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 7: \"rio refuses remote hosts; Jetty ignores the host. Typed event (workaround 1).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'cwd file://host/tmp/a%20b' } ]
@@ -25,8 +25,8 @@ size = [10, 1]
 steps = [ { bytes = '\e]7;' }, { bytes = 'a', repeat = 1048586 }, { bytes = '\x07x' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"String sequences (OSC, DCS, APC) have length limits; past a limit the sequence is consumed and either truncated (titles) or dropped (everything else), never mis-parsed.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), String size caps: \"Cap each kind; drop over-long strings.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"String sequences (OSC, DCS, APC) have length limits; past a limit the sequence is consumed and either truncated (titles) or dropped (everything else), never mis-parsed.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), String size caps: \"Cap each kind; drop over-long strings.\"",
 ]
 [case.expect]
 screen = ["x"]
@@ -40,8 +40,8 @@ steps = [ { bytes = '\e]9;build done\x07' } ]
 principle = 4
 sources = [
   "iTerm2 escape codes (https://iterm2.com/documentation-escape-codes.html), Post a notification: \"OSC 9 ; [Message content goes here] ST\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 9 ; text: \"| `OSC 9 ; text` | Notification | Y | N | yes | v1 | Jetty's scanner parses it today. |\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 9 ; text: \"| `OSC 9 ; text` | Notification | Y | N | yes | v1 | Jetty's scanner parses it today. |\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'notify-9 build done' } ]
@@ -56,7 +56,7 @@ sources = [
   "ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: \"ESC ] 9 ; 1 ; ms ST Sleep. ms - number, milliseconds.\"",
   "ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: \"ESC ] 9 ; 9 ; “cwd” ST Inform ConEmu about shell current working directory.\"",
   "ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: \"ESC ] 9 ; 12 ST Let ConEmu treat current cursor position as prompt start. Useful with PS1.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), other ConEmu commands: \"Must not show as notifications; rio drops them.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), other ConEmu commands: \"Must not show as notifications; rio drops them.\"",
   "foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c), case 9 (line 1371): 'case 9: { /* iTerm2 Growl notifications */ const char *sep = strchr(string, ';'); if (sep != NULL) { errno = 0; char *end = NULL; strtoul(string, &end, 10); if (end == sep && errno == 0) { /* Ignore ConEmu/Windows Terminal escape */ break; } }'",
 ]
 [case.expect]
@@ -73,7 +73,7 @@ sources = [
   "ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: \"ESC ] 9 ; 4 ; st ; pr ST Set progress state on Windows 7 taskbar and ConEmu title. When st is 0: remove progress. When st is 1: set progress value to pr (number, 0-100). When st is 2: set error state in progress on Windows 7 taskbar, pr is optional. When st is 3: set indeterminate state. When st is 4: set paused state, pr is optional.\"",
   "iTerm2 escape codes (https://iterm2.com/documentation-escape-codes.html), progress bar: \"0: Stop/clear the progress bar 1: Set progress to `[pr]` percent (success state) 2: Set error state, optionally with `[pr]` percent 3: Set indeterminate state\"",
   "iTerm2 escape codes (https://iterm2.com/documentation-escape-codes.html), progress bar: \"To stop the progress bar, you can also use the abbreviated form: OSC 9 ; 4 ST\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 9 ; 4 ; st ; pr: \"| `OSC 9 ; 4 ; st ; pr` | Progress | Y | N | yes | v1 | Decision 6. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 9 ; 4 ; st ; pr: \"| `OSC 9 ; 4 ; st ; pr` | Progress | Y | N | yes | v1 | Decision 6. |\"",
 ]
 [case.expect]
 output = [ { event = 'progress set 42' }, { event = 'progress indeterminate -' }, { event = 'progress error 100' }, { event = 'progress paused 7' }, { event = 'progress remove -' } ]
@@ -88,7 +88,7 @@ sources = [
   "ConEmu ANSI escape codes (https://conemu.github.io/en/AnsiEscapeCodes.html), ConEmu specific OSC: \"ESC ] 9 ; 4 ; st ; pr ST Set progress state on Windows 7 taskbar and ConEmu title. When st is 0: remove progress. When st is 1: set progress value to pr (number, 0-100). When st is 2: set error state in progress on Windows 7 taskbar, pr is optional. When st is 3: set indeterminate state. When st is 4: set paused state, pr is optional.\"",
   "iTerm2 escape codes (https://iterm2.com/documentation-escape-codes.html), progress bar: \"[pr] is the progress value as a number from 0 to 100. It is required for state 1. For state 2 it is optional; when omitted, the progress indicator shows an error state without a specific percentage. For state 4 it is also optional;\"",
   "iTerm2 escape codes (https://iterm2.com/documentation-escape-codes.html), progress bar: \"0: Stop/clear the progress bar 1: Set progress to `[pr]` percent (success state) 2: Set error state, optionally with `[pr]` percent 3: Set indeterminate state\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 9 ; 4 ; st ; pr: \"| `OSC 9 ; 4 ; st ; pr` | Progress | Y | N | yes | v1 | Decision 6. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 9 ; 4 ; st ; pr: \"| `OSC 9 ; 4 ; st ; pr` | Progress | Y | N | yes | v1 | Decision 6. |\"",
 ]
 [case.expect]
 output = [ { event = 'progress set 100' } ]
@@ -104,7 +104,7 @@ sources = [
   "Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1613): 'if (item.startsWith(cursorShapeStr)) { const int s = item.at(cursorShapeStr.size()).digitValue(); shape = static_cast<Enum::CursorShapeEnum>(s != -1 ? s : 0); styleChanged = true;'",
   "Konsole Enumeration.h (https://invent.kde.org/utilities/konsole) (line 75): 'BlockCursor = 0,'",
   "Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1606): 'const QLatin1String blinkingCursorStr(\"BlinkingCursorEnabled=\");'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 50: \"| `OSC 50 ; CursorShape=N` | Konsole cursor shape | Y | Y | obsolete | v1 | |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 50: \"| `OSC 50 ; CursorShape=N` | Konsole cursor shape | Y | Y | obsolete | v1 | |\"",
 ]
 [case.expect]
 cursor_shape = "bar"
@@ -120,7 +120,7 @@ sources = [
   "Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1605): 'const QLatin1String cursorShapeStr(\"CursorShape=\");'",
   "Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1613): 'if (item.startsWith(cursorShapeStr)) { const int s = item.at(cursorShapeStr.size()).digitValue(); shape = static_cast<Enum::CursorShapeEnum>(s != -1 ? s : 0); styleChanged = true;'",
   "Konsole Enumeration.h (https://invent.kde.org/utilities/konsole) (line 75): 'BlockCursor = 0,'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 50: \"| `OSC 50 ; CursorShape=N` | Konsole cursor shape | Y | Y | obsolete | v1 | |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 50: \"| `OSC 50 ; CursorShape=N` | Konsole cursor shape | Y | Y | obsolete | v1 | |\"",
 ]
 [case.expect]
 cursor_shape = "underline"
@@ -135,7 +135,7 @@ sources = [
   "Konsole Vt102Emulation.cpp (https://invent.kde.org/utilities/konsole) (line 1613): 'if (item.startsWith(cursorShapeStr)) { const int s = item.at(cursorShapeStr.size()).digitValue(); shape = static_cast<Enum::CursorShapeEnum>(s != -1 ? s : 0); styleChanged = true;'",
   "Konsole Enumeration.h (https://invent.kde.org/utilities/konsole) (line 75): 'BlockCursor = 0,'",
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), OSC Ps ; Pt: \"Ps = 50 ⇒ Set Font to Pt.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 50 ; font: \"| `OSC 50 ; font` | Set font | N | N | rare | won't | |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 50 ; font: \"| `OSC 50 ; font` | Set font | N | N | rare | won't | |\"",
 ]
 [case.expect]
 cursor_shape = "block"
@@ -150,8 +150,8 @@ sources = [
   "kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/), the escape code: \"<OSC> 99 ; metadata ; payload <terminator>\"",
   "kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/), the escape code: \"The metadata is a section of colon separated key=value pairs.\"",
   "kitty desktop notifications (https://sw.kovidgoyal.net/kitty/desktop-notifications/), chunking: \"The design of the escape code is fundamentally chunked\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 99: \"Jetty's scanner parses it today. The `p=?` capability query: v2.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 99: \"Jetty's scanner parses it today. The `p=?` capability query: v2.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
 ]
 [case.expect]
 output = [ { event = 'notify-99 i=1:d=0;Hello' }, { event = 'notify-99 i=1:p=body;World' } ]
@@ -168,7 +168,7 @@ sources = [
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Commands: \"End of input, and start of output.\"",
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Commands: \"End of current command.\"",
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Commands: \"Otherwise, it must be an integer code, where `0` means the command\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 133 ; A B C D: \"rio: row marks and a command timer, options ignored. Jetty needs every option (workaround 1).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 133 ; A B C D: \"rio: row marks and a command timer, options ignored. Jetty needs every option (workaround 1).\"",
 ]
 [case.expect]
 screen = ["$ ls", "out"]
@@ -185,7 +185,7 @@ sources = [
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Commands: \"Explicit start of prompt. Optional after an `A` or `N` command.\"",
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Standard options: \"`aid=` _value_ > The current _application identifier_.\"",
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Standard options: \"`k=` _prompt_kind_ > Specify the kind of prompt sequence.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 133 ; N P: \"| `OSC 133 ; N` · `P` | New command, prompt without a fresh line | Y | N | rare | v1 | |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 133 ; N P: \"| `OSC 133 ; N` · `P` | New command, prompt without a fresh line | Y | N | rare | v1 | |\"",
 ]
 [case.expect]
 output = [ { event = 'shell-mark 133;N;aid=2' }, { event = 'shell-mark 133;P;k=s' } ]
@@ -202,8 +202,8 @@ sources = [
   "semantic prompts (https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md), Standard options: \"This option is defined for `A` or `N` commands.\"",
   "kitty shell integration (https://sw.kovidgoyal.net/kitty/shell-integration/), notes for shell developers: \"special_key=1 this tells kitty to use a special key instead of arrow keys to move the cursor on mouse click.\"",
   "kitty shell integration (https://sw.kovidgoyal.net/kitty/shell-integration/), notes for shell developers: \"<OSC>133;C;cmdline=cmdline encoded by %q<ST> or <OSC>133;C;cmdline_url=cmdline as UTF-8 URL %-escaped text<ST>\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**OSC 133/633 shell marks** with every option as raw key/value pairs (Jetty checks `jetty=` and reads `cmdline_url`)\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 133 options: \"Jetty's scanner reads `jetty=` and `cmdline_url` today.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"**OSC 133/633 shell marks** with every option as raw key/value pairs (Jetty checks `jetty=` and reads `cmdline_url`)\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 133 options: \"Jetty's scanner reads `jetty=` and `cmdline_url` today.\"",
 ]
 [case.expect]
 output = [ { event = 'shell-mark 133;C;aid=1;cl=line;k=s;special_key=1;cmdline=ls;cmdline_url=ls%20-a;jetty=n0nce' } ]
@@ -219,7 +219,7 @@ sources = [
   "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration), OSC 633: \"OSC 633 ; E ; <commandline> [; <nonce>] ST: Explicitly set the command line with an optional nonce.\"",
   "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration), OSC 633: \"The command line can escape ASCII characters using the \\xAB format, where AB is the hexadecimal representation of the character code (case insensitive), and escape the \\ character using \\\\.\"",
   "VS Code shell integration (https://code.visualstudio.com/docs/terminal/shell-integration), OSC 633: \"OSC 633 ; P ; <Property>=<Value> ST: Set a property on the terminal, only known properties will be handled.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 633: \"Jetty's scanner parses them today.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 633: \"Jetty's scanner parses them today.\"",
 ]
 [case.expect]
 output = [ { event = 'shell-mark 633;A' }, { event = 'shell-mark 633;B' }, { event = 'shell-mark 633;E;echo\\x3bhi;n0nce' }, { event = 'shell-mark 633;C' }, { event = 'shell-mark 633;D;0' }, { event = 'shell-mark 633;P;Cwd=/tmp' } ]
@@ -233,7 +233,7 @@ principle = 4
 sources = [
   "foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c), osc_notify() (line 529): '* The 'notify' perl extension * (https://pub.phyks.me/scripts/urxvt/notify) is very simple:'",
   "foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c), osc_notify() (line 546): '* I've changed that behavior slightly in; we split the title from * body on the *first* ';', allowing us to have semicolons in the * message body, but *not* in the title.'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 777: \"| `OSC 777 ; notify ; title ; body` | Notification | Y | N | yes | v1 | Other verbs: ignore. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 777: \"| `OSC 777 ; notify ; title ; body` | Notification | Y | N | yes | v1 | Other verbs: ignore. |\"",
 ]
 [case.expect]
 output = [ { event = 'notify-777 Build;done; 3 warnings' } ]
@@ -246,7 +246,7 @@ steps = [ { bytes = '\e]777;preexec\x07x' } ]
 principle = 4
 sources = [
   "foot osc.c (https://codeberg.org/dnkl/foot/src/branch/master/osc.c), case 777 (line 1672): '* We only recognize the 'notify' command, which is, if not * well established, at least fairly well known. */'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 777: \"| `OSC 777 ; notify ; title ; body` | Notification | Y | N | yes | v1 | Other verbs: ignore. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 777: \"| `OSC 777 ; notify ; title ; body` | Notification | Y | N | yes | v1 | Other verbs: ignore. |\"",
 ]
 [case.expect]
 screen = ["x"]
@@ -261,8 +261,8 @@ principle = 4
 sources = [
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Syntax: \"OSC 7501 ; pairs ST report\"",
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Syntax: \"Unknown keys MUST be ignored. This is how the protocol is extended.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 7501: \"| `OSC 7501 ; k=v:…` | Program status report | Y | N | rare | v1 | rio: off unless enabled. Jetty's scanner parses it today. Agent CLIs emit it. |\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"each typed but unvalidated beyond framing;\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 7501: \"| `OSC 7501 ; k=v:…` | Program status report | Y | N | rare | v1 | rio: off unless enabled. Jetty's scanner parses it today. Agent CLIs emit it. |\"",
 ]
 [case.expect]
 output = [ { event = 'program-status state=working:app=claude-code' } ]

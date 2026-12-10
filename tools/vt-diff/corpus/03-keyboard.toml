@@ -1,5 +1,5 @@
-# modifyOtherKeys and the kitty keyboard protocol (plan 03). Case format: see src/spec/. Every expected value is a ruling
-# under design §6.1, with its sources (one quote per entry) and principle.
+# modifyOtherKeys and the kitty keyboard protocol. Case format: see src/spec/. Every expected value is a ruling
+# under the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -55,7 +55,7 @@ principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The program running in the terminal can query the terminal for the current values of the flags by sending: CSI ? u The terminal will reply with: CSI ? flags u\"",
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The value 1 means all set bits are set and all unset bits are reset. The value 2 means all set bits are set, unset bits are left unchanged. The value 3 means all set bits are reset, unset bits are left unchanged.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI ? u: \"ala replies only with its off-by-default config. Reply `CSI ? flags u`.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), CSI ? u: \"ala replies only with its off-by-default config. Reply `CSI ? flags u`.\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?0u' }, { reply = '\e[?5u' } ]
@@ -83,7 +83,7 @@ principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"CSI > flags u # for push, if flags omitted default to zero CSI < number u # to pop number entries, defaulting to 1 if unspecified\"",
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"The program running in the terminal can query the terminal for the current values of the flags by sending: CSI ? u The terminal will reply with: CSI ? flags u\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?3u' }, { reply = '\e[?1u' }, { reply = '\e[?0u' } ]
@@ -97,7 +97,7 @@ principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"If a pop request is received that empties the stack, all flags are reset.\"",
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"CSI > flags u # for push, if flags omitted default to zero CSI < number u # to pop number entries, defaulting to 1 if unspecified\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?0u' } ]
@@ -112,7 +112,7 @@ sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"If a push request is received and the stack is full, the oldest entry from the stack must be evicted.\"",
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"Terminals should limit the size of the stack as appropriate, to prevent Denial-of-Service attacks.\"",
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"If a pop request is received that empties the stack, all flags are reset.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?2u' }, { reply = '\e[?0u' } ]
@@ -125,7 +125,7 @@ steps = [ { bytes = '\e[>1u\e[?1049h\e[?u\e[>4u\e[?1049l\e[?u' } ]
 principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Progressive enhancement: \"Terminals must maintain separate stacks for the main and alternate screens.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), kitty keyboard stack: \"| kitty keyboard stack | Per screen; overflow | P | P | — | v1 | Pick a depth and drop the oldest; no panic. |\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?0u' }, { reply = '\e[?1u' } ]
@@ -139,8 +139,8 @@ steps = [ { bytes = '\e[>1u\e[=3u\e[?u' } ]
 principle = 4
 sources = [
   "kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/), Detection of support: \"An application can query the terminal for support of this protocol by sending the escape code querying for the current progressive enhancement status followed by request for the primary device attributes.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5 The engine, Shape: \"feature switches the host owns: the kitty keyboard protocol (`[keyboard] kitty_protocol`), and later ones.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1 What belongs in the engine: \"Where policy shapes a mechanism, the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5 The engine, Shape: \"feature switches the host owns: the kitty keyboard protocol (`[keyboard] kitty_protocol`), and later ones.\"",
+  "jetty-vt scope (docs/engineering/jetty-vt.md § Scope and ruling principles), What belongs in the engine: \"Where policy shapes a mechanism, the engine takes it as a parameter (the word characters, smart case, which replies are on) instead of leaving the mechanism outside.\"",
 ]
 [case.expect]
 output = []

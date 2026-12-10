@@ -4,13 +4,13 @@
 //! per repo (a window's workspace adopting its repo, new and reopened tabs
 //! placed in their repo's workspace).
 //!
-//! Where a moved tab or terminal ends up for the user follows plan decision
-//! D6 ([`Router::deliver`]): it stays in view when its destination is this
+//! Where a moved tab or terminal ends up for the user follows ADR-0028
+//! ([`Router::deliver`]): it stays in view when its destination is this
 //! window's, the window is told when another window shows it, and a detached
 //! destination opens in a new window (window mode) or, when asked to follow,
 //! replaces this window's workspace (switcher mode).
 //!
-//! Auto placement waits for the new tab's repo (plan decision D7): the tab is
+//! Auto placement waits for the new tab's repo (ADR-0028): the tab is
 //! created when the context service answers a probe for its folder, or after
 //! [`PLACEMENT_WAIT`] in the window's workspace.
 
@@ -29,7 +29,7 @@ use super::{Router, now_unix};
 use crate::view::wire_path;
 
 /// How long a new tab waits for its folder's repo before it is placed in its
-/// window's workspace (plan decision D7).
+/// window's workspace (ADR-0028).
 const PLACEMENT_WAIT: Duration = Duration::from_millis(250);
 
 /// A tab that waits for its folder's repo to choose its workspace.
@@ -80,7 +80,7 @@ fn dest_of(t: &WorkspaceTarget) -> Option<WorkspaceDest> {
     }
 }
 
-/// Whether a move to `dest` follows it in switcher mode (D6): "Move to
+/// Whether a move to `dest` follows it in switcher mode: "Move to
 /// *repo* workspace" does; a move picked from a menu does not.
 fn follows(dest: WorkspaceDest) -> bool {
     matches!(dest, WorkspaceDest::Repo)
@@ -193,7 +193,7 @@ impl Router {
     /// when missing), else in the workspace its window showed (if that
     /// workspace is gone, the tab is dropped). The new terminal starts with
     /// `ctx`. A tab placed by its repo is then delivered to its window, if
-    /// still attached (D6, following in switcher mode).
+    /// still attached (following in switcher mode).
     pub(super) fn place_tab(&mut self, p: PendingTab, ctx: Option<TerminalContext>) {
         if let PendingWhat::Reopen { session, .. } = &p.what
             && !self
@@ -255,7 +255,7 @@ impl Router {
         self.apply(fx);
         // Only a tab placed by its repo is followed. One that fell back to
         // the workspace it was asked from stays there: if the window left
-        // that workspace meanwhile, it is not pulled back (D7: no jumps).
+        // that workspace meanwhile, it is not pulled back (no jumps).
         if by_repo && self.clients.contains_key(&p.window) {
             self.deliver(p.window, dest, true, None);
         }
@@ -323,7 +323,7 @@ impl Router {
 
     /// Shows workspace `to` in window `w`: a detached one replaces `w`'s
     /// workspace (which is detached), one shown in another window is swapped
-    /// with `w`'s (plan decision D5), and `NewWorkspace` starts a new one with
+    /// with `w`'s (ADR-0028), and `NewWorkspace` starts a new one with
     /// one tab running `launch` (its folder as for `Attach`). `Default`, an
     /// unknown or closed workspace, and `w`'s own change nothing.
     pub(super) fn switch_workspace(
@@ -388,8 +388,8 @@ impl Router {
     }
 
     /// Moves `tab`, in whichever workspace holds it (a window's own, or any
-    /// from the Overview, R4), to `to`, then delivers it to requester `w`
-    /// (D6). An unknown tab, its workspace's only tab, or a destination that
+    /// from the Overview), to `to`, then delivers it to requester `w`. An
+    /// unknown tab, its workspace's only tab, or a destination that
     /// is its own workspace changes nothing.
     pub(super) fn move_tab(&mut self, w: WindowId, tab: TabId, to: &WorkspaceTarget) {
         let (Some(ws), Some(dest)) = (self.model.workspace_of_tab(tab), dest_of(to)) else {
@@ -412,9 +412,9 @@ impl Router {
         self.deliver(w, to, follows(dest), None);
     }
 
-    /// Moves live terminal `t`, in whichever workspace holds it (R4), to
+    /// Moves live terminal `t`, in whichever workspace holds it, to
     /// `to` (alone in its tab, the tab goes; from a split, it becomes a new
-    /// tab), then delivers it to requester `w` (D6). The scratch terminal,
+    /// tab), then delivers it to requester `w`. The scratch terminal,
     /// its workspace's only terminal, or a destination that is its own
     /// workspace changes nothing.
     pub(super) fn move_terminal(&mut self, w: WindowId, t: TerminalId, to: &WorkspaceTarget) {
@@ -434,13 +434,13 @@ impl Router {
     }
 
     /// Where something connection `w` moved, placed or revealed into
-    /// workspace `dest` is seen (plan decision D6). Shown in `w`: nothing
+    /// workspace `dest` is seen (ADR-0028). Shown in `w`: nothing
     /// more. Shown in another window: `w` gets a notice. Detached: in window
     /// mode `w` is told to open a window for it ([`open_window`](Self::open_window),
     /// raised with `activation_token`); in switcher and single window mode `w`
     /// switches to it when `follow` (auto placement, "Move to *repo*
     /// workspace", a reveal), else it stays detached in the switcher list (a
-    /// move picked from a menu, R24). An empty window counts as in switcher
+    /// move picked from a menu). An empty window counts as in switcher
     /// mode (it shows the workspace in place) or single, the tray as in window
     /// mode ([`delivery_mode`](Self::delivery_mode)).
     pub(super) fn deliver(
@@ -469,7 +469,7 @@ impl Router {
 
     /// Tells connection `w` to open a window on detached workspace `dest`:
     /// the only place the server sends `OpenWindow`, so single window mode
-    /// (spec §7) holds for every path. From the tray while any window is in
+    /// (ADR-0031) holds for every path. From the tray while any window is in
     /// single window mode, the window used most recently
     /// ([`last_focused_window`](Self::last_focused_window)) shows it in place
     /// instead and is then raised with `activation_token`; with no window

@@ -688,7 +688,7 @@ pub enum AttachTo {
     /// The tray helper: no window, no workspace; it receives the Overview and raises. Appended in
     /// `PROTO_VERSION` 9; only `Attach` takes it.
     Tray,
-    /// A launch in single window mode (spec §7): with a window connected, the server carries out
+    /// A launch in single window mode (ADR-0031): with a window connected, the server carries out
     /// `request` in the window used most recently, raises it with `activation_token`, and answers
     /// [`ServerMsg::HandedOff`]; with none, this connection attaches as
     /// [`HandoffRequest::attach_to`] says. Appended in `PROTO_VERSION` 17; only `Attach` takes it.

@@ -25,7 +25,7 @@ pub enum OverviewDialog {
     /// Reopen a recently closed session: the window's re-run dialog when it
     /// has a last command, else at once.
     Reopen(SessionId),
-    /// Quit and End Everything, listing every terminal by workspace (D10).
+    /// Quit and End Everything, listing every terminal by workspace.
     QuitAll {
         /// The list (`quit_all_text`).
         text: String,

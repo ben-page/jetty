@@ -1,7 +1,7 @@
 //! Input methods (IME), pure: egui's [`ImeEvent`]s become a preedit to show or text to type
-//! ([`ImeState`]), and a preedit becomes cells on the cursor row ([`layout`], D10). The window
+//! ([`ImeState`]), and a preedit becomes cells on the cursor row ([`layout`]). The window
 //! draws the cells into the terminal grid with [`TermView::set_preedit`](crate::term_view::TermView::set_preedit)
-//! (D9), so the terminal renderer's fonts draw them.
+//! so the terminal renderer's fonts draw them.
 
 use egui::ImeEvent;
 use unicode_width::UnicodeWidthChar;
@@ -126,9 +126,9 @@ pub struct PreeditCell {
     pub active: bool,
 }
 
-/// Lays `p` out on a row of `cols` cells starting at `cursor_col` (D10): never wraps; shifted left
+/// Lays `p` out on a row of `cols` cells starting at `cursor_col`: never wraps; shifted left
 /// to end at the last column; the tail when longer than the row. Widths come from
-/// `unicode-width`, the server engine's width table (jetty-vt's rule, D13), so a wide char takes
+/// `unicode-width`, the server engine's width table (jetty-vt's rule), so a wide char takes
 /// two cells and is never split. Reuses the text buffers already in `out`. Returns the cells and
 /// the caret column: the end of the active range, else the end of the text. That is `cols` when
 /// the caret follows a preedit ending at the last column;

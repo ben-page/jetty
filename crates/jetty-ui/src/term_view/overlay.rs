@@ -1,4 +1,4 @@
-//! The preedit overlay (D9, D10): an input method's preedit drawn as cells on the cursor row of a
+//! The preedit overlay: an input method's preedit drawn as cells on the cursor row of a
 //! [`GridView`], with the cells it covers saved so they can be put back. It is display only: it
 //! never touches row starts or positions, and the selection check reads the saved cells
 //! ([`Overlay::under`]). Buffers are reused: drawing it again after an update allocates nothing

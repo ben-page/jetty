@@ -52,7 +52,7 @@ impl Router {
     /// or any from the Overview) into a new detached workspace and tells
     /// requester `w` to open a window for it ([`open_window`](Self::open_window));
     /// in single window mode nothing opens a second window, so the tab stays
-    /// there and `w` stays where it is (spec §7). Nothing happens when `tab`
+    /// there and `w` stays where it is (ADR-0031). Nothing happens when `tab`
     /// is unknown or its workspace's only tab.
     pub(super) fn move_tab_to_new_window(&mut self, w: WindowId, tab: TabId) {
         let Some(ws) = self.model.workspace_of_tab(tab) else {

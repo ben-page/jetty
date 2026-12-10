@@ -1,5 +1,5 @@
-//! The search bar in the window: opening and ending it (one mode at a time,
-//! R-B4), giving it every input event while it is open, routing the
+//! The search bar in the window: opening and ending it (one mode at a time),
+//! giving it every input event while it is open, routing the
 //! server's answers to it, asking for the viewport's matches, filling the
 //! grids' highlights, and drawing it over its terminal's pane (an overlay:
 //! it never resizes the panes). The model is [`crate::search`].
@@ -18,7 +18,7 @@ use crate::term_view::{TermView, range_cells};
 const SHOWN_QUERY_CHARS: usize = 48;
 
 impl ClientApp {
-    /// Opens the search bar on `term`, ending the other modes (R-B4); an
+    /// Opens the search bar on `term`, ending the other modes; an
     /// open bar on `term` keeps its query.
     pub(super) fn open_search(&mut self, term: TerminalId) {
         if self.search.bar().is_some_and(|b| b.term == term) {

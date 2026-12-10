@@ -156,7 +156,7 @@ impl ClientApp {
     }
 
     /// The opacity actually drawn: a window opened opaque cannot show the desktop, so it stays
-    /// at 1.0 whatever the setting says (D12).
+    /// at 1.0 whatever the setting says.
     pub(super) fn window_opacity(&self) -> f32 {
         if self.transparent {
             self.settings.window.opacity
@@ -224,7 +224,7 @@ impl ClientApp {
 
     /// The panes area.
     pub(super) fn central(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        // Premultiplied, like the grid's clear: the default background only (D12).
+        // Premultiplied, like the grid's clear: the default background only.
         let bg = crate::chrome::color32(self.settings.colors.background)
             .gamma_multiply(self.window_opacity());
         egui::CentralPanel::default()

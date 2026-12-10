@@ -44,7 +44,7 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 /// change (ADR "feedback-tuned push protocol", Wire evolution); the golden
 /// bytes in `tests/golden.rs` catch an unbumped change.
 ///
-/// - 1: Plan A's first protocol.
+/// - 1: the first protocol.
 /// - 2: `ServerMsg::WindowClosed`, `ClientMsg::SetRatio`, and live-relative
 ///   `SelectText` lines.
 /// - 3: Attach handshake, tab moves between windows, scratch terminal.

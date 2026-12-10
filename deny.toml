@@ -45,7 +45,7 @@ allow = [
 # (Ubuntu-Light under the Ubuntu Font Licence, Hack and the emoji font under
 # OFL-1.1). Both font licenses allow bundling the fonts in any software; they
 # cover only the font files, not our code. Pulled in by eframe's
-# `default_fonts` feature (jetty-ui, Task 12).
+# `default_fonts` feature (jetty-ui).
 exceptions = [
     { crate = "doctest-file", allow = ["0BSD"] },
     { crate = "recvmsg", allow = ["0BSD"] },

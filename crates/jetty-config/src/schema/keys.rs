@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn f10_is_unbound_by_default_and_bindable() {
         // No default uses F1 to F11 (TUI programs use them); F12 stays on
-        // the scratch terminal (D2).
+        // the scratch terminal.
         for (chord, action) in default_bindings() {
             let f = chord
                 .key

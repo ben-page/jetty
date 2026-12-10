@@ -1,5 +1,5 @@
-# Positions: line numbers that survive scrolling, eviction, reflow and screen switches (plan 04). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Positions: line numbers that survive scrolling, eviction, reflow and screen switches. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08). Ghostty main c459db3 and kitty master e970d21, read 2026-12-08.
 
 [[case]]
@@ -9,8 +9,8 @@ size = [5, 2]
 steps = [ { bytes = 'ab\r\ncd' }, { mark = "a", at = [0, 1] }, { bytes = '\r\nef\r\ngh' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
 ]
 [case.expect]
 positions = { a = [-2, 1] }
@@ -22,8 +22,8 @@ size = [5, 2]
 steps = [ { bytes = 'ab\r\ncd' }, { mark = "m", at = [1, 1] }, { bytes = '\e[2J' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
 ]
 [case.expect]
 positions = { m = [-1, 1] }
@@ -36,8 +36,8 @@ config = { scrollback = 1 }
 steps = [ { bytes = 'a\r\nb' }, { mark = "a", at = [0, 0] }, { bytes = '\r\nc\r\nd' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away\"",
 ]
 [case.expect]
 positions = { a = "gone" }
@@ -49,7 +49,7 @@ size = [5, 2]
 steps = [ { bytes = 'a\r\nb\r\nc' }, { mark = "a", at = [-1, 0] }, { bytes = '\e[3J\r\nd\r\ne' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away\"",
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ED: \"Ps = 3 ⇒ Erase Saved Lines, xterm.\"; xterm manual (xterm.man), eraseSavedLines: \"Specifies whether or not to allow xterm extended ED/DECSED control sequences to erase the saved-line buffer. The default is “true”.\"",
 ]
 [case.expect]
@@ -62,8 +62,8 @@ size = [10, 3]
 steps = [ { bytes = 'abcdefgh' }, { mark = "e", at = [0, 4] }, { mark = "h", at = [0, 7] }, { resize = [3, 3] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
 ]
 [case.expect]
 positions = { e = [1, 1], h = [2, 1] }
@@ -75,8 +75,8 @@ size = [5, 3]
 steps = [ { bytes = 'abcdefgh' }, { mark = "g", at = [1, 1] }, { resize = [10, 3] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
 ]
 [case.expect]
 positions = { g = [0, 6] }
@@ -88,8 +88,8 @@ size = [10, 3]
 steps = [ { bytes = 'abcdefgh\r\nxy' }, { mark = "h", at = [0, 7] }, { mark = "y", at = [1, 1] }, { resize = [3, 3] }, { resize = [10, 3] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Absolute line numbers: \"Stable number per line, numbering epochs\"",
 ]
 [case.expect]
 positions = { h = [0, 7], y = [1, 1] }
@@ -101,7 +101,7 @@ size = [5, 2]
 steps = [ { bytes = 'a\r\nb\r\nc' }, { mark = "a", at = [-1, 0] }, { resize = [5, 3] }, { resize = [5, 1] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
   "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
 ]
 [case.expect]
@@ -114,7 +114,7 @@ size = [5, 2]
 steps = [ { bytes = 'ab' }, { mark = "p", at = [0, 1] }, { bytes = '\e[?1049h' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"the two screens number separately; a position says which screen it is on\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"the two screens number separately; a position says which screen it is on\"",
 ]
 [case.expect]
 positions = { p = "gone" }
@@ -126,8 +126,8 @@ size = [5, 2]
 steps = [ { bytes = 'ab' }, { mark = "p", at = [0, 1] }, { bytes = '\e[?1049hxyz\e[?1049l' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"the two screens number separately; a position says which screen it is on\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"the two screens number separately; a position says which screen it is on\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"a line keeps its identity from the moment it is written until it is evicted, through scrolling into history and through reflow on a column change. A selection, search match or mark made before a resize names the same text after it\"",
 ]
 [case.expect]
 positions = { p = [0, 1] }
@@ -139,8 +139,8 @@ size = [5, 2]
 steps = [ { bytes = '\e[?1049hab' }, { mark = "q", at = [0, 1] }, { bytes = '\e[?1049l\e[?1049h' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"the two screens number separately; a position says which screen it is on\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"the two screens number separately; a position says which screen it is on\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"numbers are never reused, so a position names its text or nothing, and the epochs of today's `LineBase` go away\"",
 ]
 [case.expect]
 positions = { q = "gone" }
@@ -152,8 +152,8 @@ size = [5, 3]
 steps = [ { bytes = 'a\r\nb\r\nc' }, { mark = "c", at = [2, 0] }, { bytes = '\e[1;2r\e[2;1H\n' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"rows a program edits in place on the live screen (insert or delete lines, a scroll inside a region) may change what a live-screen position names, as in any terminal; history is stable. A scroll inside a region pushes lines into history only when the region is the whole screen (inventory decision 9), which closes #41's gap\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Positions: \"rows a program edits in place on the live screen (insert or delete lines, a scroll inside a region) may change what a live-screen position names, as in any terminal; history is stable. A scroll inside a region pushes lines into history only when the region is the whole screen (inventory decision 9), which closes #41's gap\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
 ]
 [case.expect]
 positions = { c = [2, 0] }

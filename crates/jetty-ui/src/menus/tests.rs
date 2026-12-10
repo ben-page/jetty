@@ -285,7 +285,7 @@ fn top_letters_are_unique() {
     }
 }
 
-/// The Window menu opens the Overview (R14), showing its configured
+/// The Window menu opens the Overview, showing its configured
 /// shortcut.
 #[test]
 fn window_menu_has_open_overview_with_its_shortcut() {

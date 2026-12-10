@@ -21,7 +21,7 @@ impl ClientApp {
                 None
             };
         if next.is_some() {
-            // One mode at a time (R-B4).
+            // One mode at a time.
             self.end_modes();
         }
         self.resize_mode = next;

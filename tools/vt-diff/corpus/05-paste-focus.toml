@@ -1,4 +1,4 @@
-# Paste and focus reports (plan 05). Case format: see src/spec/mod.rs. Every expected value is a ruling under design §6.1,
+# Paste and focus reports. Case format: see src/spec/mod.rs. Every expected value is a ruling under the ruling principles in docs/engineering/jetty-vt.md,
 # with its sources (one quote per entry) and principle. The output list holds one entry per host-input step
 # that produced bytes, in order.
 # Versions read (2026-12-08): xterm 414 (button.c 1.686, input.c 1.394, charproc.c 1.2157, xterm.man) from
@@ -62,8 +62,8 @@ steps = [
 ]
 principle = 5
 sources = [
-  "jetty-vt design §5.3 (principle 5): \"with any embedded paste-end marker and other unsafe controls removed\"",
-  "jetty-vt design §5.3: \"with any embedded paste-end marker and other unsafe controls removed\" (the paste-start marker is removed the same way, whole, so nothing inside the brackets can open or close them)",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md) §5.3 (principle 5): \"with any embedded paste-end marker and other unsafe controls removed\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md) §5.3: \"with any embedded paste-end marker and other unsafe controls removed\" (the paste-start marker is removed the same way, whole, so nothing inside the brackets can open or close them)",
   "xterm ctlseqs, Bracketed Paste Mode: \"When bracketed paste mode is set, the program will receive: ESC [ 2 0 0 ~ , followed by the pasted text, followed by ESC [ 2 0 1 ~ .\"",
 ]
 [case.expect]
@@ -78,7 +78,7 @@ steps = [
 ]
 principle = 5
 sources = [
-  "jetty-vt design §5.3 (principle 5): \"with any embedded paste-end marker and other unsafe controls removed\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md) §5.3 (principle 5): \"with any embedded paste-end marker and other unsafe controls removed\"",
   "xterm.man, allowPasteControls: \"Other C0 control characters are suppressed unless this resource is enabled.\"; \"The default is “false”.\"",
   "xterm.man, disallowedPasteControls: \"This resource defines the set of control characters which cannot be pasted, converting each into a space.\" (default BS,DEL,ENQ,EOT,ESC,NUL,STTY; the engine cannot read stty, so every C0 control except HT and the newline is replaced, principle 5)",
 ]
@@ -94,8 +94,8 @@ steps = [
 ]
 principle = 5
 sources = [
-  "jetty-vt design §5.3 (principle 5): \"with any embedded paste-end marker and other unsafe controls removed\"",
-  "jetty-vt design §5.3: \"with any embedded paste-end marker and other unsafe controls removed\" (one pass: removing the inner marker leaves ESC [ 2 0, whose ESC is already a control and became a space, so the remaining text cannot spell a marker)",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md) §5.3 (principle 5): \"with any embedded paste-end marker and other unsafe controls removed\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md) §5.3: \"with any embedded paste-end marker and other unsafe controls removed\" (one pass: removing the inner marker leaves ESC [ 2 0, whose ESC is already a control and became a space, so the remaining text cannot spell a marker)",
   "xterm.man, disallowedPasteControls: \"This resource defines the set of control characters which cannot be pasted, converting each into a space.\" (default BS,DEL,ENQ,EOT,ESC,NUL,STTY; the engine cannot read stty, so every C0 control except HT and the newline is replaced, principle 5)",
 ]
 [case.expect]

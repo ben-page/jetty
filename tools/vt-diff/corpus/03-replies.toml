@@ -1,5 +1,5 @@
-# Replies: device attributes, status reports, mode reports and the text area size (plan 03). Case format: see src/spec/. Every expected value is a ruling
-# under design §6.1, with its sources (one quote per entry) and principle.
+# Replies: device attributes, status reports, mode reports and the text area size. Case format: see src/spec/. Every expected value is a ruling
+# under the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -12,7 +12,7 @@ sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"Ps = 0 or omitted ⇒ request attributes from terminal.\"",
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"⇒ CSI ? 62 ; Ps c (\"VT220\")\"",
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps c: \"Ps = 22 ⇒ ANSI color, e.g., VT525.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Decisions, 7: \"The DA1 answer: `CSI ? 62 ; 22 c` (VT220 with ANSI color).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Decisions, 7: \"The DA1 answer: `CSI ? 62 ; 22 c` (VT220 with ANSI color).\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?62;22c' }, { reply = '\e[?62;22c' } ]
@@ -40,7 +40,7 @@ principle = 1
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ESC Z: \"Return Terminal ID (DECID is 0x9a). Obsolete form of CSI c (DA).\"",
   "xterm charproc.c, case CASE_DECID (line 4147): 'SetParam(0, DEFAULT); /* Default ID parameter */ /* FALLTHRU */ case CASE_DA1:'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), ESC Z: \"| `ESC Z` | DECID | Y | Y | obsolete | v1 | Same reply as DA1. |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), ESC Z: \"| `ESC Z` | DECID | Y | Y | obsolete | v1 | Same reply as DA1. |\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?62;22c' } ]
@@ -56,7 +56,7 @@ sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Ps c: \"Pp = 1 ⇒ \"VT220\".\"",
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI > Ps c: \"In a DEC terminal, Pc indicates the ROM cartridge registration number and is always zero.\"",
   "xterm charproc.c, case CASE_DA2 (line 4323): 'reply.a_param[count++] = XTERM_PATCH; /* Version */ reply.a_param[count++] = 0; /* options (none) */'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI > c: \"Reply carries Jetty's version.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), CSI > c: \"Reply carries Jetty's version.\"",
 ]
 [case.expect]
 output = [ { reply = '\e[>1;0;0c' }, { reply = '\e[>1;0;0c' } ]
@@ -113,7 +113,7 @@ sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), CSI Ps n: \"Ps = 6 ⇒ Report Cursor Position (CPR) [row;column]. Result is CSI r ; c R\"",
   "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4674): 'value = screen->cur_row; if ((xw->flags & ORIGIN) != 0) { value -= screen->top_marg; }'",
   "xterm charproc.c, case CASE_DSR/CASE_CPR (line 4684): 'value = (screen->cur_col + 1);'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI 6 n: \"Both report absolute positions in origin mode; xterm reports origin-relative.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), CSI 6 n: \"Both report absolute positions in origin mode; xterm reports origin-relative.\"",
 ]
 [case.expect]
 output = [ { reply = '\e[2;3R' } ]
@@ -162,7 +162,7 @@ sources = [
   "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): \"Use `CSI ? 2026 $ p` to query the state of the (DEC) mode `2026`.\"",
   "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): \"`1` | Set | supported and screen updates are not shown to the user until mode is disabled\"",
   "contour synchronized output (https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md): \"`2` | Reset | supported and screen updates are shown as usual (e.g. as soon as they arrive)\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Synchronized updates: \"| Synchronized updates | Mode 2026 holds presentation, not parsing | Y | P | — | v1 |\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Synchronized updates: \"| Synchronized updates | Mode 2026 holds presentation, not parsing | Y | P | — | v1 |\"",
 ]
 [case.expect]
 output = [ { reply = '\e[?2026;2$y' }, { reply = '\e[?2026;1$y' }, { reply = '\e[?2026;2$y' } ]
@@ -195,7 +195,7 @@ sources = [
   "xterm misc.c, do_ansi_rqm() (line 5484): 'case 13: /* FEAM */ case 14: /* FETM */ case 15: /* MATM */ case 16: /* TTM */ case 17: /* SATM */ case 18: /* TSM */ case 19: /* EBM */ result = mdAlwaysReset; break;'",
   "xterm misc.c, do_dec_rqm() (line 5547): 'case srm_DECARM: result = mdAlwaysReset; break;'",
   "xterm misc.c, do_dec_rqm() (line 5518): 'int result = mdUnknown; /* DECRQM can only ask about one mode at a time */ switch ((DECSET_codes) params[0]) {'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), CSI Ps $ p: \"Neither reports 3/4 (permanent).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), CSI Ps $ p: \"Neither reports 3/4 (permanent).\"",
 ]
 [case.expect]
 output = [ { reply = '\e[1;4$y' }, { reply = '\e[13;4$y' }, { reply = '\e[?8;4$y' }, { reply = '\e[?9999;0$y' }, { reply = '\e[9999;0$y' } ]
@@ -223,8 +223,8 @@ sources = [
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: \"program → OSC 7501 ; ? ST\"",
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: \"A supporting terminal MUST reply with ?.\"",
   "Program Status Protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status), Feature detection: \"To avoid waiting, send primary device attributes (CSI c) right after the query.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), OSC 7501 ; ?: \"Jetty answers it today; the reply goes out in byte order (workaround 2).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), OSC 7501 ; ?: \"Jetty answers it today; the reply goes out in byte order (workaround 2).\"",
 ]
 [case.expect]
 output = [ { reply = '\e[0n' }, { event = 'program-status-query' }, { reply = '\e[?62;22c' } ]

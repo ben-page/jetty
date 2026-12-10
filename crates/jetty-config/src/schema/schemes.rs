@@ -184,7 +184,7 @@ mod tests {
         }
     }
 
-    /// Parses `#rrggbb` text from the task brief.
+    /// Parses `#rrggbb` text.
     fn h(text: &str) -> Rgb {
         Rgb::parse(text).unwrap()
     }
@@ -194,7 +194,7 @@ mod tests {
         v.try_into().unwrap()
     }
 
-    // The hex strings below are copied from the Task 13 brief.
+    // The hex strings below come from the sources the module doc names, not from the tables.
     const SOLARIZED_PAL: &str = "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #eee8d5 #002b36 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3";
     const GRUVBOX_PAL: &str = "#282828 #cc241d #98971a #d79921 #458588 #b16286 #689d6a #a89984 #928374 #fb4934 #b8bb26 #fabd2f #83a598 #d3869b #8ec07c #ebdbb2";
 

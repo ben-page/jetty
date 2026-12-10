@@ -1,4 +1,4 @@
-//! The bar's menus as entries, one builder per noun (D3).
+//! The bar's menus as entries, one builder per noun.
 //!
 //! Every built-in entry is always present, so its letter never depends on
 //! the window's state; one that cannot act now is disabled, and so is all

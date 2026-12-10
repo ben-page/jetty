@@ -256,7 +256,7 @@ pub fn first_launch(settings: &Settings, first_profile: Option<&str>) -> Option<
 /// clipboard shortcuts turned off so Ctrl+C, Ctrl+V and Ctrl+X reach the
 /// shell as keys (copy and paste are Ctrl+Shift+C/V, see `KeyRouter`).
 ///
-/// `transparent` creates the window with an alpha surface (D12): pass `true` only when
+/// `transparent` creates the window with an alpha surface: pass `true` only when
 /// `[window] opacity` is below 1.0 at start, as an opaque surface is cheaper for the compositor.
 /// `gpu` is the power preference the window's adapter is requested with (see [`GpuPower`]);
 /// the rest of the wgpu setup is egui-wgpu's default.
@@ -384,7 +384,7 @@ struct RenderChanges {
     font_list: bool,
 }
 
-/// The notice for a changed `[window] opacity` (D12): a window opened opaque cannot turn
+/// The notice for a changed `[window] opacity`: a window opened opaque cannot turn
 /// transparent, so a value below 1.0 waits for a new window. A transparent window applies
 /// every change live and needs no notice.
 fn opacity_notice(opened_transparent: bool, new_opacity: f32) -> Option<&'static str> {
@@ -601,7 +601,7 @@ pub struct ClientApp {
     cell_px: (f32, f32),
     render_changes: RenderChanges,
     /// Whether the window was created with an alpha surface (opacity below 1.0 at start); it
-    /// cannot change afterwards (D12).
+    /// cannot change afterwards.
     transparent: bool,
 
     ws: Option<WorkspaceView>,
@@ -635,7 +635,7 @@ pub struct ClientApp {
     inbox: Vec<ServerMsg>,
     events: Vec<Event>,
     keys: KeyRouter,
-    /// Input-method composition: the preedit and the terminal it belongs to (D11, D12).
+    /// Input-method composition: the preedit and the terminal it belongs to.
     ime: ime::ImeUi,
     /// The focus last reported to the server.
     focus: FocusState,
@@ -1247,7 +1247,7 @@ impl ProfileState {
     }
 
     /// The default profile's launch for a workspace this window's attach
-    /// creates (D8). No focused terminal: a `Current` folder is left to the
+    /// creates. No focused terminal: a `Current` folder is left to the
     /// attach's `cwd_from` (New Window) or the server's default.
     fn default_launch(&self, s: &Settings) -> Option<LaunchSpec> {
         self.first_launch(s, None)

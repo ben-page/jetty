@@ -1,4 +1,4 @@
-//! Settings that change while the server runs (D9): the router's side of `ServerConfig::live`.
+//! Settings that change while the server runs: the router's side of `ServerConfig::live`.
 //!
 //! The router applies only the newest pending value. `status` replaces every engine's thresholds
 //! (deadlines are computed from them on each tick, so running timers follow at once); the rest is

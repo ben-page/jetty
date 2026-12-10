@@ -1,5 +1,5 @@
-//! Select mode in the window: entering and ending it (one mode at a time,
-//! R-B4), giving it every input event while it is on, applying its rows
+//! Select mode in the window: entering and ending it (one mode at a time),
+//! giving it every input event while it is on, applying its rows
 //! owed after a scroll, drawing its cursor over the program's, and the hint
 //! over its terminal's pane (an overlay: it never resizes the panes). The
 //! model is [`crate::select_mode`].
@@ -18,7 +18,7 @@ use crate::term_view::cell_of;
 const HINT: &str = "Select Mode — arrows move, Shift extends, Enter copies, Esc exits";
 
 impl ClientApp {
-    /// Turns select mode on in `term`, ending the other modes (R-B4), with
+    /// Turns select mode on in `term`, ending the other modes, with
     /// its cursor on the terminal cursor's cell (or the last row's start
     /// when that is hidden or off screen). On already, or with no screen to
     /// select from yet, nothing changes.
@@ -107,7 +107,7 @@ impl ClientApp {
     }
 
     /// Once a frame: a scroll or reveal select mode is waiting on that has
-    /// passed its deadline expires (R-B20); a frame is asked for at the
+    /// passed its deadline expires; a frame is asked for at the
     /// next deadline, so expiry needs no input.
     pub(super) fn tick_select_mode(&mut self) {
         let Some(mode) = self.select.as_mut() else {
@@ -130,7 +130,7 @@ impl ClientApp {
 
     /// The user scrolled `term`'s viewport (the wheel): a scroll or reveal
     /// select mode is waiting on settles now, so the mode never scrolls
-    /// against the user (R-B20).
+    /// against the user.
     pub(super) fn select_mode_wheel(&mut self, term: TerminalId) {
         let Some(mode) = self.select.as_mut().filter(|m| m.term == term) else {
             return;
@@ -166,7 +166,7 @@ impl ClientApp {
     }
 
     /// A pointer press in a pane ends select mode, dropping its selection:
-    /// the mouse takes over (R-B18).
+    /// the mouse takes over.
     pub(super) fn end_select_mode_on_press(&mut self) {
         self.leave_select_mode();
     }
@@ -181,7 +181,7 @@ impl ClientApp {
 
     /// Draws select mode's cursor over its terminal's grid, and every other
     /// terminal's own cursor (the program's, which the mode never changes;
-    /// the input method's caret while a preedit is drawn there, D10).
+    /// the input method's caret while a preedit is drawn there).
     pub(super) fn update_select_cursor(&mut self) {
         let mode = self.select.as_ref();
         for (t, v) in &mut self.terms {

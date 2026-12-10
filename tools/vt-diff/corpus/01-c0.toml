@@ -1,5 +1,5 @@
-# C0 controls, control cancelation and string termination (plan 01). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# C0 controls, control cancelation and string termination. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07, re-read 2026-12-08).
 
 [[case]]
@@ -43,7 +43,7 @@ sources = [
   "xterm ctlseqs, Single-character functions (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): \"BEL       Bell (BEL  is Ctrl-G).\"",
   "VT100 User Guide, chapter 3, Table 3-10 Control Characters (https://vt100.net/docs/vt100-ug/chapter3.html): BEL \"Sound bell tone from keyboard.\"",
   "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 8.3.3 BEL: \"BEL is used when there is a need to call for attention; it may control alarm or attention devices.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\", listing \"**bell**\" among the events",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\", listing \"**bell**\" among the events",
 ]
 [case.expect]
 screen = ["ab"]
@@ -276,7 +276,7 @@ principle = 1
 sources = [
   "xterm charproc.c, case CASE_BELL (line 3742): BEL ends only an OSC ('if (sp->string_mode == ANSI_OSC)'); in any other string the branch is '} else { /* bell */ Bell(xw, XkbBI_TerminalBell, 0); }' and the string goes on, and the byte stays in the string buffer because charproc.c (line 3440, 'if (sp->parsestate == sos_table)') appends every byte read in sos_table to string_area before the handler runs and only the OSC branch removes it ('sp->string_area[--(sp->string_used)] = '\\0';')",
   "ECMA-48 5th edition (https://ecma-international.org/publications-and-standards/standards/ecma-48/): 5.6 Control strings: \"A control string consists of an opening delimiter, a command string or a character string, and a terminating delimiter, the STRING TERMINATOR (ST).\" (BEL, 00/07, is not a terminating delimiter)",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\", listing \"**bell**\" among the events",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.2 Output from the program: \"Everything the host must see goes to `sink` as one ordered stream of events, in the byte order of what caused them\", listing \"**bell**\" among the events",
 ]
 [case.expect]
 screen = ["ab"]

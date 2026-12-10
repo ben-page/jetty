@@ -1,5 +1,5 @@
-# The print path: wrapping, wide characters, combining marks, damage (plan 01). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# The print path: wrapping, wide characters, combining marks, damage. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-07, re-read 2026-12-08).
 
 [[case]]
@@ -9,8 +9,8 @@ size = [10, 3]
 steps = [ { bytes = 'x', repeat = 25 } ]
 principle = 2
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Printable runs (ASCII and valid UTF-8) take a bulk path that writes many cells per call.\" (a speed constraint: the result must equal printing the characters one at a time)",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Ground fast path: \"Bulk ASCII and UTF-8 runs\" - \"Speed constraint.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Printable runs (ASCII and valid UTF-8) take a bulk path that writes many cells per call.\" (a speed constraint: the result must equal printing the characters one at a time)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Ground fast path: \"Bulk ASCII and UTF-8 runs\" - \"Speed constraint.\"",
   "xterm charproc.c, dotext() (line 7089): after writing, 'screen->do_wrap = need_wrap;' (line 7266) when the run reaches the right margin, and the next character does 'if (screen->do_wrap) { screen->do_wrap = False; if ((xw->flags & WRAPAROUND)) { WrapLine(xw); ... } }': a run longer than a row fills it, wraps, and carries on",
   "VT510 RM, DECAWM (https://vt100.net/docs/vt510-rm/DECAWM.html): \"If the DECAWM function is set, then graphic characters received when the cursor is at the right border of the page appear at the beginning of the next line.\"",
   "xterm manual, autoWrap resource (xterm.man): \"Specifies whether or not auto-wraparound should be enabled. This is the same as the VT102 DECAWM. The default is “true”.\" (xterm turns it on by default although DEC's power-up default is off)",
@@ -27,8 +27,8 @@ size = [10, 1]
 steps = [ { bytes = 'ab\xc3\xa9cd中e' } ]
 principle = 2
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Printable runs (ASCII and valid UTF-8) take a bulk path that writes many cells per call.\" (a speed constraint: the result must equal printing the characters one at a time)",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Ground fast path: \"Bulk ASCII and UTF-8 runs\" - \"Speed constraint.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.6 The parser: \"Printable runs (ASCII and valid UTF-8) take a bulk path that writes many cells per call.\" (a speed constraint: the result must equal printing the characters one at a time)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Ground fast path: \"Bulk ASCII and UTF-8 runs\" - \"Speed constraint.\"",
   "xterm charproc.c, dotext() (line 7089): one run of characters is measured with CharWidth() and written by WriteText(); a wide character takes two columns ('width_here += last_chomp'), so the run lands as a b é c d 中 e with the cursor after e",
   "The Unicode Standard 3.9.6, Table 3-7 (well-formed UTF-8 byte sequences): C3 A9 is U+00E9 and E4 B8 AD is U+4E2D",
 ]
@@ -60,9 +60,9 @@ size = [10, 1]
 steps = [ { bytes = 'é中😀' } ]
 principle = 1
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 15: \"The width table: Unicode's East Asian Width with emoji presentation as wide, the same as the `unicode-width` crate.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 15: \"The width table: Unicode's East Asian Width with emoji presentation as wide, the same as the `unicode-width` crate.\"",
   "UAX #11 East Asian Width (https://www.unicode.org/reports/tr11/), ED4: \"East Asian Wide (W): All other characters that are always wide. These characters occur only in the context of East Asian typography where they are wide characters (such as the Unified Han Ideographs or Squared Katakana Symbols).\" (U+4E2D is Han; U+1F600 has Emoji_Presentation, which the same definition counts as wide)",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Wide characters: \"Two cells: char plus spacer\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Wide characters: \"Two cells: char plus spacer\"",
   "xterm screen.c, ScrnWriteText() (line 933): 'if (isWide(ch)) { *char1++ = (CharData) HIDDEN_CHAR; }' - the second cell of a wide character is a hidden placeholder",
 ]
 [case.expect]
@@ -82,7 +82,7 @@ size = [5, 2]
 steps = [ { bytes = 'abcd中' } ]
 principle = 2
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Wide char at the right edge: \"With autowrap: leading spacer, then wrap.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Wide char at the right edge: \"With autowrap: leading spacer, then wrap.\"",
   "xterm charproc.c, dotext() (line 7089): 'if (width_here > width_available) { ... need_wrap = True; }' - a wide character that does not fit is held back and, with WRAPAROUND, written on the next row; the cell it would have used stays blank",
   "Ghostty src/terminal/Terminal.zig, print() (https://github.com/ghostty-org/ghostty, main read 2026-12-08): \"We only create a spacer head if we're at the real edge of the screen.\" then 'self.screens.active.cursor.page_row.wrap = true; self.writeCell(0, .spacer_head);'",
 ]
@@ -102,7 +102,7 @@ size = [5, 1]
 steps = [ { bytes = '\e[?7labcd中' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Wide char at the right edge: \"Without: both drop the char.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Wide char at the right edge: \"Without: both drop the char.\"",
   "Ghostty src/terminal/Terminal.zig, print() (https://github.com/ghostty-org/ghostty, main read 2026-12-08): \"If we don't have wraparound enabled then we don't print this character at all and don't move the cursor. This is how xterm behaves.\"",
   "xterm charproc.c, dotext() (line 7238): a wide character that does not fit sets 'chars_chomped--' and 'width_here -= last_chomp', and with no WRAPAROUND nothing is written for it when it arrives alone; when it arrives in the same run as the characters before it (line 7245: 'buf[chars_chomped + offset - 1] = buf[len - 1];') xterm instead overwrites the last column with it, so xterm's result depends on how the stream is cut into runs, a defect (principle 3): Jetty drops the character in both cases",
 ]
@@ -117,7 +117,7 @@ size = [5, 1]
 steps = [ { bytes = '中\rx' } ]
 principle = 2
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Overwriting half a wide char: \"Clear the other half.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Overwriting half a wide char: \"Clear the other half.\"",
   "xterm screen.c, ScrnWriteText() (line 933): \"if we are overwriting the left hand half of a wide character, make the other half vanish\"",
   "Ghostty src/terminal/Terminal.zig, printCell (https://github.com/ghostty-org/ghostty, main read 2026-12-08): overwriting a wide cell clears its spacer tail",
 ]
@@ -136,7 +136,7 @@ size = [5, 1]
 steps = [ { bytes = 'a中\x08x' } ]
 principle = 2
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Overwriting half a wide char: \"Clear the other half.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Overwriting half a wide char: \"Clear the other half.\"",
   "xterm screen.c, ScrnWriteText() (line 933): \"if we are overwriting the right hand half of a wide character, make the other half vanish\"",
   "xterm cursor.c, CursorBack() (line 121): BS from column 3 moves to column 2, the spacer half of the wide character at columns 1-2",
 ]
@@ -156,8 +156,8 @@ steps = [ { bytes = 'e\xcc\x81x' } ]
 principle = 1
 sources = [
   "xterm charproc.c, doparsing() (line 3145): \"Handle zero-width combining characters.\": 'if (c >= 0x300 && screen->wide_chars && CharWidth(screen, c) == 0 && ...)' takes 'use_row = (screen->char_was_written ? screen->last_written_row : screen->cur_row)' and the last written column, and 'addXtermCombining(screen, use_row, use_col, c)' attaches the mark to that cell (combiningChars default 2, xterm.man)",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Zero-width characters and (v2) hyperlinks come through the cell's extras.\" (the base keeps its own character; Jetty does not precompose as xterm's normalizedChars does, which would change the cell's text on the wire)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Zero-width characters and (v2) hyperlinks come through the cell's extras.\" (the base keeps its own character; Jetty does not precompose as xterm's normalizedChars does, which would change the cell's text on the wire)",
 ]
 [case.expect]
 screen = ["e\u0301x"]
@@ -174,7 +174,7 @@ size = [5, 1]
 steps = [ { bytes = '中\xcc\x81' } ]
 principle = 4
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
   "xterm's rule (charproc.c doparsing(), line 3145) attaches to the last written cell, which for a wide character it records as the spacer column (screen.c line 1069: 'screen->last_written_col = screen->cur_col + (int) real_width - 1;'); xterm is silent on which cell of the pair owns the mark, so principle 4 applies",
   "Ghostty src/terminal/Terminal.zig, print() (https://github.com/ghostty-org/ghostty, main read 2026-12-08): 'const prev = prev: { const immediate = self.screens.active.cursorCellLeft(left); if (immediate.wide != .spacer_tail) break :prev immediate; break :prev self.screens.active.cursorCellLeft(left + 1); };'",
 ]
@@ -194,7 +194,7 @@ principle = 2
 sources = [
   "xterm charproc.c, doparsing() (line 3145): \"Handle zero-width combining characters.\": 'if (c >= 0x300 && screen->wide_chars && CharWidth(screen, c) == 0 && ...)' takes 'use_row = (screen->char_was_written ? screen->last_written_row : screen->cur_row)' and the last written column, and 'addXtermCombining(screen, use_row, use_col, c)' attaches the mark to that cell (combiningChars default 2, xterm.man); dotext() ends with 'screen->char_was_written = True;' (line 7276), and the last written cell is the one in the last column, where the pending wrap leaves the cursor",
   "Ghostty src/terminal/Terminal.zig, print() (https://github.com/ghostty-org/ghostty, main read 2026-12-08): \"If we have wraparound enabled and a pending wrap, the character we're attaching to is still under the cursor.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
 ]
 [case.expect]
 cells = [
@@ -212,7 +212,7 @@ principle = 3
 sources = [
   "Ghostty src/terminal/Terminal.zig, print() (https://github.com/ghostty-org/ghostty, main read 2026-12-08): \"If we're at cell zero and not pending a wrap, then this is malformed data and we don't print anything or even store this. Zero-width characters are ALWAYS attached to some other non-zero-width character at the time of writing.\"",
   "xterm charproc.c, doparsing() (line 3196): with nothing written and a blank cell under the cursor, 'none of the above... we will add the combining character as a base character.' (used = False): xterm keeps a lone mark as a cell of its own, a limit of its cell model (principle 3); Jetty drops it so a mark never becomes a base character",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Combining and zero-width marks: \"ala attaches at column 0 to the cell under the cursor.\" (the behavior Jetty does not adopt)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Combining and zero-width marks: \"ala attaches at column 0 to the cell under the cursor.\" (the behavior Jetty does not adopt)",
 ]
 [case.expect]
 screen = ["a", ""]
@@ -227,7 +227,7 @@ size = [5, 1]
 steps = [ { bytes = 'a\xe2\x80\x8bb' } ]
 principle = 1
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Combining and zero-width marks: \"Attach to the previous cell\"",
   "Ghostty src/terminal/Terminal.zig, print() (https://github.com/ghostty-org/ghostty, main read 2026-12-08): \"Attach zero-width characters to our cell as grapheme data.\" ('if (width == 0) ... try self.screens.active.appendGrapheme(prev, c);')",
   "unicode-width 0.2.3 (https://docs.rs/unicode-width/0.2.3/unicode_width/trait.UnicodeWidthChar.html): U+200B ZERO WIDTH SPACE is a format character with width 0 in the table the inventory pins (decision 15)",
 ]
@@ -245,7 +245,7 @@ size = [5, 1]
 steps = [ { bytes = '\xe2\x9d\xa4\xef\xb8\x8fx' } ]
 principle = 1
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Variation selectors VS15/VS16: \"Without 2027 neither changes width\"; decision 4: \"Grapheme clustering (mode 2027): v2.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Variation selectors VS15/VS16: \"Without 2027 neither changes width\"; decision 4: \"Grapheme clustering (mode 2027): v2.\"",
   "xterm charproc.c, doparsing() (line 3145): \"Handle zero-width combining characters.\": 'if (c >= 0x300 && screen->wide_chars && CharWidth(screen, c) == 0 && ...)' takes 'use_row = (screen->char_was_written ? screen->last_written_row : screen->cur_row)' and the last written column, and 'addXtermCombining(screen, use_row, use_col, c)' attaches the mark to that cell (combiningChars default 2, xterm.man) (U+FE0E and U+FE0F have width 0, so they attach and change nothing about the base)",
 ]
 [case.expect]
@@ -262,7 +262,7 @@ size = [5, 1]
 steps = [ { bytes = '\xf0\x9f\x98\x80\xef\xb8\x8ex' } ]
 principle = 1
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Variation selectors VS15/VS16: \"Without 2027 neither changes width\"; decision 4: \"Grapheme clustering (mode 2027): v2.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Variation selectors VS15/VS16: \"Without 2027 neither changes width\"; decision 4: \"Grapheme clustering (mode 2027): v2.\"",
   "xterm charproc.c, doparsing() (line 3145): \"Handle zero-width combining characters.\": 'if (c >= 0x300 && screen->wide_chars && CharWidth(screen, c) == 0 && ...)' takes 'use_row = (screen->char_was_written ? screen->last_written_row : screen->cur_row)' and the last written column, and 'addXtermCombining(screen, use_row, use_col, c)' attaches the mark to that cell (combiningChars default 2, xterm.man) (U+FE0E and U+FE0F have width 0, so they attach and change nothing about the base)",
 ]
 [case.expect]
@@ -279,8 +279,8 @@ size = [10, 3]
 steps = [ { bytes = 'ab\r\ncd' }, { take_damage = true }, { bytes = '\rX' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Damage tracking: \"Per line plus a full flag\" - \"Report cursor and mode changes too (workaround 5).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Damage tracking: \"Per line plus a full flag\" - \"Report cursor and mode changes too (workaround 5).\"",
 ]
 [case.expect]
 damage = { rows = [1], full = false, cursor_or_modes = true }
@@ -292,8 +292,8 @@ size = [10, 3]
 steps = [ { bytes = 'ab' }, { take_damage = true }, { bytes = '\e[?25l' } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Damage tracking: \"Report cursor and mode changes too (workaround 5).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take, plus \\\"cursor or modes changed\\\", so the host never adds the cursor row by hand (workaround 5).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Damage tracking: \"Report cursor and mode changes too (workaround 5).\"",
 ]
 [case.expect]
 damage = { rows = [], full = false, cursor_or_modes = true }

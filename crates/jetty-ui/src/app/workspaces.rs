@@ -171,7 +171,7 @@ impl ClientApp {
 
     /// New Tab or New Tab with Profile under `new_terminal = "window"`: opens
     /// a window and returns `true`. Returns `false` under `"tab"`, and in
-    /// single window mode, which treats `"window"` as `"tab"` (spec §7),
+    /// single window mode, which treats `"window"` as `"tab"` (ADR-0031),
     /// leaving the command to the tab path.
     pub(super) fn new_terminal(&mut self, cmd: &Command) -> bool {
         if self.settings.new_terminal != NewTerminal::Window || self.single_window() {

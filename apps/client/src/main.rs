@@ -495,7 +495,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let Start::Window(connection) = hand_off(&args, &settings, &env, latency_trace) else {
         return Ok(ExitCode::SUCCESS);
     };
-    // The window is created transparent only when opacity is below 1.0 at start (D12).
+    // The window is created transparent only when opacity is below 1.0 at start.
     let transparent = settings.window.opacity < 1.0;
     let client_state_store = Arc::new(JsonClientStateStore::new(&jetty_platform::state_dir()));
     let client_state = client_state_store.load().unwrap_or_else(|e| {

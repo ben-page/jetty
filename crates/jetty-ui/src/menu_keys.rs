@@ -1,4 +1,4 @@
-//! Menu mode (D2): the menu bar driven from the keyboard.
+//! Menu mode: the menu bar driven from the keyboard.
 //!
 //! Pure: it reads egui's input types but draws nothing. The leader chord
 //! (`menu_mode`, Ctrl+Shift+Space by default) or a lone Alt tap enters menu

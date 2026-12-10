@@ -1,4 +1,4 @@
-# The kitty keyboard protocol (plan 05). Case format: see src/spec/mod.rs. Every expected value is a ruling under design §6.1,
+# The kitty keyboard protocol. Case format: see src/spec/mod.rs. Every expected value is a ruling under the ruling principles in docs/engineering/jetty-vt.md,
 # with its sources (one quote per entry) and principle. The output list holds one entry per host-input step
 # that produced bytes, in order.
 # Versions read (2026-12-08): xterm 414 (button.c 1.686, input.c 1.394, charproc.c 1.2157, xterm.man) from
@@ -177,7 +177,7 @@ steps = [
 ]
 principle = 4
 sources = [
-  "jetty-vt design §5.1 (principle 4: the protocol's own spec, and the host owns the switch): \"feature switches the host owns: the kitty keyboard protocol\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md) §5.1 (principle 4: the protocol's own spec, and the host owns the switch): \"feature switches the host owns: the kitty keyboard protocol\"",
   "kitty keyboard protocol, Progressive enhancement (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): \"To support these, in default mode, the terminal will emit legacy escape codes for compatibility.\"",
 ]
 [case.expect]

@@ -2,9 +2,9 @@
 //! with no window open): it attaches with `AttachTo::Overview` and shows
 //! only the Overview, with no tab bar or panes. Closing the overlay closes
 //! the window. Choosing a workspace here (`AttachHere`) sends
-//! `SwitchWorkspace` (R5); the `Workspace` view that follows makes it a
+//! `SwitchWorkspace`; the `Workspace` view that follows makes it a
 //! normal window, with the overlay closed. New Window, New Tab and New
-//! Workspace attach a new workspace in place the same way (Fork F1). A
+//! Workspace attach a new workspace in place the same way. A
 //! workspace the server attaches unasked (a launch's handoff, the tray's
 //! open in single window mode) closes the overlay too.
 
@@ -52,7 +52,7 @@ impl EmptyWindow {
     }
 
     /// The connection attached as `attach`: a window opened with no
-    /// workspace whose server had to be started attached by default (R25),
+    /// workspace whose server had to be started attached by default,
     /// so it gets a workspace and keeps the overlay open over it.
     pub(super) fn connected(&mut self, attach: &AttachTo) {
         self.empty &= matches!(attach, AttachTo::Overview);
@@ -63,14 +63,14 @@ impl EmptyWindow {
         self.empty
     }
 
-    /// `AttachHere(to)`: the message that shows `to` in this window (R5:
-    /// `SwitchWorkspace` from a window with no workspace attaches it here).
+    /// `AttachHere(to)`: the message that shows `to` in this window
+    /// (`SwitchWorkspace` from a window with no workspace attaches it here).
     pub(super) fn attach(to: AttachTo) -> ClientMsg {
         ClientMsg::SwitchWorkspace { to, launch: None }
     }
 
     /// The message that attaches a new workspace here, its one tab running
-    /// `launch` (R5: `SwitchWorkspace` from a window with no workspace).
+    /// `launch` (`SwitchWorkspace` from a window with no workspace).
     pub(super) fn attach_new(launch: LaunchSpec) -> ClientMsg {
         ClientMsg::SwitchWorkspace {
             to: AttachTo::NewWorkspace { cwd_from: None },
@@ -108,8 +108,8 @@ impl EmptyWindow {
 }
 
 /// The profile a launch command starts in a window with no workspace,
-/// where it attaches a new workspace in place running that profile (Fork
-/// F1: never a stray window or shell): New Window, New Tab and New
+/// where it attaches a new workspace in place running that profile (never
+/// a stray window or shell): New Window, New Tab and New
 /// Workspace the `default` profile, New Tab with Profile its own. `None`
 /// for every other command.
 pub(super) fn attach_new_profile(cmd: &Command, default: usize) -> Option<usize> {
@@ -214,8 +214,8 @@ mod tests {
         assert_eq!(w.close_step(false), CloseStep::Overlay);
         assert!(!w.workspace_arrived(), "later views close nothing");
 
-        // `jetty --overview` that started the server attached by default
-        // (R25): a normal window, and its view leaves the overlay open.
+        // `jetty --overview` that started the server attached by default:
+        // a normal window, and its view leaves the overlay open.
         let mut w = EmptyWindow::new(&AttachTo::Overview);
         w.connected(&AttachTo::Default);
         assert!(!w.is_empty());

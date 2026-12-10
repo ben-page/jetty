@@ -208,7 +208,7 @@ impl ClientApp {
     /// An `Activity` or `ActivityOutput` for `term`: applied to its panel
     /// (created on first use), sending any output requests it queues. A
     /// message that opens or closes the panel by default (its first entry,
-    /// or a reset to none, R24) lays the panes out again.
+    /// or a reset to none) lays the panes out again.
     pub(super) fn activity_message(&mut self, term: TerminalId, msg: &ServerMsg) {
         let was_open = self.activity_panel_open(term);
         let panel = self
@@ -245,7 +245,7 @@ impl ClientApp {
     }
 
     /// Opens or closes `term`'s activity panel in this window. The scratch
-    /// terminal has none (D16).
+    /// terminal has none.
     pub(super) fn toggle_activity_panel(&mut self, term: TerminalId) {
         let scratch = self.ws.as_ref().and_then(|w| w.scratch.as_ref());
         if scratch.is_some_and(|s| s.term == term) {

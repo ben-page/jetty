@@ -196,7 +196,7 @@ fn a_commit_after_the_keyboard_moved_is_not_typed_elsewhere() {
     app.key_frame(vec![preedit("ni")]);
     // The keyboard moves between frames (a server message); the input
     // method's commit for the preedit shown in terminal 1 arrives before
-    // the frame's end (D12: not typed into terminal 2).
+    // the frame's end (not typed into terminal 2).
     app.focus(term(2));
     app.take_sent();
     let out = app.key_frame(vec![commit("你")]).expect("IME on");
@@ -275,7 +275,7 @@ fn keys_do_not_leak_during_a_preedit() {
     app.key_frame(vec![preedit("ni")]);
     app.take_sent();
     // While the preedit shows: presses and text are the input method's; the
-    // release of the press sent before still goes out (R5).
+    // release of the press sent before still goes out.
     app.key_frame(vec![
         key(Key::A, false),
         key(Key::B, true),
@@ -313,7 +313,7 @@ fn the_caret_survives_the_per_frame_cursor_reset() {
     let mut app = app();
     app.key_frame(vec![preedit("ni")]);
     // `update_select_cursor` ran after the preedit was drawn: the drawn
-    // cursor is still the caret (D10), the program's is unchanged.
+    // cursor is still the caret, the program's is unchanged.
     assert_eq!(cursor_col(&app, term(1)), 5);
     assert_eq!(app.terms[&term(1)].program_cursor.col, 3);
     app.key_frame(Vec::new());

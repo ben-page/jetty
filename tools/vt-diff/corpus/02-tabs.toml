@@ -1,5 +1,5 @@
-# Tab stops and tabulation (plan 02). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Tab stops and tabulation. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08).
 
 [[case]]
@@ -42,7 +42,7 @@ principle = 1
 sources = [
   "xterm tabs.c, TabToNextStop() (line 149): 'int next = TabNext(xw, xw->tabs, screen->cur_col); ... if (next > max) next = max; set_cur_col(screen, next); return (screen->cur_col > saved_column);'",
   "xterm charproc.c, case CASE_TAB (line 3820): 'case CASE_TAB: /* tab */ TabToNextStop(xw);'",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), row `HT`: \"Both wrap to the next line when a wrap is pending; xterm stays at the margin.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), row `HT`: \"Both wrap to the next line when a wrap is pending; xterm stays at the margin.\"",
 ]
 [case.expect]
 screen = ["abcde", "X"]

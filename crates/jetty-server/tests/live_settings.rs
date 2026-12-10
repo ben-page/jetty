@@ -1,4 +1,4 @@
-//! The server follows `config.toml` while it runs (D9): what a `LiveSettings` changes, end to end, on real shells.
+//! The server follows `config.toml` while it runs: what a `LiveSettings` changes, end to end, on real shells.
 
 #![allow(clippy::expect_used)]
 mod common;

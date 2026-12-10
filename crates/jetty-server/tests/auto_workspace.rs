@@ -27,7 +27,7 @@ use jetty_protocol::{
 use tempfile::TempDir;
 
 const QUIET: Duration = Duration::from_millis(300);
-/// The router's placement wait (plan decision D7).
+/// The router's placement wait (ADR-0028).
 const PLACEMENT_WAIT: Duration = Duration::from_millis(250);
 /// The latest a fallen-back placement may appear after its `Launch`.
 const PLACEMENT_LATEST: Duration = Duration::from_secs(1);

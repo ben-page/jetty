@@ -13,7 +13,7 @@ const FONT_MAX: f32 = 200.0;
 
 /// The font size to show after the config file's `size_px` went from
 /// `loaded_before` to `loaded_now`: a window that is not zoomed follows the file,
-/// a zoomed one keeps its own size (D14).
+/// a zoomed one keeps its own size.
 ///
 /// "Not zoomed" is `current == loaded_before` within `f32::EPSILON`. That is safe
 /// because the sizes are exact: a window that follows the file copies the value

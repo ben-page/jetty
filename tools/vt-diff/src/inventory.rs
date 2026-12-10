@@ -7,7 +7,7 @@ use crate::Error;
 /// The inventory document, compiled in.
 pub const INVENTORY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/superpowers/specs/2026-12-07-vt-engine-inventory.md"
+    "/../../docs/engineering/vt-inventory.md"
 ));
 
 /// When Jetty needs a row.

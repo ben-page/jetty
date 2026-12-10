@@ -1,5 +1,5 @@
-# Scrollback, ED 2 and ED 3, regions and the viewport (plan 04). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Scrollback, ED 2 and ED 3, regions and the viewport. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08). Ghostty main c459db3 and kitty master e970d21, read 2026-12-08.
 
 [[case]]
@@ -9,7 +9,7 @@ size = [5, 3]
 steps = [ { bytes = 'a\r\nb\r\nc\e[2J' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
   "xterm manual (xterm.man), cdXtraScroll: \"true (1) the current screen is added to the scrollback.\" and \"The default for this resource is “false”.\" (xterm can add the screen to scrollback; Jetty turns that on, decision 8)",
   "xterm-snapshots fe8ad11 util.c, do_extra_scroll() (line 2508): with cdXtraScroll set, 'xtermScroll(xw, screen->max_row);' moves the screen's rows into the saved lines before ED 2 clears it; ClearScreen() (line 2361) then clears every row",
   "VT510 RM, ED (https://vt100.net/docs/vt510-rm/ED.html), the Ps table: \"2 The complete display\" (the area erased); the page names no cursor movement, and xterm's ClearScreen() (util.c line 2361) assigns neither screen->cur_row nor screen->cur_col",
@@ -26,7 +26,7 @@ size = [5, 4]
 steps = [ { bytes = 'a\r\nb\e[2J' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
   "Ghostty src/terminal/PageList.zig, scrollClear() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 3804: \"Go through the active area backwards to find the first non-empty row. We use this to determine how many rows to scroll up.\": rows below the last non-empty row are not pushed, rows above it (blank or not) are",
   "xterm manual (xterm.man), cdXtraScroll: \"trim (2) the current screen is added to the scrollback, but repeated blank lines are trimmed (reduced to a single blank line).\" (xterm's own variants differ on blanks; the setting \"true\" pushes all of them, so Jetty follows Ghostty on the trailing ones)",
   "VT510 RM, ED (https://vt100.net/docs/vt510-rm/ED.html), the Ps table: \"2 The complete display\" (the area erased); the page names no cursor movement, and xterm's ClearScreen() (util.c line 2361) assigns neither screen->cur_row nor screen->cur_col",
@@ -43,7 +43,7 @@ size = [5, 4]
 steps = [ { bytes = 'a\r\n\r\nb\e[2J' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
   "Ghostty src/terminal/PageList.zig, scrollClear() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 3804: \"Go through the active area backwards to find the first non-empty row. We use this to determine how many rows to scroll up.\": rows below the last non-empty row are not pushed, rows above it (blank or not) are",
   "VT510 RM, ED (https://vt100.net/docs/vt510-rm/ED.html), the Ps table: \"2 The complete display\" (the area erased); the page names no cursor movement, and xterm's ClearScreen() (util.c line 2361) assigns neither screen->cur_row nor screen->cur_col",
 ]
@@ -58,7 +58,7 @@ size = [5, 2]
 steps = [ { bytes = '\e[2J' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
   "Ghostty src/terminal/PageList.zig, scrollClear() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 3804: \"Go through the active area backwards to find the first non-empty row. We use this to determine how many rows to scroll up.\": rows below the last non-empty row are not pushed, rows above it (blank or not) are",
 ]
 [case.expect]
@@ -74,7 +74,7 @@ principle = 1
 sources = [
   "xterm-snapshots fe8ad11 util.c, ClearScreen() (line 2361), line 2372: 'ResetWrap(screen);': erasing the whole display ends a pending wrap",
   "xterm-snapshots fe8ad11 util.c, do_extra_scroll() (line 2508): with cdXtraScroll set, 'xtermScroll(xw, screen->max_row);' moves the screen's rows into the saved lines before ED 2 clears it; ClearScreen() (line 2361) then clears every row",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
 ]
 [case.expect]
 screen = ["    X", ""]
@@ -90,7 +90,7 @@ steps = [ { bytes = '\e[1;7;44m\e[2J' } ]
 principle = 2
 sources = [
   "xterm-snapshots fe8ad11 screen.c, ClearBufRows() (line 2099), line 2123: 'ClearCells(xw, 0, clearLen, row, 0);' passes no attribute flags, and ClearCells() (line 839), line 863, adds only 'TERM_COLOR_FLAGS(xw)' (the color-in-use flags) and the current color pair: a blank takes the current colors and none of bold, inverse and the like",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Background color erase: \"Blanks take the current background only\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Background color erase: \"Blanks take the current background only\"",
 ]
 [case.expect]
 cells = [ { row = 0, col = 0, bg = "4", attrs = [] } ]
@@ -104,7 +104,7 @@ principle = 1
 sources = [
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945), line 954: 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': lines that scroll off the top are saved only on the main buffer (whichBuf is 0), never on the alternate one",
   "xterm-snapshots fe8ad11 util.c, do_extra_scroll() (line 2508): with cdXtraScroll set, 'xtermScroll(xw, screen->max_row);' moves the screen's rows into the saved lines before ED 2 clears it; ClearScreen() (line 2361) then clears every row",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Alternate screen: \"Separate grid, no scrollback, own saved cursor and kitty stack, cleared on entry\"",
 ]
 [case.expect]
 screen = ["x", ""]
@@ -134,7 +134,7 @@ principle = 1
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ED: \"Ps = 3 ⇒ Erase Saved Lines, xterm.\"; xterm manual (xterm.man), eraseSavedLines: \"Specifies whether or not to allow xterm extended ED/DECSED control sequences to erase the saved-line buffer. The default is “true”.\"",
   "xterm-snapshots fe8ad11 util.c, do_erase_display() (line 2497), case 3: '/* xterm addition - erase saved lines. */ if (screen->eraseSavedLines) { screen->savedlines = 0; ... }': only the saved lines change, never the screen or the cursor",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 8: \"ED 2 keeps pushing the screen into scrollback, as both engines do; xterm discards it. Users expect `clear` not to lose history.\" (owner's ruling)",
 ]
 [case.expect]
 screen = ["", ""]
@@ -150,7 +150,7 @@ steps = [ { bytes = '1\r\n2\r\n3\r\n4\r\n5' } ]
 principle = 1
 sources = [
   "xterm manual (xterm.man), saveLines: \"Specifies the number of lines to save beyond the top of the screen when a scrollbar is turned on.\"; xterm-snapshots fe8ad11 util.c, xtermScroll() (line 1012): 'if (++(screen->savedlines) > screen->savelines) { screen->savedlines = screen->savelines; }': the count is capped, the oldest lines go",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Scrollback storage: \"Ring with a cap; lazy growth\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Scrollback storage: \"Ring with a cap; lazy growth\"",
 ]
 [case.expect]
 scrollback = ["2", "3"]
@@ -178,7 +178,7 @@ steps = [ { bytes = 'abcdefgh\r\nx\r\ny' } ]
 principle = 1
 sources = [
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 945): with the top margin at row 0 on the main buffer, scroll_all_lines (line 954) is true and each row that leaves the top is saved: 'if (++(screen->savedlines) > screen->savelines)' (line 1012) counts one saved line per scrolled row, so a soft-wrapped line is saved as the rows it occupied",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Scrollback storage: \"Ring with a cap; lazy growth\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Scrollback storage: \"Ring with a cap; lazy growth\"",
 ]
 [case.expect]
 scrollback = ["abcde", "fgh"]
@@ -191,7 +191,7 @@ size = [5, 3]
 steps = [ { bytes = 'a\r\nb\r\nc\e[1;2r\e[2;1H\n' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 954): 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': xterm pushes from any region whose top margin is row 0; Jetty narrows this to the whole screen (principle 3, decision 9)",
 ]
 [case.expect]
@@ -206,7 +206,7 @@ size = [5, 3]
 steps = [ { bytes = 'a\r\nb\r\nc\e[1;2r\e[S' } ]
 principle = 3
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 954): 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': xterm pushes from any region whose top margin is row 0; Jetty narrows this to the whole screen (principle 3, decision 9)",
 ]
 [case.expect]
@@ -236,7 +236,7 @@ steps = [ { bytes = 'a\r\nb\r\nc\e[2;3r\e[3;1H\n' } ]
 principle = 1
 sources = [
   "xterm-snapshots fe8ad11 util.c, xtermScroll() (line 954): 'scroll_all_lines = (screen->scrollWidget && !screen->whichBuf && screen->top_marg == 0)': with the top margin below row 0, scroll_all_lines is false and the scrolled-off row is not saved",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), decision 9: \"A scroll region pushes lines into scrollback only when it covers the whole screen. Both engines push whenever the top margin is row 0, which leaves the rows below a bottom margin with the wrong line numbers (#41).\" (owner's ruling)",
 ]
 [case.expect]
 screen = ["a", "c", ""]
@@ -249,10 +249,10 @@ size = [5, 2]
 steps = [ { bytes = '1\r\n2\r\n3\r\n4' }, { scroll_viewport = 1 }, { bytes = '\r\n5\r\n6' } ]
 principle = 4
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Viewport: \"Scrolled-back view stays put as output arrives\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Viewport: \"Scrolled-back view stays put as output arrives\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
   "xterm manual (xterm.man), scrollTtyOutput: \"Specifies whether or not output to the terminal should automatically cause the scrollbar to go to the bottom of the scrolling region. The default is “true”.\" (xterm makes jumping to the bottom a setting; the engine keeps the view and the host may snap it)",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 3.1 What belongs in the engine: \"The host owns policy and presentation: settings, gestures, consent, drawing.\" (whether the view snaps to the bottom on output is the host's policy; the engine keeps the view where it is)",
+  "jetty-vt scope (docs/engineering/jetty-vt.md § Scope and ruling principles), What belongs in the engine: \"The host owns policy and presentation: settings, gestures, consent, drawing.\" (whether the view snaps to the bottom on output is the host's policy; the engine keeps the view where it is)",
 ]
 [case.expect]
 viewport = { offset = 3, rows = ["2", "3"] }
@@ -264,8 +264,8 @@ size = [5, 2]
 steps = [ { bytes = '1\r\n2\r\n3\r\n4' } ]
 principle = 4
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Viewport: \"Scrolled-back view stays put as output arrives\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Viewport: \"Scrolled-back view stays put as output arrives\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
 ]
 [case.expect]
 viewport = { offset = 0, rows = ["3", "4"] }
@@ -277,7 +277,7 @@ size = [5, 2]
 steps = [ { bytes = '1\r\n2\r\n3\r\n4' }, { scroll_viewport = 100 } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
 ]
 [case.expect]
 viewport = { offset = 2, rows = ["1", "2"] }
@@ -289,7 +289,7 @@ size = [5, 2]
 steps = [ { bytes = '1\r\n2\r\n3\r\n4' }, { scroll_viewport = 1 }, { scroll_viewport = -100 } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
 ]
 [case.expect]
 viewport = { offset = 0, rows = ["3", "4"] }
@@ -302,9 +302,9 @@ config = { scrollback = 3 }
 steps = [ { bytes = '1\r\n2\r\n3\r\n4\r\n5' }, { scroll_viewport = 3 }, { bytes = '\r\n6' } ]
 principle = 4
 sources = [
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Viewport: \"Scrolled-back view stays put as output arrives\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Viewport: \"Scrolled-back view stays put as output arrives\"",
   "xterm manual (xterm.man), saveLines: \"Specifies the number of lines to save beyond the top of the screen when a scrollbar is turned on.\"; xterm-snapshots fe8ad11 util.c, xtermScroll() (line 1012): 'if (++(screen->savedlines) > screen->savelines) { screen->savedlines = screen->savelines; }': the count is capped, the oldest lines go",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
 ]
 [case.expect]
 viewport = { offset = 3, rows = ["2", "3"] }
@@ -318,7 +318,7 @@ principle = 4
 sources = [
   "xterm ctlseqs (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html), ED: \"Ps = 3 ⇒ Erase Saved Lines, xterm.\"; xterm manual (xterm.man), eraseSavedLines: \"Specifies whether or not to allow xterm extended ED/DECSED control sequences to erase the saved-line buffer. The default is “true”.\"",
   "xterm-snapshots fe8ad11 util.c, do_erase_display() (line 2497), case 3: '/* xterm addition - erase saved lines. */ if (screen->eraseSavedLines) { screen->savedlines = 0; ... }': only the saved lines change, never the screen or the cursor",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Scroll the viewport by a checked amount (workaround 9).\"",
 ]
 [case.expect]
 viewport = { offset = 0, rows = ["3", "4"] }

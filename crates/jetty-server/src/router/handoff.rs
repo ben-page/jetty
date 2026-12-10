@@ -1,4 +1,4 @@
-//! A launch's handoff in single window mode (spec §7): running `jetty`,
+//! A launch's handoff in single window mode (ADR-0031): running `jetty`,
 //! `jetty --new-workspace` or `jetty --attach-workspace` while a window is
 //! open attaches with `AttachTo::Handoff`. The window used most recently
 //! ([`last_focused_window`](Router::last_focused_window)) carries out the

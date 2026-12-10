@@ -1,5 +1,5 @@
-//! The Overview preview's hold on its terminal's size (spec §5 of the UI
-//! feedback design). While the keyboard is in the preview, the window
+//! The Overview preview's hold on its terminal's size (ADR-0021). While the
+//! keyboard is in the preview, the window
 //! resizes the previewed terminal to the preview's fit, so what is typed
 //! wraps inside the preview, and sends it again when the fit changes; the
 //! pane pass (`view::pane_widgets`) sends no resize for a held terminal, so
@@ -14,7 +14,7 @@
 //!   pass sends the pane's size on the next frame;
 //! - a terminal of this workspace with no pane on screen (in a hidden tab, a
 //!   hidden scratch terminal): the size last sent for it goes out again now
-//!   (ruling R17), as no pane pass would send it;
+//!   as no pane pass would send it;
 //! - any other terminal: the window sends `ReleasePreviewSize`, and the server
 //!   tells the terminal's own window (`ServerMsg::SizeReleased`, see
 //!   [`ClientApp::size_released`]), which restores it the same way.

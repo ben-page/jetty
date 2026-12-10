@@ -127,7 +127,7 @@ enum Wake {
     Timeout,
     /// End everything and exit.
     Shutdown,
-    /// A changed `config.toml` arrived (D9).
+    /// A changed `config.toml` arrived.
     Live(LiveSettings),
     /// The live settings channel's sender is gone.
     LiveGone,

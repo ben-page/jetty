@@ -9,6 +9,11 @@
 //! converts to `jetty-dbus` types), the desktop-services check, the record of hints given and the record of the
 //! notifications on screen (`shown`), which the next helper closes.
 //!
+//! A desktop notification carries only the terminal's title, its status label, the program's own message (an OSC
+//! 7501 `msg` or a forwarded OSC 9/99/777 text) and the workspace name ([`notification_text`]). That text comes from
+//! terminal output and may be hostile: control characters are stripped, each part is capped, and markup is escaped
+//! when the service renders it. Nothing else from the terminal reaches a notification.
+//!
 //! The server never depends on this crate (nor on `jetty-dbus`); only the `apps/tray` binary does.
 
 mod badge;

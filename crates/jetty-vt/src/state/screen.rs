@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(screen.cursor.col(), 0);
     }
 
-    // Ruling (design 6.1): a line feed ends the pending wrap, so the next print does not wrap again.
+    // Ruling (jetty-vt.md's ruling principles): a line feed ends the pending wrap, so the next print does not wrap again.
     #[test]
     fn linefeed_and_pending_wrap() {
         let mut screen = screen(5, 2);

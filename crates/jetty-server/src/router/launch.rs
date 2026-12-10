@@ -234,7 +234,7 @@ impl Router {
     /// ([`agent_launch`](Self::agent_launch)), before the wrap; the
     /// environment is the profile's, then the plan's, then the terminal's own
     /// variables. Remembered for the quick-exit notice, and as a program in
-    /// the foreground for its status and busy flag whatever its pid (R22).
+    /// the foreground for its status and busy flag whatever its pid.
     pub(super) fn spawn_command(
         &mut self,
         id: TerminalId,

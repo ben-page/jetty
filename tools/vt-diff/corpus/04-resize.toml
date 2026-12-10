@@ -1,5 +1,5 @@
-# Resize: rows, columns by reflow, side effects and the minimum size (plan 04). Case format: see src/spec/. Every expected value is a ruling under
-# design §6.1, with its sources (one quote per entry) and principle.
+# Resize: rows, columns by reflow, side effects and the minimum size. Case format: see src/spec/. Every expected value is a ruling under
+# the ruling principles in docs/engineering/jetty-vt.md, with its sources (one quote per entry) and principle.
 # xterm source quotes: ThomasDickey/xterm-snapshots fe8ad11 (master, read 2026-12-08). Ghostty main c459db3 and kitty master e970d21, read 2026-12-08.
 
 [[case]]
@@ -100,8 +100,8 @@ size = [10, 3]
 steps = [ { bytes = 'abcdefgh' }, { resize = [5, 3] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
   "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
   "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (!rewrap(self, lines, columns, &num_content_lines_before, &num_content_lines_after, &cursor, &main_saved_cursor, &alt_saved_cursor, is_main)) return false;': the screen is rewrapped by soft wraps and the cursor is tracked through it",
 ]
@@ -117,8 +117,8 @@ size = [5, 3]
 steps = [ { bytes = 'abcdefgh' }, { resize = [10, 3] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
   "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
   "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (!rewrap(self, lines, columns, &num_content_lines_before, &num_content_lines_after, &cursor, &main_saved_cursor, &alt_saved_cursor, is_main)) return false;': the screen is rewrapped by soft wraps and the cursor is tracked through it",
 ]
@@ -134,8 +134,8 @@ size = [5, 3]
 steps = [ { bytes = 'abc\r\ndef' }, { resize = [10, 3] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
   "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
 ]
 [case.expect]
@@ -149,9 +149,9 @@ size = [6, 3]
 steps = [ { bytes = 'ab中cd' }, { resize = [3, 3] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
   "Ghostty PageList.zig, reflow cell copy (line 2347): \"If there's a wide character in the last column of the reflowed page then we need to insert a spacer head and wrap before handling it.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 screen = ["ab", "中c", "d"]
@@ -169,8 +169,8 @@ size = [10, 2]
 steps = [ { bytes = '0123456789\r\nab' }, { resize = [5, 2] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
   "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
 ]
 [case.expect]
@@ -187,7 +187,7 @@ principle = 4
 sources = [
   "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (is_main && OPT(scrollback_fill_enlarged_window))' guards pulling history lines onto an enlarged screen, and kitty/options/definition.py declares 'scrollback_fill_enlarged_window' with default 'no': by default kitty does not pull scrollback down on a resize",
   "Ghostty src/terminal/PageList.zig, resizeCols() (line 1424): \"The active area is always the last `rows` rows, so a reflow that changes the number of rows our text needs slides the active area over the content.\" with 'pull_scrollback: bool = true' (Resize options, line 1264): by default Ghostty pulls scrollback onto the screen (the two disagree, so the plan's rule stands: the screen top stays)",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 scrollback = ["a"]
@@ -201,8 +201,8 @@ size = [5, 2]
 steps = [ { bytes = 'abcdefgh\r\nx\r\ny' }, { resize = [10, 2] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
   "Ghostty src/terminal/PageList.zig, resizeCols() (https://github.com/ghostty-org/ghostty, main c459db3 read 2026-12-08), line 1415: \"Resize the pagelist with reflow by adding or removing columns.\"",
   "kitty kitty/screen.c, screen_resize() (https://github.com/kovidgoyal/kitty, master e970d21 read 2026-12-08): 'if (!rewrap(self, lines, columns, &num_content_lines_before, &num_content_lines_after, &cursor, &main_saved_cursor, &alt_saved_cursor, is_main)) return false;': the screen is rewrapped by soft wraps and the cursor is tracked through it",
 ]
@@ -217,9 +217,9 @@ size = [4, 3]
 steps = [ { bytes = 'abce\xcc\x81f' }, { resize = [2, 3] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
   "Ghostty PageList.zig, reflow cell copy (line 2340): 'case .codepoint, .codepoint_grapheme => switch (cell.wide) { .narrow => self.page_cell.* = cell.*,': a cell's combining marks (its grapheme data) travel with its base character",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 screen = ["ab", "cé", "f"]
@@ -236,7 +236,7 @@ principle = 3
 sources = [
   "kitty kitty/screen.c, keep_pending_wrap() (line 2331): \"A cursor that was waiting to wrap and is still just past the end of a full row must stay there, so that the next char does not overwrite the last cell of the row\"",
   "Ghostty src/terminal/Screen.zig, resize() (line 2238): \"If resize moved a cursor with pending wrap away from the right edge, advance to the next cell instead of wrapping on the next print.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 screen = ["abcde", ""]
@@ -252,7 +252,7 @@ principle = 3
 sources = [
   "kitty kitty/screen.c, keep_pending_wrap() (line 2331): \"A cursor that was waiting to wrap and is still just past the end of a full row must stay there, so that the next char does not overwrite the last cell of the row\"",
   "Ghostty src/terminal/Screen.zig, resize() (line 2238): \"If resize moved a cursor with pending wrap away from the right edge, advance to the next cell instead of wrapping on the next print.\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 cursor = [0, 4]
@@ -265,8 +265,8 @@ size = [10, 2]
 steps = [ { bytes = '\e[?1049habcdefgh' }, { resize = [5, 2] }, { resize = [10, 2] } ]
 principle = 1
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 screen = ["abcde", ""]
@@ -279,8 +279,8 @@ size = [10, 3]
 steps = [ { bytes = '0123456789\r\nk' }, { resize = [5, 2] } ]
 principle = 3
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
   "xterm manual (xterm.man), resizeGravity: \"SouthWest The bottom line of text on the screen should not move (the default). If the window is made taller, additional saved lines will be scrolled down onto the screen; if the window is made shorter, lines will be scrolled off the top of the screen, and the top saved lines will be dropped.\"",
   "xterm-snapshots fe8ad11 screen.c, ScreenResize() (line 2219), lines 2345-2352: 'int amount = ((MaxRows(screen) - (int) move_up - 1) - screen->cur_row); if (amount < 0) { saveEditBufLines(screen, (unsigned) -amount); move_down_by = amount; } else { move_down_by = 0; }': only enough top rows go into the saved lines to keep the cursor on the screen; when the cursor is already high enough nothing is saved, and the reallocation to fewer rows drops the rows below (the manual's \"scrolled off the top\" differs when the cursor is above the bottom row; the code decides)",
 ]
@@ -297,7 +297,7 @@ steps = [ { bytes = '\e[1;9H\e7\e[2;1H' }, { resize = [5, 2] }, { bytes = '\e8X'
 principle = 1
 sources = [
   "xterm-snapshots fe8ad11 cursor.c, CursorRestoreFlags() (line 486) ends 'CursorSet(screen, sc->row, sc->col, flags)' and CursorSet() (line 68) limits the column: 'set_cur_col(screen, (use_col <= max_col ? use_col : max_col));': a saved cursor beyond the new width is clamped when it is restored",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 screen = ["    X", ""]
@@ -348,7 +348,7 @@ size = [10, 3]
 steps = [ { bytes = 'ab' }, { take_damage = true }, { resize = [12, 3] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take\": a resize changes every row, so every row is reported and the full flag is set",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"Damage: rows changed since the last take\": a resize changes every row, so every row is reported and the full flag is set",
 ]
 [case.expect]
 damage = { rows = [0, 1, 2], full = true, cursor_or_modes = false }
@@ -360,7 +360,7 @@ size = [10, 3]
 steps = [ { bytes = '\e[?2026hx' }, { resize = [12, 3] } ]
 principle = 4
 sources = [
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"A resize keeps a pending synchronized update and its deadline.\"",
+  "jetty-vt design (git show 68540ac:docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 5.4 Reading state: \"A resize keeps a pending synchronized update and its deadline.\"",
 ]
 [case.expect]
 damage = { rows = [], full = false, cursor_or_modes = false }
@@ -384,8 +384,8 @@ size = [5, 2]
 steps = [ { bytes = 'ab\r\ncd' }, { resize = [1, 1] } ]
 principle = 4
 sources = [
-  "jetty-vt crates/jetty-vt/src/config.rs, Size: \"A terminal size in cells. Both dimensions are at least 1 by construction.\"; jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Minimum size: \"Engine accepts 1×1.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt crates/jetty-vt/src/config.rs, Size: \"A terminal size in cells. Both dimensions are at least 1 by construction.\"; jetty-vt inventory (docs/engineering/vt-inventory.md), Minimum size: \"Engine accepts 1×1.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
 ]
 [case.expect]
 screen = ["d"]
@@ -400,9 +400,9 @@ size = [5, 2]
 steps = [ { bytes = 'ab\r\ncd' }, { resize = [1, 1] }, { resize = [5, 2] } ]
 principle = 4
 sources = [
-  "jetty-vt crates/jetty-vt/src/config.rs, Size: \"A terminal size in cells. Both dimensions are at least 1 by construction.\"; jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Minimum size: \"Engine accepts 1×1.\"",
-  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
-  "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
+  "jetty-vt crates/jetty-vt/src/config.rs, Size: \"A terminal size in cells. Both dimensions are at least 1 by construction.\"; jetty-vt inventory (docs/engineering/vt-inventory.md), Minimum size: \"Engine accepts 1×1.\"",
+  "jetty-vt ruling principles (docs/engineering/jetty-vt.md § Scope and ruling principles), principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+  "jetty-vt inventory (docs/engineering/vt-inventory.md), Resize: columns: \"Reflow the primary screen by soft wraps; alternate screen truncates\" - \"The cursor reflows with its text; the saved cursor is only clamped.\"",
 ]
 [case.expect]
 screen = ["ab", "cd"]

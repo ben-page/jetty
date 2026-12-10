@@ -160,7 +160,7 @@ impl Router {
                     return;
                 }
                 // One batch of the host's, however long a replay it holds,
-                // is one message: at most the entries the log keeps (R26).
+                // is one message: at most the entries the log keeps.
                 let entries = self.agents.apply_activity(terminal, events);
                 if entries.is_empty() {
                     return;

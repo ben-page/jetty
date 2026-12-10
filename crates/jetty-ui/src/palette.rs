@@ -268,7 +268,7 @@ impl Palette {
             .enumerate()
             .filter_map(|(i, h)| score_chars(&nq, h).map(|s| (s, i)))
             .collect();
-        // Best score first; equal scores keep declaration order (D19).
+        // Best score first; equal scores keep declaration order.
         scored.sort_by(|(sa, ia), (sb, ib)| sb.cmp(sa).then_with(|| ia.cmp(ib)));
         self.matches.clear();
         self.matches.extend(scored.into_iter().map(|(_, i)| i));

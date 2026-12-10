@@ -1,5 +1,5 @@
 //! The desktop-services check: is there a tray host and a notification service, and what to tell the user when
-//! one is missing (once ever, fork F3).
+//! one is missing (once ever).
 
 use jetty_dbus::{Connection, notification_server_present, tray_host_present};
 

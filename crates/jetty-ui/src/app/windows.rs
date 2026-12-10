@@ -162,7 +162,7 @@ impl ClientApp {
     /// the server's `OpenWindow` and `OpenOverview`. Queues the launch, which
     /// asks for an activation token once it is the oldest queued.
     ///
-    /// In single window mode nothing opens a second window (spec §7): this
+    /// In single window mode nothing opens a second window (ADR-0031): this
     /// window shows the target instead. A workspace is switched to
     /// (`SwitchWorkspace`), a new workspace starts here as switcher mode's
     /// New Workspace does (its tab in `cwd_from`'s folder, running the named
@@ -193,7 +193,7 @@ impl ClientApp {
         }
     }
 
-    /// Whether this window is in single window mode (spec §7): nothing opens
+    /// Whether this window is in single window mode (ADR-0031): nothing opens
     /// a second window.
     pub(super) fn single_window(&self) -> bool {
         self.settings.workspaces.window_mode == WindowMode::Single

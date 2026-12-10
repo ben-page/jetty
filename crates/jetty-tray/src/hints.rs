@@ -1,4 +1,4 @@
-//! Which desktop-services hints the user has been given, so each is given once ever (fork F3).
+//! Which desktop-services hints the user has been given, so each is given once ever.
 //!
 //! The file (`$XDG_STATE_HOME/jetty/tray-hints`) holds one word per line: `tray` (no tray host was found and the
 //! user was told), `notifications` (likewise for the notification service). Other lines are ignored.

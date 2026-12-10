@@ -130,7 +130,8 @@ impl ClientApp {
 
     /// Where a screen update for `term` goes (see [`route_update`]): the
     /// preview's screen for the streamed terminal outside this workspace
-    /// (R16), nowhere for a stopped preview's late updates.
+    /// (not `terms`: a workspace change prunes it there, and the server then
+    /// sends only damage), nowhere for a stopped preview's late updates.
     pub(super) fn update_route(&self, term: TerminalId) -> UpdateRoute {
         let streamed = self.overview.as_ref().and_then(OverviewState::streamed);
         route_update(

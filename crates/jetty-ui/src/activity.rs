@@ -10,7 +10,7 @@ use jetty_protocol::{
     ActivityEntryView, ClientMsg, EntryStateView, ServerMsg, TerminalId, TerminalView,
 };
 
-/// Most entries a panel keeps, as many as the server keeps (D4); past it the
+/// Most entries a panel keeps, as many as the server keeps; past it the
 /// oldest go first.
 pub const MAX_ENTRIES: usize = 500;
 
@@ -360,7 +360,7 @@ fn command_text(command: &str) -> String {
 
 /// Which terminals' panels are open in this window. A terminal's panel is
 /// open by default once it has a detected agent, at least one activity
-/// entry, and `open_for_agents` is set (R24: an agent found only by its
+/// entry, and `open_for_agents` is set (an agent found only by its
 /// status app has no activity source, and an empty panel would only take
 /// width from the terminal); a toggle overrides that for the terminal while
 /// it stays in this window (the state lives in this window's process only,
@@ -686,7 +686,7 @@ mod tests {
         let mut panels = HashMap::new();
 
         let mut open = PanelOpen::default();
-        // R24: an agent with no activity yet (found by its status app
+        // An agent with no activity yet (found by its status app
         // alone, or before its first command) gets no empty panel.
         assert!(!open.is_open(t(1), &terminals, &panels, true));
         let mut empty = ActivityPanel::new(t(1));
