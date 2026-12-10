@@ -383,8 +383,27 @@ fn tray_launcher(value: Option<&str>) -> Option<Arc<dyn HelperLauncher>> {
     helper_enabled(value).then(|| Arc::new(TrayLauncher) as Arc<dyn HelperLauncher>)
 }
 
-/// Opens `path` for appending, creating it private to the user.
+/// A log longer than this many bytes is rotated at the next daemonized start.
+const LOG_MAX: u64 = 1024 * 1024;
+
+/// Renames a log over [`LOG_MAX`] bytes to `<path>.1`, replacing an older one, so the next open
+/// starts a new log. Anything that is not a regular file is left alone.
+fn rotate_log(path: &Path) -> std::io::Result<()> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    if !meta.is_file() || meta.len() <= LOG_MAX {
+        return Ok(());
+    }
+    let mut old = path.as_os_str().to_owned();
+    old.push(".1");
+    std::fs::rename(path, old)
+}
+
+/// Opens `path` for appending, creating it private to the user. A log over [`LOG_MAX`] bytes
+/// becomes `<path>.1` first; if that fails the log is appended to as it is.
 fn open_log(path: &Path) -> anyhow::Result<File> {
+    let _ = rotate_log(path);
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -1117,6 +1136,55 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert_eq!(next_line(&listener).len(), HOOK_LINE_MAX + 1);
+    }
+
+    #[test]
+    fn a_large_log_is_rotated_at_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        let old = dir.path().join("server.log.1");
+        let big = |extra: u64| vec![b'x'; usize::try_from(LOG_MAX + extra).unwrap()];
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // No log yet: it is created, private, and nothing is rotated.
+        drop(open_log(&log).unwrap());
+        assert_eq!(mode(&log), 0o600);
+        assert!(!old.exists());
+
+        // Exactly at the limit: kept and appended to.
+        std::fs::write(&log, big(0)).unwrap();
+        drop(open_log(&log).unwrap());
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_MAX);
+        assert!(!old.exists());
+
+        // One byte over, with an older generation there: rotated, the old one replaced.
+        std::fs::write(&old, b"older").unwrap();
+        std::fs::write(&log, big(1)).unwrap();
+        drop(open_log(&log).unwrap());
+        assert_eq!(std::fs::metadata(&old).unwrap().len(), LOG_MAX + 1);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        assert_eq!(mode(&log), 0o600);
+    }
+
+    #[test]
+    fn a_log_that_cannot_rotate_does_not_stop_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        // A directory is not rotated; opening it fails as it always did, without a panic.
+        std::fs::create_dir(&log).unwrap();
+        assert!(rotate_log(&log).is_ok());
+        assert!(open_log(&log).is_err());
+        assert!(log.is_dir());
+        // A rename that fails (the next generation is a non-empty directory) is ignored.
+        std::fs::remove_dir(&log).unwrap();
+        let old = dir.path().join("server.log.1");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("f"), b"x").unwrap();
+        std::fs::write(&log, vec![b'x'; usize::try_from(LOG_MAX + 1).unwrap()]).unwrap();
+        assert!(rotate_log(&log).is_err());
+        drop(open_log(&log).unwrap());
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_MAX + 1);
     }
 
     fn taken() -> PlatformError {
