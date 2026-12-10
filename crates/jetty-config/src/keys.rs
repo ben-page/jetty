@@ -765,4 +765,21 @@ mod tests {
         assert_eq!(p.len(), 3, "{p:?}");
         assert!(bindings(&o).is_err());
     }
+
+    #[test]
+    fn every_shipped_binding_and_shortcut_is_bindable() {
+        let defaults = default_bindings();
+        assert_eq!(defaults.len(), 39);
+        for (c, a) in &defaults {
+            assert!(check_bindable(c, a.name()).is_ok(), "{}: {c:?}", a.name());
+        }
+        let profiles = crate::profiles::default_profiles();
+        for p in &profiles {
+            if let Some(text) = &p.shortcut {
+                let c = parse_chord(text).unwrap();
+                assert!(check_bindable(&c, &p.name).is_ok(), "{}: {text}", p.name);
+            }
+        }
+        assert!(crate::profiles::profile_bindings(&profiles).is_ok());
+    }
 }

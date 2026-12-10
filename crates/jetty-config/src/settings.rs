@@ -2203,11 +2203,9 @@ mod tests {
             &Settings::default(),
         );
         assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
-        let l = parse_over(
-            "[[profiles]]\nname = \"A\"\nshortcut = \"t\"\n",
-            &Settings::default(),
-        );
-        assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
+        assert_eq!(place(&l.errors[0]), (3, 12), "{:?}", l.errors);
+        let m = l.errors[0].to_string();
+        assert!(m.contains("unknown key \"none\""), "{m}");
     }
 
     #[test]
