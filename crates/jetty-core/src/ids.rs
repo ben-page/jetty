@@ -43,8 +43,17 @@ id_type!(
     SessionId
 );
 
+/// The first id no loaded record may carry: stored ids at or above it are
+/// damaged and dropped, so the generator starts below it.
+pub const ID_LIMIT: u64 = 1 << 62;
+
 /// Generates ids, starting at 1. One generator is shared by all id types;
 /// ids are never reused.
+///
+/// Invariant: `next` stays below [`ID_LIMIT`] plus the ids issued since
+/// creation. [`IdGen::starting_after`] clamps to the limit, and issuing the
+/// remaining 2^62 ids is unreachable, so the increment in
+/// [`IdGen::next`] never overflows.
 #[derive(Debug)]
 pub struct IdGen {
     next: u64,
@@ -58,11 +67,12 @@ impl IdGen {
     }
 
     /// Creates a generator whose first id is `last + 1`, so ids loaded from
-    /// storage (up to `last`) are never reissued.
+    /// storage (up to `last`) are never reissued. A `last` at or above
+    /// [`ID_LIMIT`] is clamped to just below it.
     #[must_use]
     pub fn starting_after(last: u64) -> Self {
         Self {
-            next: last.saturating_add(1),
+            next: last.min(ID_LIMIT - 1) + 1,
         }
     }
 
@@ -70,6 +80,7 @@ impl IdGen {
     #[allow(clippy::should_implement_trait)] // not an Iterator: generic over the id type
     pub fn next<T: From<u64>>(&mut self) -> T {
         let id = self.next;
+        // Cannot overflow: see the invariant on `IdGen`.
         self.next += 1;
         T::from(id)
     }
@@ -101,6 +112,14 @@ mod tests {
         let s: SessionId = g.next();
         assert_eq!(s.get(), 11);
         assert_eq!(IdGen::starting_after(0).next::<TabId>().get(), 1);
+    }
+
+    #[test]
+    fn starting_after_clamps_below_the_limit() {
+        for last in [ID_LIMIT, u64::MAX - 1, u64::MAX] {
+            let mut g = IdGen::starting_after(last);
+            assert_eq!(g.next::<SessionId>().get(), ID_LIMIT);
+        }
     }
 
     #[test]

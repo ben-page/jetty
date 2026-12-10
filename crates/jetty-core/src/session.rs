@@ -1,7 +1,9 @@
 //! Session records and the Recently closed list.
 
 use crate::agent::{AdapterId, AgentSessionId};
-use crate::ids::SessionId;
+use std::collections::HashSet;
+
+use crate::ids::{ID_LIMIT, SessionId};
 
 /// Maximum number of Recently closed entries.
 pub const RECENTLY_CLOSED_CAP: usize = 50;
@@ -51,6 +53,18 @@ impl RecentlyClosed {
             cap,
             items: Vec::new(),
         }
+    }
+
+    /// Drops damaged loaded records (`items` is newest first): an id at or
+    /// above [`ID_LIMIT`], or an id an earlier (newer) record already has.
+    /// Runs before the cut to the cap, so good records behind bad ones stay.
+    #[must_use]
+    pub fn sanitize_loaded(items: Vec<SessionRecord>) -> Vec<SessionRecord> {
+        let mut seen = HashSet::new();
+        items
+            .into_iter()
+            .filter(|r| r.id.get() < ID_LIMIT && seen.insert(r.id))
+            .collect()
     }
 
     /// A list seeded with `items` (newest first), truncated to `cap`.

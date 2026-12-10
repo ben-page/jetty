@@ -83,6 +83,7 @@ impl Model {
     /// A model seeded with loaded Recently closed records (newest first).
     #[must_use]
     pub fn new(recent: Vec<SessionRecord>) -> Self {
+        let recent = RecentlyClosed::sanitize_loaded(recent);
         let max = recent.iter().map(|r| r.id.get()).max().unwrap_or(0);
         Self {
             ids: IdGen::starting_after(max),
@@ -1156,6 +1157,56 @@ mod tests {
         let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
         assert_eq!(ids.len(), 2);
         assert!(ids[0] > 7, "{ids:?}");
+    }
+
+    fn loaded(id: u64, closed_at_unix: u64) -> SessionRecord {
+        SessionRecord {
+            id: SessionId::from(id),
+            cwd: None,
+            title: String::new(),
+            closed_at_unix,
+            last_command: None,
+            agent: None,
+            profile: None,
+        }
+    }
+
+    #[test]
+    fn a_loaded_id_at_the_limit_is_dropped_and_ids_stay_unique() {
+        use crate::ids::ID_LIMIT;
+        let bad = [u64::MAX, u64::MAX - 1, ID_LIMIT + 1, ID_LIMIT];
+        let mut recs: Vec<SessionRecord> = bad.iter().map(|&i| loaded(i, 5)).collect();
+        recs.push(loaded(ID_LIMIT - 1, 4));
+        let mut m = Model::new(recs);
+        let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
+        assert_eq!(ids, [ID_LIMIT - 1]);
+        let (ws, _) = m.attach_window(w(1), 1);
+        m.new_tab(ws, None);
+        let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
+        m.close_terminal(t, 2);
+        let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids[0] >= ID_LIMIT, "{ids:?}");
+        assert!(!ids[1..].contains(&ids[0]), "{ids:?}");
+    }
+
+    #[test]
+    fn duplicate_loaded_ids_keep_the_newest() {
+        let mut recs = vec![loaded(9, 100), loaded(9, 50)];
+        recs.extend((1..=50).map(|i| loaded(i, 40)));
+        let mut m = Model::new(recs);
+        let kept = m.recently_closed();
+        assert_eq!(kept.len(), 50, "duplicate dropped before the cap cut");
+        assert_eq!((kept[0].id.get(), kept[0].closed_at_unix), (9, 100));
+        assert_eq!(kept.iter().filter(|r| r.id.get() == 9).count(), 1);
+        let (ws, _) = m.attach_window(w(1), 1);
+        m.new_tab(ws, None);
+        let t = m.workspace(ws).unwrap().tabs[1].layout.terminals()[0];
+        m.close_terminal(t, 2);
+        let ids: Vec<u64> = m.recently_closed().iter().map(|r| r.id.get()).collect();
+        let fresh = ids[0];
+        assert!(fresh > 50, "{fresh}");
+        assert_eq!(ids.iter().filter(|&&i| i == fresh).count(), 1);
     }
 
     #[test]
