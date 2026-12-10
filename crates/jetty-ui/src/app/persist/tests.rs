@@ -232,23 +232,41 @@ fn a_reload_sends_the_files_current_settings() {
 
 #[test]
 fn a_reload_while_changes_wait_is_sent_at_once_and_writes_nothing() {
+    // The worker runs here, on jobs queued before it starts: a change,
+    // then a reload while the change waits out the delay, then the stop.
+    // No thread and no clock: `recv_timeout` hands back a queued job
+    // before it looks at the deadline.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "scrollback_lines = 7\n").expect("seed");
-    let (w, reads) = start(&path);
-    w.save(SettingChange::FontSize(15.0));
-    w.reloader()();
-    // Read before the queued change is written: the file still has the
-    // old size, and the change is still pending.
-    let loaded = next_reload(&reads);
+    let change = SettingChange::FontSize(15.0);
+    let (jobs_tx, jobs) = mpsc::channel();
+    for job in [Job::Change(change.clone()), Job::Reload, Job::Stop] {
+        jobs_tx.send(job).expect("queued");
+    }
+    let (reads_tx, reads) = crossbeam_channel::unbounded();
+    let pending = Arc::new(Pending::default());
+    // As `SettingsWriter::save` counts it.
+    pending.counter(&change).fetch_add(1, Ordering::AcqRel);
+    Worker {
+        path: path.clone(),
+        last: Settings::default(),
+        reads: reads_tx,
+        wake: egui::Context::default(),
+        errors: Arc::default(),
+        pending: Arc::clone(&pending),
+    }
+    .run(&jobs);
+    // One read, made before the queued change was written: the file still
+    // had the old size.
+    let read: Vec<_> = reads.try_iter().collect();
+    let [FileRead::Reload(loaded)] = read.as_slice() else {
+        panic!("one reload: {read:?}");
+    };
     assert_eq!(loaded.settings.scrollback_lines, 7);
     assert_eq!(loaded.settings.font.size_px.to_bits(), 14.0f32.to_bits());
-    assert!(w.is_pending(PendingSetting::FontSize));
-    let end = Instant::now() + WAIT;
-    while w.is_pending(PendingSetting::FontSize) {
-        assert!(Instant::now() < end, "the write never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // The stop wrote the change, and it is no longer pending.
+    assert_eq!(pending.font_size.load(Ordering::Acquire), 0);
     let text = std::fs::read_to_string(&path).expect("written");
     assert!(text.contains("15"), "{text}");
 }

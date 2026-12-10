@@ -162,7 +162,9 @@ impl SettingsWriter {
     }
 
     /// What the watcher calls on a change: asks the writer thread to read
-    /// the file, after the jobs already queued.
+    /// the file, after any Save already queued but ahead of menu choices
+    /// still waiting out [`SAVE_DELAY`] (the reload path holds those back,
+    /// `hold_pending`).
     pub(super) fn reloader(&self) -> impl Fn() + Send + 'static {
         let tx = self.tx.clone();
         move || {
