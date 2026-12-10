@@ -1219,3 +1219,36 @@ fn open_config_with_no_live_connection_shows_a_notice() {
         "stays open"
     );
 }
+
+/// How many banner lines are config errors, and the "and N more" line if any.
+fn banner_lines(n: usize) -> (usize, Vec<String>) {
+    let mut app = ClientApp::for_test();
+    app.config_errors = (1..=n)
+        .map(|i| format!("config.toml:{i}:1: error number {i}"))
+        .collect();
+    open(&mut app);
+    let out = app.show_dialog(big(), 4, Vec::new());
+    let all = texts(&out);
+    let listed = all
+        .iter()
+        .filter(|(t, _)| t.starts_with("config.toml:") && t.contains("error number"))
+        .count();
+    let more = all
+        .iter()
+        .filter(|(t, _)| t.starts_with("and ") && t.ends_with(" more"))
+        .map(|(t, _)| t.clone())
+        .collect();
+    (listed, more)
+}
+
+#[test]
+fn the_banner_shows_ten_errors_then_a_count() {
+    let (listed, more) = banner_lines(12);
+    assert_eq!((listed, more), (10, vec!["and 2 more".to_owned()]));
+}
+
+#[test]
+fn the_banner_with_ten_errors_has_no_count_line() {
+    let (listed, more) = banner_lines(10);
+    assert_eq!((listed, more), (10, Vec::new()));
+}

@@ -12,6 +12,9 @@ const ERROR_ON_DARK: Color32 = Color32::from_rgb(0xf0, 0x6b, 0x6b);
 const ERROR_ON_LIGHT: Color32 = Color32::from_rgb(0xb0, 0x1e, 0x1e);
 /// The space under the notices, in points.
 const GAP: f32 = 8.0;
+/// Most config errors the banner lists; the rest are counted in one line, so
+/// a broken table does not push the pages out of view.
+const MAX_BANNER_ERRORS: usize = 10;
 
 /// The error banner (every error in the config file at the last load) and
 /// the last Save's error, each a line of framing over its text, above the
@@ -33,8 +36,13 @@ pub(super) fn notices(
             n => format!("config.toml has {n} errors; a change elsewhere in the file still saves, a change to a table or setting listed here is refused:"),
         };
         ui.label(RichText::new(frame).color(color));
-        for text in reload_errors {
+        for text in reload_errors.iter().take(MAX_BANNER_ERRORS) {
             ui.label(RichText::new(text).color(color));
+        }
+        if let Some(more) = reload_errors.len().checked_sub(MAX_BANNER_ERRORS)
+            && more > 0
+        {
+            ui.label(RichText::new(format!("and {more} more")).color(color));
         }
         ui.add_space(GAP);
     }
