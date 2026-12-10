@@ -129,12 +129,14 @@ impl ClientApp {
     }
 
     /// Ends resize mode when a dialog (the palette included) opens, the
-    /// scratch terminal takes the keyboard, the window loses focus, or the
-    /// active tab is not the one the mode began in.
+    /// scratch terminal takes the keyboard, the Overview opens (by any path:
+    /// command, mouse, tray), the window loses focus, or the active tab is
+    /// not the one the mode began in.
     fn end_stale_resize_mode(&mut self) {
         let Some(tab) = self.resize_mode else { return };
         let focused = self.ctx.input(|i| i.focused);
         if self.dialog.is_open()
+            || self.overview.is_some()
             || self.scratch_has_keys()
             || !focused
             || self.active_tab_id() != Some(tab)

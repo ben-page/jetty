@@ -527,3 +527,36 @@ fn a_click_on_a_heading_between_two_clicks_on_a_row_is_no_double_click() {
         "opened: {sent:?}"
     );
 }
+
+/// Resize mode set as the notice test sets it.
+fn in_resize_mode() -> ClientApp {
+    let mut app = ClientApp::for_test();
+    app.show(split(SplitDir::Right, term(1), term(2)));
+    app.add_term(term(1), term_view(80, 24, 0, 0));
+    app.add_term(term(2), term_view(80, 24, 0, 0));
+    app.resize_mode = app.active_tab_id();
+    assert!(app.resize_mode.is_some());
+    app
+}
+
+#[test]
+fn resize_mode_ends_when_the_overview_opens() {
+    // By the command (Window menu, palette).
+    let mut app = in_resize_mode();
+    app.run(crate::menus::Command::OpenOverview);
+    assert!(app.overview.is_some());
+    app.key_frame(Vec::new());
+    assert!(app.resize_mode.is_none(), "after the command");
+    app.close_overview();
+    app.key_frame(Vec::new());
+    assert!(app.resize_mode.is_none(), "after the Overview closes");
+
+    // By `open_overview` itself (the tray's path).
+    let mut app = in_resize_mode();
+    app.open_overview(OverviewRequest::Show);
+    app.key_frame(Vec::new());
+    assert!(app.resize_mode.is_none(), "after open_overview");
+    app.close_overview();
+    app.key_frame(Vec::new());
+    assert!(app.resize_mode.is_none(), "after the Overview closes");
+}
