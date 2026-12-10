@@ -35,7 +35,7 @@ Sources of truth, in order:
 
 - **Dependencies point inward.** `core` depends on no other workspace crate. Adapters depend on `core`. Binaries depend on everything and contain only wiring.
 - **`core` is pure.** It holds the workspace/tab/terminal/session model, the status state machine, lifecycle rules and context types. It does no I/O and spawns no threads. Behavior is tested with plain unit tests, with no PTYs or windows.
-- **Ports are traits defined in `core`** (e.g. `AgentAdapter`, `ContextProvider`, `SessionStore`, `ClientStateStore`, `Clock`). Concrete implementations live in adapter crates. This is how new agents, context providers and (v3) plugins get added without touching existing code.
+- **Ports are traits defined in `core`** (e.g. `AgentAdapter`, `ContextProvider`, `SessionStore`, `ClientStateStore`). Concrete implementations live in adapter crates. Time is not a port: core reads no clock and takes the moment as an argument (`now`); the server reads the clock once per loop iteration. This is how new agents, context providers and (v3) plugins get added without touching existing code.
 - **The UI never touches PTYs, git or the filesystem.** It talks to the server through `protocol` only.
 - **OS-specific code lives only in `platform` crates** (or behind `#[cfg]` inside `pty`), each behind a trait. No `#[cfg(target_os)]` in `core`, `protocol`, `agents` or `ui` logic.
 
@@ -55,7 +55,7 @@ crates/
   agents/      # AgentAdapter impls: osc7501 generic, claude_code, and the agent host thread
   context/     # ContextProvider impls: git
   dbus/        # our own D-Bus client (SASL, wire format, connection) with Notifications, StatusNotifierItem and dbusmenu; no OS code, no unsafe
-  persist/     # SessionStore and ClientStateStore impls: session records, recently closed, layout, client state (on disk)
+  persist/     # the store port impls, as versioned JSON files: recently closed, agent consent, client state
   server/      # server orchestration (lib): event loop, client registry, flow control
   render/      # wgpu terminal grid renderer, glyph atlas, shaping
   tray/        # the tray helper's decisions and service loop (notification policy, tray menu, badge); depends on dbus; the server never links it
@@ -136,7 +136,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - `#![forbid(unsafe_code)]` in every crate except where it's needed (likely only `platform`).
   - Every `unsafe` block gets a `// SAFETY:` comment.
 - **Types:**
-  - Newtypes for IDs (`TerminalId`, `TabId`, `WorkspaceId`, `WindowId`, `AgentSessionId`), never bare `u64` or `String`.
+  - Newtypes for IDs (`TerminalId`, `TabId`, `WorkspaceId`, `WindowId`, `AgentSessionId`), never bare `u64` or `String`. Time has types too: a moment is `UnixSeconds`, a time since server start is a `Duration`.
   - Enums over booleans for states.
   - `#[non_exhaustive]` on public enums and structs in `protocol` and `config`.
   - Make invalid states unrepresentable where cheap.
@@ -144,6 +144,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
 - **Logging:** `tracing` everywhere, using spans per terminal and per client. No `println!` or `eprintln!` outside `apps/*` argument handling and tool binaries (`tools/*/src/main.rs`, which print their results).
 - **Unsafe:** `unsafe_code` is forbidden workspace-wide. `jetty-platform` is the only crate allowed `unsafe`: it has a crate-local `unsafe_code = "deny"` and an item-level `#[allow(unsafe_code)]` with a `// SAFETY:` comment on each block.
 - **Serde:** only in `protocol`, `config`, `persist` and `jetty-agents`, which parses agents' JSON formats, and in `tools/*`, which never ship (for example `vt-diff` loading its TOML corpus). `core` types are converted at the boundary, so wire and file formats can evolve without rippling into the domain.
+- **Store files** carry a `version`. A change to a store's format bumps it and adds one migrate step from the version before; a store never writes over a file from a newer version (`StoreError::Newer`). One server holds a state folder at a time (`state.lock`).
 - **License:** `MIT OR Apache-2.0` (ADR-0008). Set `license.workspace = true` in every crate. Copyleft dependencies are forbidden, and `deny.toml` holds the allowlist.
 - **Dependencies:**
   - Declare them in `[workspace.dependencies]`; crates use `dep.workspace = true`.
@@ -171,7 +172,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - `REFRESH_HZ` is the monitor's refresh rate (one frame is the threshold); `release-gate.sh` requires it, and the probe warns if it differs from the capture's negotiated rate.
 - **Ignored tests:** the GPU (`jetty-render`) and real-daemon D-Bus (`jetty-dbus`) tests are `#[ignore]`d, so the gate skips them. The owner runs `scripts/check-ignored.sh` before a release and in any plan that touches the wgpu path or `jetty-dbus`; it fails when a set fails or runs no tests.
 - **A test that lacks what it needs never prints and returns:** it fails, naming what is missing. It is `#[ignore = "needs X"]` only where the gate cannot be expected to have X (a GPU, a font not in `crates/jetty-render/testdata/fonts/`), and then fails when run with `--ignored` without X.
-- Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
+- Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in as an argument (`now`), so a test chooses it.
 
 ## 4. Documentation
 
