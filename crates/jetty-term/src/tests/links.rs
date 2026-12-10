@@ -1,0 +1,86 @@
+//! Link lookup (OSC 8 first, then the detector) and the OSC 7 host.
+
+use jetty_core::links::{DetectedKind, RawLink};
+use jetty_protocol::Pos;
+use jetty_vt::LineText;
+
+use super::{feed, term};
+use crate::TermState;
+
+/// The position of a live row and column.
+fn pos(t: &TermState, row: i32, col: u16) -> Pos {
+    t.position_at_line(row, col).unwrap()
+}
+
+#[test]
+fn osc8_beats_detection() {
+    let mut t = term();
+    feed(
+        &mut t,
+        "\x1b]8;;https://x.test/\x1b\\src/a.rs:3\x1b]8;;\x1b\\",
+    );
+    let hit = t
+        .link_at(pos(&t, 0, 2), &mut LineText::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.raw, RawLink::Uri("https://x.test/".into()));
+}
+
+#[test]
+fn detected_path_maps_to_its_cells() {
+    let mut t = term();
+    feed(&mut t, "see src/a.rs:3 ok");
+    let hit = t
+        .link_at(pos(&t, 0, 6), &mut LineText::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hit.raw,
+        RawLink::Text(DetectedKind::Path {
+            path: "src/a.rs".into(),
+            line: Some(3),
+            col: None
+        })
+    );
+    assert_eq!(hit.ranges.len(), 1);
+    assert_eq!(
+        (hit.ranges[0].start, hit.ranges[0].end),
+        (pos(&t, 0, 4), pos(&t, 0, 13))
+    );
+    assert_eq!(
+        t.link_at(pos(&t, 0, 0), &mut LineText::default()).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn detected_url_after_a_wide_character_and_across_a_wrap() {
+    let mut t = term();
+    // Twenty columns: the URL starts at column 3 (after a two-column character and a space) and wraps.
+    feed(&mut t, "\u{4e2d} https://example.com/abc");
+    let hit = t
+        .link_at(pos(&t, 1, 2), &mut LineText::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hit.raw,
+        RawLink::Text(DetectedKind::Url("https://example.com/abc".into()))
+    );
+    assert_eq!(
+        (hit.ranges[0].start, hit.ranges[0].end),
+        (pos(&t, 0, 3), pos(&t, 1, 5))
+    );
+}
+
+#[test]
+fn cwd_keeps_the_host() {
+    let mut t = term();
+    feed(&mut t, "\x1b]7;file://box/a\x07\x1b]133;A\x07");
+    assert_eq!(
+        t.cwd_at(pos(&t, 0, 0)).unwrap(),
+        Some(("box".into(), "/a".into()))
+    );
+    let mut t = term();
+    feed(&mut t, "\x1b]7;file:///a\x07\x1b]133;A\x07");
+    assert_eq!(t.cwd_at(pos(&t, 0, 0)).unwrap(), Some((String::new(), "/a".into())));
+}

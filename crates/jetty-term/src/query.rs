@@ -3,9 +3,11 @@
 //! A query visits a bounded number of rows per call and returns [`Chunk::More`] when the budget ran out, so the
 //! caller can drop the terminal's lock between chunks.
 
+use jetty_core::links::{self, RawLink};
 use jetty_protocol::{Pos, PosRange, SearchQuery, SpanKind};
-use jetty_vt::{Point, RangeStep, SearchStep, TextProgress, TextShape};
+use jetty_vt::{LineText, Point, RangeStep, SearchStep, TextProgress, TextShape};
 
+use crate::events::cwd;
 use crate::term::TermState;
 use crate::wire::{self, from_wire, span_kind, to_wire};
 
@@ -87,7 +89,69 @@ fn range_of(range: jetty_vt::TextRange) -> PosRange {
     PosRange::new(to_wire(range.start), to_wire(range.end))
 }
 
+/// The most rows of a logical line the plain-text detector reads around the pointer.
+const DETECT_ROWS: usize = 16;
+/// The most bytes of a logical line the plain-text detector reads around the pointer.
+const DETECT_BYTES: usize = 4096;
+
+/// A link found at a position, before it is resolved to something that can be opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawHit {
+    /// The text to highlight, in text order. An OSC 8 link with an `id` may give several; a detected link gives
+    /// one range, which runs across rows when the link wraps.
+    pub ranges: Vec<PosRange>,
+    /// What the text names.
+    pub raw: RawLink,
+}
+
 impl TermState {
+    /// The link at `at`: the OSC 8 link when the cell carries one, else the URL or path the detector finds in
+    /// the logical line around `at` (at most 16 rows or 4 KiB). `scratch` is reused between calls.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when `at` is gone or on the other screen.
+    pub fn link_at(&self, at: Pos, scratch: &mut LineText) -> Result<Option<RawHit>, QueryError> {
+        let at = from_wire(at);
+        if let Some(link) = self.term.link_at(at)? {
+            return Ok(Some(RawHit {
+                ranges: link.ranges.into_iter().map(range_of).collect(),
+                raw: RawLink::Uri(link.uri.to_owned()),
+            }));
+        }
+        let offset = self
+            .term
+            .line_text(at, DETECT_ROWS, DETECT_BYTES, scratch)?;
+        let Some(found) = links::detect(&scratch.text, offset) else {
+            return Ok(None);
+        };
+        // The first cell is the entry at the range's start; the last is the last entry before its end (a wide
+        // character has one entry, at its first cell, and the range's end is inclusive of that cell).
+        let starts = &scratch.starts;
+        let first = starts.partition_point(|&(o, _)| o < found.range.start);
+        let last = starts.partition_point(|&(o, _)| o < found.range.end);
+        let (Some(&(_, start)), Some(&(_, end))) = (
+            starts.get(first),
+            last.checked_sub(1).and_then(|i| starts.get(i)),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(RawHit {
+            ranges: vec![range_of(jetty_vt::TextRange { start, end })],
+            raw: RawLink::Text(found.kind),
+        }))
+    }
+
+    /// The folder (host, path) that was current at the nearest shell mark at or above `at`; `None` when no
+    /// mark there knew one. The host is empty for a URL without one, as in [`TermEvent::Cwd`](crate::TermEvent::Cwd).
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`] when `at` is gone or on the other screen.
+    pub fn cwd_at(&self, at: Pos) -> Result<Option<(String, String)>, QueryError> {
+        Ok(self.term.cwd_at(from_wire(at))?.and_then(|url| cwd(&url)))
+    }
+
     /// Fills `out` (cleared first) with the position of every viewport row's first cell, top first: exactly one
     /// per row. A row the engine cannot name takes the previous row's position.
     pub fn row_starts(&self, out: &mut Vec<Pos>) {
