@@ -31,6 +31,8 @@ impl Connection {
                 .entry(name.to_owned())
                 .or_insert_with(OwnerWatch::new)
                 .refs += 1;
+            // A joiner is a state change for anything waiting on the watch.
+            shared.owner_settled.notify_all();
             loop {
                 let phase = match state.owners.get(name) {
                     _ if state.closed => None,
@@ -114,7 +116,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use crossbeam_channel::unbounded;
 
@@ -210,15 +212,15 @@ mod tests {
                     .unwrap();
             })
         };
-        let deadline = Instant::now() + WAIT;
-        while lock(&c.shared().state)
-            .owners
-            .get(NAME)
-            .is_none_or(|w| w.refs < 2)
-        {
-            assert!(Instant::now() < deadline, "B never joined the watch");
-            thread::yield_now();
-        }
+        let (state, waited) = c
+            .shared()
+            .owner_settled
+            .wait_timeout_while(lock(&c.shared().state), WAIT, |s| {
+                s.owners.get(NAME).is_none_or(|w| w.refs < 2)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(!waited.timed_out(), "B never joined the watch");
+        drop(state);
         // A's watch fails.
         let mut failed = Message::error(held.serial, "org.freedesktop.DBus.Error.Failed");
         failed.signature = Signature::parse("s").unwrap();
