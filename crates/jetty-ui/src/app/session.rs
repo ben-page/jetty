@@ -121,7 +121,8 @@ impl ClientApp {
         self.scratch.edge_drag = None;
         self.scratch.focus = false;
         self.ratios.clear();
-        self.dialog = None;
+        // A settings dialog puts the window back; no consent answer.
+        self.drop_dialog_on_reconnect();
         self.search.close();
         self.select = None;
         // Requests from the old connection: the new server never made them.
@@ -158,7 +159,7 @@ impl ClientApp {
         self.inbox = inbox;
     }
 
-    fn handle(&mut self, msg: ServerMsg) {
+    pub(super) fn handle(&mut self, msg: ServerMsg) {
         match msg {
             ServerMsg::Workspace(ws) => self.set_workspace(ws),
             ServerMsg::TermUpdate(u) => {
@@ -275,13 +276,13 @@ impl ClientApp {
     /// Shows a consent request now, or queues it behind the open dialog (a
     /// request for the adapter already being asked about is dropped).
     fn consent_request(&mut self, v: jetty_protocol::ConsentView) {
-        let open = match &self.dialog {
+        let open = match self.dialog.as_ref() {
             None => OpenDialog::None,
             Some(super::Dialog::Consent(c)) => OpenDialog::Consent(&c.view.adapter),
             Some(_) => OpenDialog::Other,
         };
         if let Some(v) = self.consent_queue.arrive(open, v) {
-            self.dialog = Some(super::Dialog::Consent(super::dialogs::ConsentDialog::new(
+            self.open_dialog(super::Dialog::Consent(super::dialogs::ConsentDialog::new(
                 v,
             )));
         }

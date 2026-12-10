@@ -33,7 +33,7 @@ impl ClientApp {
         self.end_stale_search();
         self.end_stale_select_mode();
         self.tick_select_mode();
-        if self.dialog.is_some() {
+        if self.dialog.is_open() {
             self.keys.forget();
             self.forward_clipboard_keys_to_dialog();
             return;
@@ -51,7 +51,7 @@ impl ClientApp {
             // A dialog opened by an earlier event of this frame takes the rest
             // (its text field gets focus next frame); nothing reaches a terminal.
             // So does the Overview opened by an earlier event.
-            if self.dialog.is_some() || self.overview.is_some() {
+            if self.dialog.is_open() || self.overview.is_some() {
                 break;
             }
             // A release owed to the terminal is sent even when menu mode takes
@@ -126,7 +126,7 @@ impl ClientApp {
     fn end_stale_resize_mode(&mut self) {
         let Some(tab) = self.resize_mode else { return };
         let focused = self.ctx.input(|i| i.focused);
-        if self.dialog.is_some()
+        if self.dialog.is_open()
             || self.scratch_has_keys()
             || !focused
             || self.active_tab_id() != Some(tab)

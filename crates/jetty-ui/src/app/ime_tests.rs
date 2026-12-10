@@ -399,7 +399,7 @@ fn ime_is_off_while_a_mode_dialog_or_the_setting_takes_the_keyboard() {
         }),
         ("resize mode", |a| a.resize_mode = a.active_tab_id()),
         ("dialog", |a| {
-            a.dialog = Some(super::view::restart_server_dialog());
+            assert!(a.open_dialog(super::view::restart_server_dialog()));
         }),
     ];
     for (why, turn_on) in cases {

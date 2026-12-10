@@ -185,11 +185,12 @@ impl ClientApp {
         let Some(ws) = self.ws.as_ref().filter(|w| w.id == id) else {
             return;
         };
-        self.dialog = Some(Dialog::Confirm {
+        let d = Dialog::Confirm {
             text: crate::end_workspace::window_question(ws, |t| self.is_busy(t)),
             ok: crate::end_workspace::OK,
             then: Confirmed::Send(vec![ClientMsg::EndWorkspace { workspace: id }]),
-        });
+        };
+        self.open_dialog(d);
     }
 
     /// Carries out a workspace command; other commands do nothing here.
@@ -202,11 +203,12 @@ impl ClientApp {
             }
             Command::RenameWorkspace => {
                 if let Some(ws) = &self.ws {
-                    self.dialog = Some(Dialog::RenameWorkspace {
+                    let d = Dialog::RenameWorkspace {
                         workspace: ws.id,
                         current: ws.name.clone(),
                         text: ws.name.clone(),
-                    });
+                    };
+                    self.open_dialog(d);
                 }
             }
             Command::EndWorkspace(id) => self.ask_end_workspace(id),

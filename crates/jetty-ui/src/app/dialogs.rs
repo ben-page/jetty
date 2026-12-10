@@ -42,7 +42,7 @@ impl ClientApp {
 
     /// Shows the open command palette and carries out its outcome.
     fn show_palette(&mut self) {
-        let Some(Dialog::Palette(p)) = &mut self.dialog else {
+        let Some(Dialog::Palette(p)) = self.dialog.as_mut() else {
             return;
         };
         let chord = self
@@ -52,33 +52,32 @@ impl ClientApp {
             .map(|(c, _)| c);
         match palette::show(&self.ctx, p, chord) {
             PaletteOutcome::Open => {}
-            PaletteOutcome::Close => self.dialog = None,
+            PaletteOutcome::Close => self.close_dialog(),
             PaletteOutcome::Run(target) => {
                 // Closed first, so a target that opens a dialog shows it.
-                self.dialog = None;
+                self.close_dialog();
                 self.run_palette_target(&target);
             }
-        }
-        if self.dialog.is_none() && self.consent_queue.is_waiting() {
-            self.ctx.request_repaint();
         }
     }
 
     /// Shows the open dialog, if any.
     pub(super) fn dialogs(&mut self) {
-        if let Some(v) = self.consent_queue.next(self.dialog.is_none()) {
-            self.dialog = Some(Dialog::Consent(ConsentDialog::new(v)));
+        if let Some(v) = self.consent_queue.next(!self.dialog.is_open()) {
+            self.open_dialog(Dialog::Consent(ConsentDialog::new(v)));
         }
         // These two draw their own frames and carry out their own outcomes.
-        match self.dialog {
+        match self.dialog.as_ref() {
             Some(Dialog::Palette(_)) => return self.show_palette(),
             Some(Dialog::Settings(_)) => return self.show_settings_dialog(),
             _ => {}
         }
-        let Some(dialog) = &mut self.dialog else {
+        let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
         let mut close = false;
+        // Closed by its own answer: the unanswered duty must not run too.
+        let mut answered = false;
         let mut send = Vec::new();
         let mut notice = None;
         let mut quit_all = false;
@@ -116,6 +115,7 @@ impl ClientApp {
                 let p = show_consent(&ctx, c);
                 send.extend(consent::reply(&c.view.adapter, p));
                 close = p != ConsentPick::Open;
+                answered = close;
             }
             Dialog::Rerun {
                 session,
@@ -157,12 +157,10 @@ impl ClientApp {
         if let Some(text) = notice {
             self.show_notice(text);
         }
-        if close {
-            self.dialog = None;
-            if self.consent_queue.is_waiting() {
-                // The next consent dialog opens next frame, not on next input.
-                self.ctx.request_repaint();
-            }
+        if answered {
+            self.close_answered_dialog();
+        } else if close {
+            self.close_dialog();
         }
         if quit_all {
             self.quit_all();
@@ -636,11 +634,11 @@ mod tests {
         ];
         for (name, d) in cases {
             let mut app = ClientApp::for_test();
-            app.dialog = Some(d);
+            assert!(app.open_dialog(d));
             app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
             let out = app.show_dialog(super::super::test_support::AREA, 1, enter());
             assert_eq!(app.take_sent(), Vec::new(), "{name}");
-            assert!(app.dialog.is_some(), "{name}: still open");
+            assert!(app.dialog.is_open(), "{name}: still open");
             // Quit not started: `quit_all` sets `quitting` when connected and
             // otherwise (the test app's link has failed) closes the window
             // with `ViewportCommand::Close`.
@@ -686,12 +684,12 @@ mod tests {
         ];
         for (name, d, picked) in cases {
             let mut app = ClientApp::for_test();
-            app.dialog = Some(d);
+            assert!(app.open_dialog(d));
             app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
             app.show_dialog(super::super::test_support::AREA, 1, press(Key::Tab));
             app.show_dialog(super::super::test_support::AREA, 1, press(Key::Space));
             assert_eq!(app.take_sent(), vec![picked], "{name}");
-            assert!(app.dialog.is_none(), "{name}: closed");
+            assert!(!app.dialog.is_open(), "{name}: closed");
         }
     }
 
@@ -699,10 +697,10 @@ mod tests {
     fn rename_still_confirms_with_enter() {
         let mut app = ClientApp::for_test();
         let tab = jetty_protocol::TabId::from(7);
-        app.dialog = Some(Dialog::Rename {
+        assert!(app.open_dialog(Dialog::Rename {
             tab,
             text: "logs".into(),
-        });
+        }));
         // The field takes the focus once shown.
         app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
         app.show_dialog(super::super::test_support::AREA, 1, enter());
@@ -713,7 +711,7 @@ mod tests {
                 title: Some("logs".into()),
             }]
         );
-        assert!(app.dialog.is_none());
+        assert!(!app.dialog.is_open());
     }
 
     #[test]
@@ -727,5 +725,232 @@ mod tests {
         );
         assert_eq!(ok, "Quit and End Everything");
         assert!(matches!(then, Confirmed::QuitAll));
+    }
+
+    /// The consent request the server sends for `adapter`.
+    fn consent_view(adapter: &str) -> jetty_protocol::ConsentView {
+        let mut view = jetty_protocol::ConsentView::default();
+        view.adapter = adapter.into();
+        view.agent_name = "Claude Code".into();
+        view.path = "/home/u/.claude/settings.json".into();
+        view.addition = "{ \"hooks\": {} }".into();
+        view
+    }
+
+    /// The consent request message for `adapter`.
+    fn consent_request(adapter: &str) -> jetty_protocol::ServerMsg {
+        jetty_protocol::ServerMsg::ConsentRequest(consent_view(adapter))
+    }
+
+    /// The Not now answer for `adapter`.
+    fn not_now(adapter: &str) -> ClientMsg {
+        ClientMsg::Consent {
+            adapter: adapter.into(),
+            choice: jetty_protocol::ConsentChoice::NotNow,
+        }
+    }
+
+    /// The adapter the open consent dialog asks about, if one is open.
+    fn asking(app: &ClientApp) -> Option<&str> {
+        match app.dialog.as_ref() {
+            Some(Dialog::Consent(c)) => Some(c.view.adapter.as_str()),
+            _ => None,
+        }
+    }
+
+    /// An app showing workspace 5 (one tab: terminals 1 and 2, terminal 2
+    /// busy) with session 4 (last command `make`) recently closed: every
+    /// opener has something to open.
+    fn with_workspace() -> ClientApp {
+        use super::super::test_support::{split, term};
+        let mut app = ClientApp::for_test();
+        let mut ws = split(jetty_protocol::SplitDir::Right, term(1), term(2));
+        ws.id = jetty_protocol::WorkspaceId::from(5);
+        app.show(ws);
+        app.busy.insert(term(2), true);
+        app.closed = vec![closed(4, Some("make"))];
+        app
+    }
+
+    /// Opens a dialog the way the user does.
+    type Opener = fn(&mut ClientApp);
+
+    /// Every way the user opens a dialog, by name.
+    fn openers() -> [(&'static str, Opener); 12] {
+        use crate::menus::Command;
+        [
+            ("Quit All", |a| a.run(Command::QuitAll)),
+            ("About", |a| a.run(Command::ShowAbout)),
+            // Terminal 2 is busy: the close asks first.
+            ("the confirm helper", |a| a.run(Command::CloseTab(0))),
+            ("Rename Tab", |a| a.run(Command::RenameTab(0))),
+            ("Rename Workspace", |a| a.run(Command::RenameWorkspace)),
+            ("End Workspace", |a| {
+                a.run(Command::EndWorkspace(jetty_protocol::WorkspaceId::from(5)));
+            }),
+            ("Keyboard Shortcuts", |a| a.run(Command::ShowShortcuts)),
+            ("Restart Now", ClientApp::ask_restart_server),
+            ("the palette", |a| a.run(Command::OpenPalette)),
+            ("Settings", |a| a.run(Command::OpenSettings)),
+            ("Reopen", |a| {
+                a.run(Command::ReopenClosed(SessionId::from(4)));
+            }),
+            ("the Overview's dialog", |a| {
+                let ov = crate::overview::overlay::OverviewState::new(
+                    jetty_protocol::OverviewRequest::Show,
+                    None,
+                    &a.bindings,
+                    a.overview_list.clone(),
+                );
+                a.overview = Some(ov);
+                if let Some(ov) = &mut a.overview {
+                    ov.dialog = Some(crate::overview::dialogs::OverviewDialog::QuitAll {
+                        text: "End everything?".into(),
+                    });
+                }
+                a.show_overview_dialog();
+            }),
+        ]
+    }
+
+    #[test]
+    fn an_opener_refuses_while_a_consent_dialog_is_open() {
+        for (name, open) in openers() {
+            // Built as the server's request builds it, then as it arrives:
+            // in `logic`, before this frame's menus, keys and banner run.
+            for arrives in [false, true] {
+                let mut app = with_workspace();
+                app.set_conn_state(crate::ConnState::Ready);
+                if arrives {
+                    app.deliver(consent_request("claude-code"));
+                } else {
+                    let d = Dialog::Consent(ConsentDialog::new(consent_view("claude-code")));
+                    assert!(app.open_dialog(d), "{name}: opens");
+                }
+                open(&mut app);
+                assert_eq!(asking(&app), Some("claude-code"), "{name} {arrives}");
+                assert_eq!(
+                    app.take_sent(),
+                    Vec::new(),
+                    "{name} {arrives}: sends nothing"
+                );
+                assert!(!app.render_changes.font_list, "{name} {arrives}");
+                // Still the user's to answer, and answered once.
+                app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+                app.show_dialog(super::super::test_support::AREA, 1, press(Key::Escape));
+                assert_eq!(app.take_sent(), vec![not_now("claude-code")], "{name}");
+                assert!(app.dialog.as_ref().is_none(), "{name}: closed");
+            }
+        }
+    }
+
+    #[test]
+    fn the_palette_closes_before_its_target_opens() {
+        // A request arriving behind the palette waits; the palette's Run
+        // closes it, so the target opens; the request opens after that.
+        let mut app = with_workspace();
+        app.run(crate::menus::Command::OpenPalette);
+        app.deliver(consent_request("claude-code"));
+        let Some(Dialog::Palette(p)) = app.dialog.as_mut() else {
+            panic!("the palette is open");
+        };
+        p.set_query("open settings");
+        app.show_dialog(super::super::test_support::AREA, 1, enter());
+        assert!(
+            matches!(app.dialog.as_ref(), Some(Dialog::Settings(_))),
+            "the target opened"
+        );
+        app.show_dialog(super::super::test_support::AREA, 1, Vec::new());
+        assert_eq!(asking(&app), None, "waits behind the settings dialog");
+        app.close_dialog();
+        app.show_dialog(super::super::test_support::AREA, 1, Vec::new());
+        assert_eq!(asking(&app), Some("claude-code"));
+    }
+
+    #[test]
+    fn a_consent_request_behind_another_dialog_opens_when_it_closes() {
+        let area = super::super::test_support::AREA;
+        let mut app = ClientApp::for_test();
+        app.set_conn_state(crate::ConnState::Ready);
+        assert!(app.open_dialog(Dialog::About));
+        // Two requests for one adapter: the latest waits, once.
+        app.deliver(consent_request("claude-code"));
+        app.deliver(consent_request("claude-code"));
+        assert!(
+            matches!(app.dialog.as_ref(), Some(Dialog::About)),
+            "About stays"
+        );
+        app.close_dialog();
+        app.show_dialog(area, 1, Vec::new());
+        assert_eq!(asking(&app), Some("claude-code"), "opens when About closes");
+        // A request for the adapter already asked about is dropped.
+        app.deliver(consent_request("claude-code"));
+        app.show_dialog(area, 1, press(Key::Escape));
+        assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
+        app.show_dialog(area, 1, Vec::new());
+        assert_eq!(asking(&app), None, "asked once");
+
+        // A reconnect between: the new server never made the request, and
+        // the old one gets no answer.
+        assert!(app.open_dialog(Dialog::About));
+        app.deliver(consent_request("claude-code"));
+        app.reset(crossbeam_channel::unbounded().1);
+        assert!(app.dialog.as_ref().is_none());
+        app.show_dialog(area, 1, Vec::new());
+        assert_eq!(asking(&app), None);
+        app.deliver(consent_request("claude-code"));
+        app.reset(crossbeam_channel::unbounded().1);
+        assert!(app.dialog.as_ref().is_none());
+        app.show_dialog(area, 1, Vec::new());
+        assert_eq!(asking(&app), None);
+        assert_eq!(app.take_sent(), Vec::new(), "no answer on a reconnect");
+    }
+
+    #[test]
+    fn closing_the_window_answers_not_now_once() {
+        use eframe::App as _;
+        let open = |live: bool| {
+            let mut app = ClientApp::for_test();
+            if live {
+                app.set_conn_state(crate::ConnState::Ready);
+            }
+            app.deliver(consent_request("claude-code"));
+            assert_eq!(asking(&app), Some("claude-code"));
+            app
+        };
+        // The window closes with the dialog open.
+        let mut app = open(true);
+        app.on_exit();
+        assert_eq!(
+            app.take_sent(),
+            vec![not_now("claude-code"), ClientMsg::Detach]
+        );
+        app.on_exit();
+        assert_eq!(app.take_sent(), Vec::new(), "once");
+        // Closed unanswered, then the window: one Not now.
+        let mut app = open(true);
+        app.close_dialog();
+        assert_eq!(app.take_sent(), vec![not_now("claude-code")]);
+        app.on_exit();
+        assert_eq!(app.take_sent(), vec![ClientMsg::Detach]);
+        // Answered, then the window: the answer only.
+        let mut app = open(true);
+        app.show_dialog(super::super::test_support::AREA, 3, Vec::new());
+        app.show_dialog(super::super::test_support::AREA, 1, press(Key::Escape));
+        app.on_exit();
+        assert_eq!(
+            app.take_sent(),
+            vec![not_now("claude-code"), ClientMsg::Detach]
+        );
+        // A reconnect between: nothing for the old server's request.
+        let mut app = open(true);
+        app.reset(crossbeam_channel::unbounded().1);
+        app.on_exit();
+        assert_eq!(app.take_sent(), vec![ClientMsg::Detach]);
+        // No live connection: nothing to answer.
+        let mut app = open(false);
+        app.close_dialog();
+        app.on_exit();
+        assert_eq!(app.take_sent(), vec![ClientMsg::Detach]);
     }
 }

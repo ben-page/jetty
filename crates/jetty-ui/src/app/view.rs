@@ -128,7 +128,7 @@ impl ClientApp {
                 BannerAction::Reconnect if clicked => self.restart(),
                 BannerAction::RestartNowOrLater { closes_window } => {
                     if clicked {
-                        self.dialog = Some(restart_server_dialog());
+                        self.ask_restart_server();
                     } else if later {
                         self.later(closes_window);
                     }
@@ -319,12 +319,17 @@ impl ClientApp {
         }
     }
 
+    /// The banner's Restart Now…: asks before stopping the older server.
+    pub(super) fn ask_restart_server(&mut self) {
+        self.open_dialog(restart_server_dialog());
+    }
+
     /// Keeps keyboard focus on the terminal area so egui never moves focus
     /// with Tab, arrows or Escape (those keys belong to the terminal).
     pub(super) fn hold_keyboard_focus(&self, ui: &mut Ui, area: egui::Rect) {
         let id = terminal_focus_id();
         let resp = ui.interact(area, id, Sense::focusable_noninteractive());
-        if self.dialog.is_some() {
+        if self.dialog.is_open() {
             return;
         }
         if !resp.has_focus() {
@@ -348,7 +353,8 @@ impl ClientApp {
     fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
         let changes = std::mem::take(&mut self.render_changes);
         // Before the early return: opening the dialog changes nothing else.
-        let font_list = changes.font_list && matches!(self.dialog, Some(Dialog::Settings(_)));
+        let font_list =
+            changes.font_list && matches!(self.dialog.as_ref(), Some(Dialog::Settings(_)));
         if !changes.colors
             && !changes.font
             && !changes.emoji
@@ -385,7 +391,7 @@ impl ClientApp {
             self.cell_px = res.shared.cell_size();
             self.geom.valid = false;
         }
-        if font_list && let Some(Dialog::Settings(d)) = &mut self.dialog {
+        if font_list && let Some(Dialog::Settings(d)) = self.dialog.as_mut() {
             // The font database in memory: no file I/O.
             d.fonts = res.shared.font_families();
         }

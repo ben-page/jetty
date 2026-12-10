@@ -90,14 +90,16 @@ impl ClientApp {
     /// window shows, unless a dialog is open already. The font list is
     /// read once, by the next `apply_render_changes`.
     pub(super) fn open_settings(&mut self) {
-        if self.dialog.is_some() {
+        if self.dialog.is_open() {
             return;
         }
-        self.dialog = Some(Dialog::Settings(Box::new(SettingsDialog::new(
+        let d = Dialog::Settings(Box::new(SettingsDialog::new(
             self.settings.clone(),
             self.font_px,
-        ))));
-        self.render_changes.font_list = true;
+        )));
+        if self.open_dialog(d) {
+            self.render_changes.font_list = true;
+        }
     }
 
     /// Shows the open settings dialog for one frame and carries out what the
@@ -107,7 +109,7 @@ impl ClientApp {
         if self.poll_save() {
             return;
         }
-        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+        let Some(Dialog::Settings(d)) = self.dialog.as_mut() else {
             return;
         };
         let pending = d.saving.is_some();
@@ -129,10 +131,8 @@ impl ClientApp {
             // A Save still pending may land after this: the watcher's reload
             // then brings the file in like any other change.
             SettingsOutcome::Cancel if d.draft.is_dirty() => d.confirm_discard = true,
-            SettingsOutcome::Cancel | SettingsOutcome::Discard => {
-                self.restore_settings();
-                self.close_settings();
-            }
+            // Closing unsaved puts the window back (`close_dialog`'s duty).
+            SettingsOutcome::Cancel | SettingsOutcome::Discard => self.close_dialog(),
             // A new tab runs the editor; the dialog stays open.
             SettingsOutcome::OpenConfig => {
                 let spec = open_config_launch(&self.settings_path);
@@ -145,23 +145,16 @@ impl ClientApp {
         }
     }
 
-    /// Closes the settings dialog; the next consent dialog opens next frame.
-    fn close_settings(&mut self) {
-        self.dialog = None;
-        if self.consent_queue.is_waiting() {
-            self.ctx.request_repaint();
-        }
-    }
-
     /// Save: hands the draft to the writer thread. An empty draft closes
     /// without writing.
     fn save_settings(&mut self) {
-        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+        let Some(Dialog::Settings(d)) = self.dialog.as_mut() else {
             return;
         };
         let edits = d.draft.edits();
         if edits.is_empty() {
-            self.close_settings();
+            // Nothing previewed: nothing to put back.
+            self.close_answered_dialog();
             return;
         }
         d.error = None;
@@ -176,7 +169,7 @@ impl ClientApp {
     /// an error stays in the dialog with the draft. Returns whether the
     /// dialog closed.
     fn poll_save(&mut self) -> bool {
-        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+        let Some(Dialog::Settings(d)) = self.dialog.as_mut() else {
             return false;
         };
         let Some(rx) = &d.saving else {
@@ -184,7 +177,8 @@ impl ClientApp {
         };
         match rx.try_recv() {
             Ok(Ok(())) => {
-                self.close_settings();
+                // Saved: the window keeps the preview.
+                self.close_answered_dialog();
                 return true;
             }
             Ok(Err(e)) => d.error = Some(e.to_string()),
@@ -266,7 +260,7 @@ impl ClientApp {
         let tabs = is_pending(PendingSetting::TabStyle);
         let position = is_pending(PendingSetting::TabPosition);
         // What the file held last, not a preview of it.
-        let old = match &self.dialog {
+        let old = match self.dialog.as_ref() {
             Some(Dialog::Settings(d)) => d.draft.base(),
             _ => &self.settings,
         };
@@ -274,7 +268,7 @@ impl ClientApp {
         // A held tab setting keeps the window's own value, which a menu
         // choice set before the file had it.
         let (style, place) = (self.tab_style, self.tab_position);
-        if let Some(Dialog::Settings(d)) = &mut self.dialog {
+        if let Some(Dialog::Settings(d)) = self.dialog.as_mut() {
             // The size the window had at opening follows the file like any
             // window's would (D14): a zoomed one keeps its zoom.
             d.opened_font_px = view_settings::next_font_px(
@@ -304,7 +298,7 @@ impl ClientApp {
     /// the dialog opened (so a zoom survives a reverted edit). Does nothing
     /// with no dialog open.
     pub(super) fn preview_settings(&mut self) {
-        let Some(Dialog::Settings(d)) = &self.dialog else {
+        let Some(Dialog::Settings(d)) = self.dialog.as_ref() else {
             return;
         };
         let new = d.draft.preview();
@@ -323,7 +317,7 @@ impl ClientApp {
     /// Puts the window back as it was when the dialog opened: the draft's
     /// base, and the font size the window had then.
     pub(super) fn restore_settings(&mut self) {
-        let Some(Dialog::Settings(d)) = &self.dialog else {
+        let Some(Dialog::Settings(d)) = self.dialog.as_ref() else {
             return;
         };
         let (base, opened) = (d.draft.base().clone(), d.opened_font_px);

@@ -23,7 +23,7 @@ impl ClientApp {
     /// press over anything drawn above it (a menu, a popup) is not ours.
     pub(super) fn pointer(&mut self, layer: LayerId) {
         // The Overview covers the panes; the preview takes no mouse input.
-        if self.dialog.is_some() || self.overview.is_some() {
+        if self.dialog.is_open() || self.overview.is_some() {
             self.sel_drag = None;
             self.end_drags();
             return;

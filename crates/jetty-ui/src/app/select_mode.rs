@@ -54,7 +54,7 @@ impl ClientApp {
             mode,
             self.key_target(),
             view.as_ref(),
-            self.dialog.is_some(),
+            self.dialog.is_open(),
             focused,
             self.overview.is_some(),
         ) {

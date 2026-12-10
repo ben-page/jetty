@@ -57,7 +57,7 @@ impl ClientApp {
     /// window has lost focus; forgets an Alt press either way.
     pub(super) fn end_stale_menu_mode(&mut self) {
         let focused = self.ctx.input(|i| i.focused);
-        end_if_stale(&mut self.menu, self.dialog.is_some(), focused);
+        end_if_stale(&mut self.menu, self.dialog.is_open(), focused);
     }
 
     /// Runs the `menu_mode` action: enters menu mode when it is off, leaves

@@ -7,14 +7,15 @@ use super::*;
 use crate::workspaces::prefs_of;
 
 fn open(app: &mut ClientApp) {
-    app.dialog = Some(Dialog::Settings(Box::new(SettingsDialog::new(
+    let d = Dialog::Settings(Box::new(SettingsDialog::new(
         app.settings.clone(),
         app.font_px,
-    ))));
+    )));
+    assert!(app.open_dialog(d), "the settings dialog opens");
 }
 
 fn set(app: &mut ClientApp, key: &str, v: SettingValue) {
-    let Some(Dialog::Settings(d)) = &mut app.dialog else {
+    let Some(Dialog::Settings(d)) = app.dialog.as_mut() else {
         panic!("no settings dialog");
     };
     d.draft.set(entry(key).expect("entry"), v);
@@ -66,6 +67,36 @@ fn preview_changes_colours_and_cancel_restores() {
     app.restore_settings();
     assert_eq!(app.settings.colors.name(), "crisp-dark");
     assert!(app.render_changes.colors);
+}
+
+/// Closes the settings dialog one way.
+type Closer = fn(&mut ClientApp);
+
+#[test]
+fn reset_restores_a_previewed_setting() {
+    // Each way the dialog goes unsaved puts the window back, once: a
+    // reconnect (`reset`), closing it, and closing the window.
+    let closers: [(&str, Closer); 3] = [
+        ("reset", |a| a.reset(crossbeam_channel::unbounded().1)),
+        ("close_dialog", ClientApp::close_dialog),
+        ("on_exit", |a| eframe::App::on_exit(a)),
+    ];
+    for (name, close) in closers {
+        let mut app = ClientApp::for_test();
+        open(&mut app);
+        set(
+            &mut app,
+            "colors.scheme",
+            SettingValue::Str("solarized-light".into()),
+        );
+        app.preview_settings();
+        assert_eq!(app.settings.colors.name(), "solarized-light", "{name}");
+        app.render_changes = crate::app::RenderChanges::default();
+        close(&mut app);
+        assert!(app.dialog.as_ref().is_none(), "{name}: closed");
+        assert_eq!(app.settings.colors.name(), "crisp-dark", "{name}: restored");
+        assert!(app.render_changes.colors, "{name}");
+    }
 }
 
 #[test]
@@ -123,7 +154,7 @@ fn a_rebase_then_cancel_follows_the_file_in_an_unzoomed_window() {
     app.restore_settings();
     assert_eq!(app.font_px.to_bits(), 16.0f32.to_bits());
     // Still following the file: not read as a zoom.
-    app.dialog = None;
+    app.close_dialog();
     file.font.size_px = 17.0;
     app.on_settings_loaded(file);
     assert_eq!(app.font_px.to_bits(), 17.0f32.to_bits());
@@ -188,7 +219,7 @@ fn dialog_with(settings: Settings, edit: impl FnOnce(&mut SettingsDialog)) -> Di
 
 /// The open settings dialog.
 fn the_dialog(app: &mut ClientApp) -> &mut SettingsDialog {
-    match &mut app.dialog {
+    match app.dialog.as_mut() {
         Some(Dialog::Settings(d)) => d,
         _ => panic!("the settings dialog is open"),
     }
@@ -320,7 +351,7 @@ fn the_buttons_are_open_config_left_and_cancel_save_right() {
 fn each_category_shows_its_entries() {
     for &c in Category::ALL {
         let mut app = ClientApp::for_test();
-        app.dialog = Some(dialog_with(Settings::default(), |d| d.category = c));
+        assert!(app.open_dialog(dialog_with(Settings::default(), |d| d.category = c)));
         let seen = pane_texts(&mut app, big());
         for e in entries() {
             let shown = seen.iter().any(|t| t == e.label);
@@ -337,9 +368,9 @@ fn each_category_shows_its_entries() {
 #[test]
 fn a_new_terminals_entry_shows_its_pill() {
     let mut app = ClientApp::for_test();
-    app.dialog = Some(dialog_with(Settings::default(), |d| {
+    assert!(app.open_dialog(dialog_with(Settings::default(), |d| {
         d.category = Category::Terminal;
-    }));
+    })));
     let out = app.show_dialog(big(), 8, Vec::new());
     let (_, label) = text(&out, "Scrollback");
     let (_, pill) = text(&out, "new terminals");
@@ -357,9 +388,9 @@ fn a_changed_entry_shows_its_dot() {
     let ligatures = entry("font.ligatures").expect("entry");
     let on = Settings::default().font.ligatures;
     let mut app = ClientApp::for_test();
-    app.dialog = Some(dialog_with(Settings::default(), |d| {
+    assert!(app.open_dialog(dialog_with(Settings::default(), |d| {
         d.draft.set(ligatures, SettingValue::Bool(!on));
-    }));
+    })));
     let out = app.show_dialog(big(), 8, Vec::new());
     let dots: Vec<Pos2> = shapes(&out)
         .into_iter()
@@ -382,7 +413,7 @@ fn a_changed_entry_shows_its_dot() {
 #[test]
 fn typing_a_query_lists_matches_from_every_category() {
     let mut app = ClientApp::for_test();
-    app.dialog = Some(dialog_with(Settings::default(), |d| d.query = "tab".into()));
+    assert!(app.open_dialog(dialog_with(Settings::default(), |d| d.query = "tab".into())));
     let seen = pane_texts(&mut app, big());
     let found = search("tab");
     assert!(found.len() >= 2, "matches in more than one category");
@@ -411,12 +442,12 @@ fn an_uninstalled_font_is_shown_and_kept() {
     let mut settings = Settings::default();
     settings.font.family = Some("Nope Mono".into());
     let mut app = ClientApp::for_test();
-    app.dialog = Some(dialog_with(settings, |d| {
+    assert!(app.open_dialog(dialog_with(settings, |d| {
         d.fonts = FontFamilies {
             monospace: vec!["DejaVu Sans Mono".into()],
             all: vec!["DejaVu Sans Mono".into(), "Noto Sans".into()],
         };
-    }));
+    })));
     let out = app.show_dialog(big(), 8, Vec::new());
     let (_, family) = text(&out, "Nope Mono");
     assert!(family.left() > pane_left(&app), "{family:?}");
@@ -428,9 +459,9 @@ fn an_uninstalled_font_is_shown_and_kept() {
 fn profiles_page_lists_profiles_read_only() {
     let mut app = ClientApp::for_test();
     let before = app.settings.clone();
-    app.dialog = Some(dialog_with(Settings::default(), |d| {
+    assert!(app.open_dialog(dialog_with(Settings::default(), |d| {
         d.category = Category::Profiles;
-    }));
+    })));
     let out = app.show_dialog(big(), 8, Vec::new());
     let mut rows = Vec::new();
     for p in &app.settings.profiles {
@@ -456,16 +487,16 @@ fn profiles_page_lists_profiles_read_only() {
 fn an_edit_previews_and_discard_restores() {
     let mut app = ClientApp::for_test();
     let on = app.settings.font.ligatures;
-    app.dialog = Some(dialog_with(app.settings.clone(), |_| {}));
+    assert!(app.open_dialog(dialog_with(app.settings.clone(), |_| {})));
     let out = app.show_dialog(big(), 8, Vec::new());
     let toggle = control(&out, "Ligatures");
     click(&mut app, big(), toggle.center());
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert_eq!(app.settings.font.ligatures, !on, "previewed");
     app.show_dialog(big(), 4, press(egui::Key::Escape));
-    assert!(app.dialog.is_some(), "Escape asks first");
+    assert!(app.dialog.is_open(), "Escape asks first");
     click_button(&mut app, "Discard");
-    assert!(app.dialog.is_none(), "Discard closes");
+    assert!(!app.dialog.is_open(), "Discard closes");
     assert_eq!(app.settings.font.ligatures, on, "restored");
 }
 
@@ -534,7 +565,7 @@ fn click_button(app: &mut ClientApp, label: &str) {
 /// Shows frames until the dialog closes; false after ten seconds.
 fn closes(app: &mut ClientApp) -> bool {
     let end = Instant::now() + Duration::from_secs(10);
-    while app.dialog.is_some() {
+    while app.dialog.is_open() {
         if Instant::now() > end {
             return false;
         }
@@ -562,7 +593,7 @@ fn save_with_no_changes_closes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, path) = saving_app(dir.path(), None);
     click_button(&mut app, "Save");
-    assert!(app.dialog.is_none(), "closed at once");
+    assert!(!app.dialog.is_open(), "closed at once");
     std::thread::sleep(Duration::from_millis(100));
     assert!(!path.exists(), "nothing written");
 }
@@ -591,12 +622,12 @@ fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     let out = app.show_dialog(big(), 4, Vec::new());
     let at = button(&out, "Save").center();
     click(&mut app, big(), at);
-    assert!(app.dialog.is_some());
+    assert!(app.dialog.is_open());
     assert!(the_dialog(&mut app).saving.is_some());
     assert!(the_dialog(&mut app).error.is_none());
     tx.send(Ok(())).expect("send");
     app.show_dialog(big(), 1, Vec::new());
-    assert!(app.dialog.is_none(), "closes on Ok");
+    assert!(!app.dialog.is_open(), "closes on Ok");
     assert_eq!(app.tab_style, app.settings.tabs.style);
 }
 
@@ -643,7 +674,7 @@ fn a_save_error_keeps_the_dialog_and_the_draft() {
             .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())),
         "a line number: {e}"
     );
-    assert!(app.dialog.is_some());
+    assert!(app.dialog.is_open());
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert!(
         the_dialog(&mut app).saving.is_none(),
@@ -659,13 +690,13 @@ fn escape_with_changes_asks_and_keep_editing_returns() {
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     app.show_dialog(big(), 4, press(egui::Key::Escape));
-    assert!(app.dialog.is_some());
+    assert!(app.dialog.is_open());
     let out = app.show_dialog(big(), 2, Vec::new());
     text(&out, "Discard changes?");
     button(&out, "Discard");
     click(&mut app, big(), button(&out, "Keep editing").center());
     let out = app.show_dialog(big(), 2, Vec::new());
-    assert!(app.dialog.is_some());
+    assert!(app.dialog.is_open());
     assert!(!the_dialog(&mut app).confirm_discard);
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert!(!texts(&out).iter().any(|(t, _)| t == "Discard changes?"));
@@ -679,7 +710,7 @@ fn escape_on_the_prompt_keeps_editing() {
     app.show_dialog(big(), 4, press(egui::Key::Escape));
     assert!(the_dialog(&mut app).confirm_discard);
     app.show_dialog(big(), 2, press(egui::Key::Escape));
-    assert!(app.dialog.is_some());
+    assert!(app.dialog.is_open());
     assert!(!the_dialog(&mut app).confirm_discard);
     assert!(the_dialog(&mut app).draft.is_dirty());
 }
@@ -697,7 +728,7 @@ fn discard_restores_this_window() {
     assert_eq!(app.settings.colors.name(), "gruvbox-dark");
     app.show_dialog(big(), 4, press(egui::Key::Escape));
     click_button(&mut app, "Discard");
-    assert!(app.dialog.is_none());
+    assert!(!app.dialog.is_open());
     assert_eq!(app.settings.colors.name(), "crisp-dark");
 }
 
@@ -715,7 +746,7 @@ fn escape_without_changes_closes() {
     let mut app = ClientApp::for_test();
     open(&mut app);
     app.show_dialog(big(), 4, press(egui::Key::Escape));
-    assert!(app.dialog.is_none());
+    assert!(!app.dialog.is_open());
 }
 
 #[test]
@@ -725,7 +756,7 @@ fn enter_commits_nothing() {
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     app.show_dialog(big(), 4, press(egui::Key::Enter));
     std::thread::sleep(Duration::from_millis(200));
-    assert!(app.dialog.is_some());
+    assert!(app.dialog.is_open());
     assert!(the_dialog(&mut app).saving.is_none(), "no batch queued");
     assert!(the_dialog(&mut app).draft.is_dirty());
     assert!(!path.exists(), "nothing written");
@@ -843,7 +874,7 @@ fn open_config_sends_a_new_tab_launch() {
         ))
     );
     assert!(
-        matches!(app.dialog, Some(Dialog::Settings(_))),
+        matches!(app.dialog.as_ref(), Some(Dialog::Settings(_))),
         "stays open"
     );
 }

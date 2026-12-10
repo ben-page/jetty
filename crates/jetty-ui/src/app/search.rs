@@ -37,7 +37,7 @@ impl ClientApp {
         if mode_ends(
             bar.term,
             self.key_target(),
-            self.dialog.is_some(),
+            self.dialog.is_open(),
             focused,
             self.overview.is_some(),
         ) {

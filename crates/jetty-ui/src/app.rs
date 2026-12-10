@@ -23,7 +23,8 @@
 //! `keys` (keyboard routing, shortcut actions), `ime` (input-method
 //! composition), `menu_mode` (the menu bar
 //! from the keyboard), `commands` (menu and palette
-//! commands), `dialogs` (the modal dialogs), `dialog_frame` (the frame they share), `help` (the Help menu's dialogs), `persist`
+//! commands), `dialogs` (the modal dialogs), `dialog_slot` (the one owner
+//! of opening and closing them), `dialog_frame` (the frame they share), `help` (the Help menu's dialogs), `persist`
 //! (saving settings), `view_settings` (font size, tab style, tab position, saving the font
 //! size), `pointer` (mouse and wheel), `drags`
 //! (separator and activity panel edge drags), `view` (chrome and
@@ -45,6 +46,7 @@ mod activity_view;
 mod banner;
 mod commands;
 mod dialog_frame;
+mod dialog_slot;
 mod dialogs;
 mod drags;
 mod empty_window;
@@ -641,7 +643,8 @@ pub struct ClientApp {
     /// server answers every request exactly once, in order.
     copy_targets: VecDeque<CopyTarget>,
 
-    dialog: Option<Dialog>,
+    /// The open dialog: opened and closed only through `dialog_slot`.
+    dialog: dialog_slot::DialogSlot,
     /// About's icon, loaded the first time About opens.
     about_icon: help::AboutIcon,
     /// Consent requests that arrived while a dialog was open.
@@ -821,7 +824,7 @@ impl ClientApp {
             client_state_store: opts.client_state_store,
             pending_paste: None,
             copy_targets: VecDeque::new(),
-            dialog: None,
+            dialog: dialog_slot::DialogSlot::empty(),
             about_icon: help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
             notice: None,
@@ -865,11 +868,21 @@ impl ClientApp {
     }
 
     /// The connection state; `None` while connecting or after a failure.
+    /// A test can set it (`test_support::Recorded::conn_state`).
     fn conn_state(&self) -> Option<ConnState> {
+        #[cfg(test)]
+        if let Some(state) = &self.recorded.conn_state {
+            return Some(state.clone());
+        }
         match &self.link {
             Link::Live(c) => Some(c.state()),
             _ => None,
         }
+    }
+
+    /// Whether the link is live (the handshake may still be in progress).
+    fn is_live(&self) -> bool {
+        self.conn_state().is_some()
     }
 
     /// Queues a message for the server (dropped when not connected).
@@ -894,7 +907,7 @@ impl ClientApp {
             window: self.ctx.input(|i| i.focused),
             target,
         };
-        let live = matches!(self.link, Link::Live(_));
+        let live = self.is_live();
         let mut changes = Vec::new();
         focus_changes(self.focus, after, &mut changes);
         self.focus = remembered_focus(self.focus, after, live);
@@ -1063,12 +1076,9 @@ impl eframe::App for ClientApp {
 
     fn on_exit(&mut self) {
         self.flush_launches();
-        if let Some(Dialog::Consent(c)) = &self.dialog
-            && self.conn_state() == Some(ConnState::Ready)
-        {
-            // Closing the window means Not now.
-            self.send(crate::consent::close_reply(&c.view.adapter));
-        }
+        // Closing the window leaves the open dialog unanswered: a consent
+        // dialog answers Not now.
+        self.close_dialog();
         // Before leaving: a terminal of another window gets its size back
         // now (the server would also end the hold when the connection goes).
         self.end_preview_hold();

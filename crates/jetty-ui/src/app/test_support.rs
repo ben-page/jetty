@@ -7,6 +7,9 @@
 //! point. What the app would send to the server and queue for the config file
 //! is kept in [`Recorded`] (filled by `send` and `save_setting` in test
 //! builds); [`ClientApp::take_sent`] and [`ClientApp::take_saved`] read it.
+//! [`ClientApp::set_conn_state`] makes the app report a connection state
+//! (a live link) though it has none; [`ClientApp::deliver`] takes a server
+//! message as `drain` would.
 //!
 //! A test lays out a workspace with [`ClientApp::show`] (the real layout code
 //! fills `geom` for [`AREA`]), adds terminals with [`ClientApp::add_term`],
@@ -74,6 +77,10 @@ pub(super) struct Recorded {
     pub(super) sent: RefCell<Vec<ClientMsg>>,
     /// Every setting given to `save_setting`, writer or not.
     pub(super) saved: RefCell<Vec<SettingChange>>,
+    /// The connection state `conn_state` reports instead of the link's
+    /// `None`, when set ([`ClientApp::set_conn_state`]): the test app has no
+    /// connection.
+    pub(super) conn_state: Option<crate::ConnState>,
 }
 
 /// A client state store that keeps nothing.
@@ -140,7 +147,7 @@ pub(super) fn window(w: f32, h: f32) -> Rect {
 /// `app` with `dialog` open, shown for a few passes in `screen`.
 pub(super) fn shown(dialog: Dialog, screen: Rect) -> (ClientApp, FullOutput) {
     let mut app = ClientApp::for_test();
-    app.dialog = Some(dialog);
+    assert!(app.open_dialog(dialog));
     let out = app.show_dialog(screen, 8, Vec::new());
     (app, out)
 }
@@ -288,7 +295,7 @@ impl ClientApp {
             client_state_store: Arc::new(NoStore),
             pending_paste: None,
             copy_targets: std::collections::VecDeque::new(),
-            dialog: None,
+            dialog: super::dialog_slot::DialogSlot::empty(),
             about_icon: super::help::AboutIcon::default(),
             consent_queue: crate::consent::ConsentQueue::default(),
             notice: None,
@@ -590,6 +597,18 @@ impl ClientApp {
             ime = ui.ctx().output(|o| o.ime);
         });
         ime
+    }
+
+    /// Makes `conn_state` report `state` from now on, whatever the link
+    /// (`ConnState::Ready`: a live, ready connection).
+    pub(super) fn set_conn_state(&mut self, state: crate::ConnState) {
+        self.recorded.conn_state = Some(state);
+    }
+
+    /// Takes `msg` from the server as `drain` does, in `logic`: before this
+    /// frame's keys, commands and dialogs.
+    pub(super) fn deliver(&mut self, msg: jetty_protocol::ServerMsg) {
+        self.handle(msg);
     }
 
     /// The messages sent since the last call.

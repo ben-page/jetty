@@ -631,8 +631,10 @@ fn thumb_drag_sends_an_absolute_offset_only_when_it_changes() {
 #[test]
 fn drags_end_when_a_dialog_opens() {
     drags_end_when(
-        |app| app.dialog = Some(Dialog::About),
-        |app| app.dialog = None,
+        |app| {
+            assert!(app.open_dialog(Dialog::About));
+        },
+        ClientApp::close_dialog,
     );
 }
 

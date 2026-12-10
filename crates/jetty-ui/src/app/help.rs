@@ -15,13 +15,18 @@ use crate::menus::keycap_format;
 impl ClientApp {
     /// Help › Keyboard Shortcuts: lists the shortcuts as they are bound now.
     pub(super) fn show_shortcuts(&mut self) {
-        let rows = shortcut_rows(
+        let d = self.shortcuts_dialog();
+        self.open_dialog(d);
+    }
+
+    /// The Keyboard Shortcuts dialog for the shortcuts as they are bound now.
+    pub(super) fn shortcuts_dialog(&self) -> Dialog {
+        Dialog::Shortcuts(shortcut_rows(
             &self.bindings,
             &self.settings.profiles,
             &self.profiles.bindings,
             self.settings.menus.alt_tap,
-        );
-        self.dialog = Some(Dialog::Shortcuts(rows));
+        ))
     }
 
     /// Help › User Guides: opens them in the browser; a failure shows where
@@ -220,8 +225,10 @@ mod tests {
         assert_eq!(merged.len(), 3, "painted boxes: {merged:?}");
     }
 
+    /// Opens About (closing it first if open) and shows it for `frames` passes.
     fn about_shown(app: &mut ClientApp, frames: usize) -> FullOutput {
-        app.dialog = Some(Dialog::About);
+        app.close_dialog();
+        assert!(app.open_dialog(Dialog::About));
         app.show_dialog(AREA, frames, Vec::new())
     }
 

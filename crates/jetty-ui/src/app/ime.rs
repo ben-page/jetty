@@ -227,7 +227,7 @@ impl ClientApp {
         allowed(ImeGate {
             setting: self.settings.keyboard.ime,
             focused,
-            dialog: self.dialog.is_some(),
+            dialog: self.dialog.is_open(),
             menu: self.menu.is_on(),
             resize: self.resize_mode.is_some(),
             select: self.select.is_some(),

@@ -238,9 +238,7 @@ mod tests {
 
     /// Keyboard Shortcuts as `show_shortcuts` opens it.
     fn shortcuts() -> Dialog {
-        let mut app = ClientApp::for_test();
-        app.show_shortcuts();
-        app.dialog.take().expect("Keyboard Shortcuts opens")
+        ClientApp::for_test().shortcuts_dialog()
     }
 
     #[test]
@@ -254,7 +252,7 @@ mod tests {
             ("Keyboard Shortcuts", shortcuts()),
         ] {
             let mut app = ClientApp::for_test();
-            app.dialog = Some(d);
+            assert!(app.open_dialog(d));
             let mut last: Option<(Rect, std::time::Duration)> = None;
             for frame in 0..12 {
                 let out = app.show_dialog(AREA, 1, Vec::new());
@@ -284,7 +282,7 @@ mod tests {
                 missing: None,
             };
             let mut app = ClientApp::for_test();
-            app.dialog = Some(rerun);
+            assert!(app.open_dialog(rerun));
             app.show_dialog(screen, 8, Vec::new());
             let out = app.show_dialog(screen, 1, Vec::new());
             let d = dialog_rect(&app);

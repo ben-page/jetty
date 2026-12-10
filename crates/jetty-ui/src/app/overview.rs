@@ -217,7 +217,7 @@ impl ClientApp {
         let has_workspace = self.has_workspace();
         let popup_open = egui::Popup::is_any_open(&self.ctx);
         for ev in &events {
-            if self.overview.is_none() || self.dialog.is_some() {
+            if self.overview.is_none() || self.dialog.is_open() {
                 break;
             }
             if popup_open && is_escape(ev) {
@@ -359,29 +359,31 @@ impl ClientApp {
 
     /// Shows the overlay's dialog as one of the window's own (so the rename,
     /// confirmation and re-run dialogs are the existing ones).
-    fn show_overview_dialog(&mut self) {
-        if self.dialog.is_some() {
+    pub(super) fn show_overview_dialog(&mut self) {
+        if self.dialog.is_open() {
             return;
         }
         let Some(d) = self.overview.as_mut().and_then(|ov| ov.dialog.take()) else {
             return;
         };
-        self.dialog = match d {
-            OverviewDialog::ConfirmEnd { text, then } => Some(Dialog::Confirm {
+        // Kept in the overlay while a dialog is open: checked above.
+        let d = match d {
+            OverviewDialog::ConfirmEnd { text, then } => Dialog::Confirm {
                 text,
                 ok: crate::end_workspace::ok_label(&then),
                 then: Confirmed::Send(vec![then]),
-            }),
-            OverviewDialog::Rename { tab, title } => Some(Dialog::Rename { tab, text: title }),
-            OverviewDialog::QuitAll { text } => Some(Dialog::Confirm {
+            },
+            OverviewDialog::Rename { tab, title } => Dialog::Rename { tab, text: title },
+            OverviewDialog::QuitAll { text } => Dialog::Confirm {
                 text,
                 ok: "Quit and End Everything",
                 then: Confirmed::QuitAll,
-            }),
+            },
             OverviewDialog::Reopen(session) => {
                 self.run(Command::ReopenClosed(session));
                 return;
             }
         };
+        self.open_dialog(d);
     }
 }

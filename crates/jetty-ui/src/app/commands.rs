@@ -46,7 +46,9 @@ impl ClientApp {
             }
             // Always asks: it sits next to Close Window in the File menu and
             // ends detached workspaces too.
-            Command::QuitAll => self.dialog = Some(quit_all_dialog()),
+            Command::QuitAll => {
+                self.open_dialog(quit_all_dialog());
+            }
             Command::OpenPalette => self.open_palette(),
             Command::OpenSettings => self.open_settings(),
             Command::ToggleScratch => self.send(ClientMsg::ToggleScratch),
@@ -57,7 +59,9 @@ impl ClientApp {
             Command::Resize(dir) => self.nudge_pane(dir, 1),
             Command::ShowShortcuts => self.show_shortcuts(),
             Command::OpenUserGuides => self.open_user_guides(),
-            Command::ShowAbout => self.dialog = Some(Dialog::About),
+            Command::ShowAbout => {
+                self.open_dialog(Dialog::About);
+            }
             Command::Copy => self.copy(),
             Command::Paste(term) => {
                 self.pending_paste = Some(term);
@@ -98,10 +102,11 @@ impl ClientApp {
             Command::ToggleActivityPanel(term) => self.toggle_activity_panel(term),
             Command::RenameTab(i) => {
                 if let Some(tab) = self.ws.as_ref().and_then(|w| w.tabs.get(i)) {
-                    self.dialog = Some(Dialog::Rename {
+                    let d = Dialog::Rename {
                         tab: tab.id,
                         text: tab.title.clone(),
-                    });
+                    };
+                    self.open_dialog(d);
                 }
             }
         }
@@ -163,9 +168,7 @@ impl ClientApp {
                 launch,
                 missing,
             } => {
-                if self.dialog.is_none() {
-                    self.dialog = Some(rerun_dialog(&s, &command, launch, missing));
-                }
+                self.open_dialog(rerun_dialog(&s, &command, launch, missing));
             }
             Reopen::Send { msg, missing } => {
                 self.send(msg);
@@ -226,7 +229,7 @@ impl ClientApp {
     }
 
     fn confirm(&mut self, text: &str, then: Vec<ClientMsg>) {
-        self.dialog = Some(Dialog::Confirm {
+        self.open_dialog(Dialog::Confirm {
             text: text.to_owned(),
             ok: "Close",
             then: Confirmed::Send(then),
@@ -293,9 +296,10 @@ impl ClientApp {
     }
 
     /// Opens the command palette, listing the built-in actions then each
-    /// registered source's entries. Built once per opening.
+    /// registered source's entries. Built once per opening, and not while
+    /// a dialog is open.
     fn open_palette(&mut self) {
-        if self.dialog.is_some() {
+        if self.dialog.is_open() {
             return;
         }
         let cx = PaletteContext {
@@ -312,7 +316,7 @@ impl ClientApp {
         for source in &self.palette_sources {
             source.entries(&cx, &mut entries);
         }
-        self.dialog = Some(Dialog::Palette(Palette::new(entries)));
+        self.open_dialog(Dialog::Palette(Palette::new(entries)));
     }
 }
 
@@ -589,7 +593,7 @@ mod tests {
         let mut app = ClientApp::for_test();
         app.set_font_px(20.0);
         app.run(Command::OpenSettings);
-        let Some(Dialog::Settings(d)) = &mut app.dialog else {
+        let Some(Dialog::Settings(d)) = app.dialog.as_mut() else {
             panic!("the settings dialog opens");
         };
         assert_eq!(d.draft.base(), &app.settings);
@@ -603,7 +607,7 @@ mod tests {
         assert!(app.notice.is_none());
         assert_eq!(app.take_sent(), Vec::new());
         app.run(Command::OpenSettings);
-        let Some(Dialog::Settings(d)) = &app.dialog else {
+        let Some(Dialog::Settings(d)) = app.dialog.as_ref() else {
             panic!("still open");
         };
         assert_eq!(d.query, "font");
@@ -613,7 +617,7 @@ mod tests {
     fn the_open_settings_action_runs_the_open_settings_command() {
         let mut app = ClientApp::for_test();
         app.run_action(jetty_config::Action::OpenSettings);
-        assert!(matches!(app.dialog, Some(Dialog::Settings(_))));
+        assert!(matches!(app.dialog.as_ref(), Some(Dialog::Settings(_))));
     }
 
     #[test]
