@@ -79,9 +79,10 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
-    /// The top-level key the error cost: that key kept its earlier value (its
-    /// default at start). `None` for an error that is not about one key: a
-    /// file that cannot be read or is not TOML, a watch or a writer error.
+    /// The top-level key the error is about; for a known key, that key kept
+    /// its earlier value (its default at start). `None` for an error that is
+    /// not about one key: a file that cannot be read or is not TOML, a watch
+    /// or a writer error.
     #[must_use]
     pub fn key(&self) -> Option<&str> {
         match self {
@@ -2173,6 +2174,13 @@ mod tests {
             assert_eq!(l.settings.font, d.font, "{text}");
             assert_eq!(costs(&l), [Some("font")], "{text}");
             assert!(matches!(l.errors[0], ConfigError::Invalid { .. }), "{text}");
+            // The value's own place: the inline table's, the dotted key's.
+            let want = if bad.starts_with("font =") {
+                (3, 20)
+            } else {
+                (3, 16)
+            };
+            assert_eq!(place(&l.errors[0]), want, "{text}: {:?}", l.errors);
         }
         // A top-level value of the wrong type.
         let text = format!("emoji_font = 3\n{GOOD_TOP}{GOOD_NOTIFY}");

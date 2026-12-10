@@ -10,7 +10,9 @@ out-of-range value is an error that costs only its top-level key: a top-level se
 loads. An unknown key is an error too, and changes nothing. A file that is not TOML changes nothing at all.
 
 Every error is reported with its line and column. Within one table, a value that does not parse shows only the
-first such error; values that parse but are out of range all show. Each window shows a notice with the number of
+first such error, and it hides that table's range errors; when every value parses, the out-of-range values all show.
+`[keys]` and `[[profiles]]` are checked together for a shortcut that clashes: while `[[profiles]]` has an error that
+leaves a clashing shortcut, a valid `[keys]` is not applied either. Each window shows a notice with the number of
 errors and the first one, and the settings dialog lists them all. The server and the tray log each error.
 
 ## The Settings dialog
@@ -23,7 +25,9 @@ asks "Discard changes?" first.
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
 
 The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
-When the file has errors, a banner at the top of the dialog lists every one until a reload has none.
+When the file has errors, a banner at the top of the dialog lists every one until a reload has none. Save still works
+beside an error elsewhere in the file, and that text is kept as it is. It is refused only when the file is not TOML,
+or when a table (or top-level setting) that the Save changes still has an error afterwards: fix that one in the file.
 
 Open config.toml opens the file in a new tab that runs `$VISUAL`, else `$EDITOR`, through your login shell. With
 neither set, the tab prints the path and stays at a shell. Limits: a non-interactive login shell reads `.zprofile` but

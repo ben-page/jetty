@@ -1,24 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 use super::*;
-use crate::settings::{ConfigError, load_strict};
-use crate::write::{COMMENTED, write_settings};
+use crate::settings::{ConfigError, parse};
+use crate::write::{COMMENTED, edit_text};
 
-fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
-    let p = dir.path().join("config.toml");
-    fs::write(&p, text).unwrap();
-    p
+/// What `text` loads to: its first error, else the settings.
+fn load_text(text: &str) -> Result<Settings, ConfigError> {
+    let loaded = parse(Path::new("config.toml"), text, &Settings::default());
+    match loaded.errors.into_iter().next() {
+        Some(e) => Err(e),
+        None => Ok(loaded.settings),
+    }
 }
 
-/// Writes `entry` = `v` into an empty file with the general writer, then
-/// loads it.
+/// Edits `entry` = `v` into an empty text with the pure edit, then loads it.
 fn load_with(entry: &Entry, v: &SettingValue) -> Result<Settings, ConfigError> {
-    let dir = tempfile::tempdir().unwrap();
-    let p = file(&dir, "");
-    write_settings(&p, &[entry.edit(v)])?;
-    load_strict(&p)
+    let text = edit_text(Path::new("config.toml"), "", &[entry.edit(v)])?;
+    load_text(&text)
 }
 
 fn str_value(s: &str) -> SettingValue {
@@ -253,13 +252,11 @@ fn empty_font_and_profile_mean_the_default() {
 #[test]
 fn edits_keep_the_rest_of_the_file() {
     for e in entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, COMMENTED);
-        let v = other_value(e, &load_strict(&p).unwrap());
-        write_settings(&p, &[e.edit(&v)]).unwrap_or_else(|err| panic!("{}: {err}", e.key));
-        let text = fs::read_to_string(&p).unwrap();
+        let v = other_value(e, &load_text(COMMENTED).unwrap());
+        let text = edit_text(Path::new("config.toml"), COMMENTED, &[e.edit(&v)])
+            .unwrap_or_else(|err| panic!("{}: {err}", e.key));
         assert_keeps_the_fixture(e.key, &text);
-        assert_eq!(e.read(&load_strict(&p).unwrap()), v, "{}", e.key);
+        assert_eq!(e.read(&load_text(&text).unwrap()), v, "{}", e.key);
     }
 }
 

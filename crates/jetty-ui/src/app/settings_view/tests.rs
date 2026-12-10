@@ -915,6 +915,32 @@ fn a_save_error_keeps_the_dialog_and_the_draft() {
 }
 
 #[test]
+fn save_succeeds_beside_an_error_elsewhere() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad = "[keys]\n# mine\nnew_tab = \"ctrl+\" # broken\n";
+    let (mut app, path) = saving_app(dir.path(), Some(bad));
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    click_button(&mut app, "Save");
+    assert!(closes(&mut app), "closes on the writer's reply");
+    let text = std::fs::read_to_string(&path).expect("written");
+    assert!(text.starts_with(bad), "the bad table is untouched: {text}");
+    assert!(text.contains("style = \"scroll\""), "{text}");
+}
+
+#[test]
+fn save_into_a_table_that_stays_broken_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad = "[tabs]\nstyle = \"nope\"\nposition = \"nope\"\n";
+    let (mut app, path) = saving_app(dir.path(), Some(bad));
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    click_button(&mut app, "Save");
+    let e = error_after_save(&mut app);
+    assert!(e.contains("config.toml:"), "{e}");
+    assert!(app.dialog.is_open());
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), bad);
+}
+
+#[test]
 fn escape_with_changes_asks_and_keep_editing_returns() {
     let mut app = ClientApp::for_test();
     open(&mut app);
@@ -999,10 +1025,7 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     let out = app.show_dialog(big(), 4, Vec::new());
-    text(
-        &out,
-        "config.toml has an error; Save will fail until it is fixed:",
-    );
+    text(&out, "config.toml has an error; the rest still saves:");
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
         banner.left() > pane_left(&app),
@@ -1070,10 +1093,7 @@ fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
     // The banner lists both.
     open(&mut app);
     let out = app.show_dialog(big(), 4, Vec::new());
-    text(
-        &out,
-        "config.toml has 2 errors; Save will fail until they are fixed:",
-    );
+    text(&out, "config.toml has 2 errors; the rest still saves:");
     text(&out, "config.toml:3:1: font.size_px 999 is out of range");
     text(&out, "config.toml:9:1: window.opacity 7 is out of range");
     // A reload with none clears it.
@@ -1127,10 +1147,7 @@ fn a_file_invalid_at_start_shows_the_banner() {
     app.take_startup_errors(vec!["config.toml:3:1: expected a value".into()]);
     open(&mut app);
     let out = app.show_dialog(big(), 4, Vec::new());
-    text(
-        &out,
-        "config.toml has an error; Save will fail until it is fixed:",
-    );
+    text(&out, "config.toml has an error; the rest still saves:");
     let (_, banner) = text(&out, "config.toml:3:1: expected a value");
     assert!(
         banner.left() > pane_left(&app),

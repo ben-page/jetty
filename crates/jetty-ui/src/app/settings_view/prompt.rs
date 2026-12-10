@@ -29,8 +29,8 @@ pub(super) fn notices(
     };
     if !reload_errors.is_empty() {
         let frame = match reload_errors.len() {
-            1 => "config.toml has an error; Save will fail until it is fixed:".to_owned(),
-            n => format!("config.toml has {n} errors; Save will fail until they are fixed:"),
+            1 => "config.toml has an error; the rest still saves:".to_owned(),
+            n => format!("config.toml has {n} errors; the rest still saves:"),
         };
         ui.label(RichText::new(frame).color(color));
         for text in reload_errors {

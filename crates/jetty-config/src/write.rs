@@ -107,15 +107,11 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
 /// A missing file is an empty document. The file is replaced atomically (a
 /// temp file in the target's directory, then `rename`); a symlinked config
 /// file stays a link and its target changes, but a hard-linked file is replaced
-/// by a new inode (the hard link stops being shared). The result is checked
-/// with the normal loader before anything is written; if any edit fails,
-/// nothing is.
+/// by a new inode (the hard link stops being shared). The edit itself is
+/// [`edit_text`]; if it is refused, nothing is written.
 ///
 /// # Errors
-/// [`ConfigError::Parse`] if the file does not parse (it is left untouched),
-/// [`ConfigError::Edit`] if an edit cannot be applied, [`ConfigError::Invalid`]
-/// if the file or the result has a value the loader rejects,
-/// [`ConfigError::Io`] if reading or writing fails.
+/// As [`edit_text`], and [`ConfigError::Io`] if reading or writing fails.
 pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigError> {
     let io_err = |source| ConfigError::Io {
         path: path.to_owned(),
@@ -126,9 +122,30 @@ pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigEr
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err(e)),
     };
-    refuse_any_error(path, &text)?;
+    let out = edit_text(path, &text, edits)?;
+    if out == text {
+        return Ok(());
+    }
+    replace_file(path, out.as_bytes()).map_err(io_err)
+}
+
+/// Applies `edits` to the config file's `text` and returns the new text,
+/// keeping everything an edit does not touch byte for byte (comments, layout
+/// and the text of any key that has an error). `path` is used only in error
+/// text. It does no file system call.
+///
+/// An error in a top-level key the edits do not touch does not block it. A
+/// top-level key is the first segment of an edit's key (`font` for
+/// `font.size_px`).
+///
+/// # Errors
+/// [`ConfigError::Parse`] if `text` is not TOML, [`ConfigError::Edit`] if an
+/// edit cannot be applied, and the first error (in file order, with its place
+/// in the new text) of a top-level key an edit touched, if that key has one
+/// after the edits.
+pub fn edit_text(path: &Path, text: &str, edits: &[SettingEdit]) -> Result<String, ConfigError> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
-        let (line, col) = e.span().map_or((1, 1), |s| line_col(&text, s.start));
+        let (line, col) = e.span().map_or((1, 1), |s| line_col(text, s.start));
         ConfigError::Parse {
             path: path.to_owned(),
             line,
@@ -144,22 +161,17 @@ pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigEr
         })?;
     }
     let out = doc.to_string();
-    refuse_any_error(path, &out)?;
-    if out == text {
-        return Ok(());
-    }
-    replace_file(path, out.as_bytes()).map_err(io_err)
-}
-
-/// The writer's rule: a file with any error is refused, with its first error.
-fn refuse_any_error(path: &Path, text: &str) -> Result<(), ConfigError> {
-    match parse(path, text, &Settings::default())
+    let touched: Vec<&str> = edits
+        .iter()
+        .filter_map(|e| e.key.split('.').next())
+        .collect();
+    match parse(path, &out, &Settings::default())
         .errors
         .into_iter()
-        .next()
+        .find(|e| e.key().is_some_and(|k| touched.contains(&k)))
     {
         Some(e) => Err(e),
-        None => Ok(()),
+        None => Ok(out),
     }
 }
 
@@ -289,7 +301,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::settings::{PanelSide, load_strict};
+    use crate::settings::PanelSide;
 
     fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
         let p = dir.path().join("config.toml");
@@ -301,34 +313,177 @@ mod tests {
         SettingChange::TabStyle(TabStyle::Scroll)
     }
 
+    fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
+        SettingEdit { key, value }
+    }
+
+    /// `edits` applied to `text`; the edit must be accepted.
+    fn done(text: &str, edits: &[SettingEdit]) -> String {
+        edit_text(Path::new("config.toml"), text, edits).unwrap()
+    }
+
+    /// `change` applied to `text`; the edit must be accepted.
+    fn changed(text: &str, change: &SettingChange) -> String {
+        done(text, &[change.edit()])
+    }
+
+    /// The error of an edit that must be refused.
+    fn refused(text: &str, edits: &[SettingEdit]) -> ConfigError {
+        edit_text(Path::new("config.toml"), text, edits).unwrap_err()
+    }
+
+    /// The settings `text` loads to; it must have no error.
+    fn loaded(text: &str) -> Settings {
+        let l = parse(Path::new("config.toml"), text, &Settings::default());
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        l.settings
+    }
+
+    #[test]
+    fn an_edit_is_accepted_beside_an_error_elsewhere() {
+        let text = "# mine\n[keys]\n# keep me\nnew_tab = \"ctrl+\"  # broken\n\n[font]\nsize_px = 14.0 # px\n";
+        let out = done(
+            text,
+            &[edit("font.size_px", Some(SettingValue::Float(16.0)))],
+        );
+        assert_eq!(
+            out,
+            "# mine\n[keys]\n# keep me\nnew_tab = \"ctrl+\"  # broken\n\n[font]\nsize_px = 16.0 # px\n"
+        );
+        // A key the file does not have yet, in a new table, below the bad one.
+        let out = done(
+            text,
+            &[edit("tabs.style", Some(SettingValue::Str("scroll".into())))],
+        );
+        assert!(
+            out.starts_with("# mine\n[keys]\n# keep me\nnew_tab = \"ctrl+\"  # broken\n\n[font]"),
+            "{out}"
+        );
+        // A top-level key beside a bad table.
+        let out = done(
+            text,
+            &[edit("scrollback_lines", Some(SettingValue::Int(500)))],
+        );
+        assert!(out.contains("new_tab = \"ctrl+\"  # broken\n"), "{out}");
+        assert!(out.contains("scrollback_lines = 500"), "{out}");
+    }
+
+    #[test]
+    fn an_edit_that_repairs_its_own_table_is_accepted() {
+        let text = "[font]\nsize_px = 999 # too big\nfamily = \"Fira Code\"\n";
+        // A set of the bad key.
+        let out = done(
+            text,
+            &[edit("font.size_px", Some(SettingValue::Float(16.0)))],
+        );
+        assert_eq!(
+            out,
+            "[font]\nsize_px = 16.0 # too big\nfamily = \"Fira Code\"\n"
+        );
+        loaded(&out);
+        // A remove of the bad key.
+        let out = done(text, &[edit("font.size_px", None)]);
+        assert_eq!(out, "[font]\nfamily = \"Fira Code\"\n");
+        loaded(&out);
+    }
+
+    #[test]
+    fn an_edit_into_a_still_broken_table_is_refused() {
+        // A second bad key: the edit repairs one, the table stays broken, and
+        // the error has its place in the new text.
+        let text = "[font]\nsize_px = 999\nligatures = 3\n";
+        let err = refused(
+            text,
+            &[edit("font.size_px", Some(SettingValue::Float(16.0)))],
+        );
+        assert_eq!(err.key(), Some("font"), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            first_error("[font]\nsize_px = 16.0\nligatures = 3\n")
+        );
+        assert!(err.to_string().starts_with("config.toml:3:"), "{err}");
+        // A remove of the bad key leaves the other.
+        let err = refused(text, &[edit("font.size_px", None)]);
+        assert_eq!(err.key(), Some("font"), "{err:?}");
+        assert!(err.to_string().starts_with("config.toml:2:"), "{err}");
+        // An edit that makes a good table bad, beside a bad one.
+        let text = "[keys]\nnew_tab = \"ctrl+\"\n[font]\nsize_px = 14.0\n";
+        let err = refused(
+            text,
+            &[edit("font.size_px", Some(SettingValue::Float(999.0)))],
+        );
+        assert_eq!(err.key(), Some("font"), "{err:?}");
+        assert!(err.to_string().contains("font.size_px"), "{err}");
+    }
+
+    /// The text of the first error `text` has.
+    fn first_error(text: &str) -> String {
+        let l = parse(Path::new("config.toml"), text, &Settings::default());
+        l.errors[0].to_string()
+    }
+
+    #[test]
+    fn a_top_level_edit_checks_its_own_key_only() {
+        let text = "scrollback_lines = 500\nemoji_font = 3\n";
+        let err = refused(text, &[edit("emoji_font", Some(SettingValue::Int(4)))]);
+        assert_eq!(err.key(), Some("emoji_font"), "{err:?}");
+        let out = done(
+            text,
+            &[edit("scrollback_lines", Some(SettingValue::Int(600)))],
+        );
+        assert_eq!(out, "scrollback_lines = 600\nemoji_font = 3\n");
+    }
+
+    #[test]
+    fn an_edit_is_refused_when_the_text_is_not_toml() {
+        let text = "[font\nsize_px = \n";
+        let err = refused(text, &[scroll().edit()]);
+        assert!(matches!(err, ConfigError::Parse { .. }), "{err:?}");
+        assert_eq!(err.key(), None);
+    }
+
+    #[test]
+    fn an_edit_that_cannot_be_applied_is_refused_beside_an_error() {
+        let text = "[keys]\nnew_tab = \"ctrl+\"\n[font]\nsize_px = 14.0\n";
+        let err = refused(text, &[edit("a.b.c", None)]);
+        assert!(matches!(err, ConfigError::Edit { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_batch_refused_in_one_edit_gives_nothing() {
+        let text = "[font]\nsize_px = 14.0\n";
+        let err = refused(
+            text,
+            &[
+                edit("font.size_px", Some(SettingValue::Float(16.0))),
+                edit("default_profile", Some(SettingValue::Str("nope".into()))),
+            ],
+        );
+        assert_eq!(err.key(), Some("default_profile"), "{err:?}");
+    }
+
     #[test]
     fn write_preserves_comments_and_layout() {
-        let dir = tempfile::tempdir().unwrap();
         let orig = "# my config\n\n[font]\nfamily = \"Fira Code\"  # the good one\n\n[colors]\nscheme = \"gruvbox-dark\"\n";
-        let p = file(&dir, orig);
-        write_setting(&p, &SettingChange::FontSize(16.0)).unwrap();
         let want = "# my config\n\n[font]\nfamily = \"Fira Code\"  # the good one\nsize_px = 16.0\n\n[colors]\nscheme = \"gruvbox-dark\"\n";
-        assert_eq!(fs::read_to_string(&p).unwrap(), want);
+        assert_eq!(changed(orig, &SettingChange::FontSize(16.0)), want);
     }
 
     #[test]
     fn write_keeps_the_trailing_comment_of_a_replaced_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "[font]\nsize_px = 14.0  # mine\n");
-        write_setting(&p, &SettingChange::FontSize(16.0)).unwrap();
         assert_eq!(
-            fs::read_to_string(&p).unwrap(),
+            changed(
+                "[font]\nsize_px = 14.0  # mine\n",
+                &SettingChange::FontSize(16.0)
+            ),
             "[font]\nsize_px = 16.0  # mine\n"
         );
     }
 
     #[test]
     fn write_creates_a_missing_table_as_a_header() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "scrollback_lines = 500\n");
-        write_setting(&p, &SettingChange::FontSize(16.0)).unwrap();
         assert_eq!(
-            fs::read_to_string(&p).unwrap(),
+            changed("scrollback_lines = 500\n", &SettingChange::FontSize(16.0)),
             "scrollback_lines = 500\n\n[font]\nsize_px = 16.0\n"
         );
     }
@@ -413,100 +568,100 @@ mod tests {
     }
 
     #[test]
-    fn write_updates_inline_and_dotted_forms() {
+    fn write_saves_beside_an_error_elsewhere_and_keeps_its_text() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "tabs = { style = \"wrap\" }\n");
+        let text = "[keys]\nnew_tab = \"ctrl+\" # bad\n";
+        let p = file(&dir, text);
         write_setting(&p, &scroll()).unwrap();
         assert_eq!(
             fs::read_to_string(&p).unwrap(),
+            format!("{text}\n[tabs]\nstyle = \"scroll\"\n")
+        );
+    }
+
+    #[test]
+    fn write_updates_inline_and_dotted_forms() {
+        assert_eq!(
+            changed("tabs = { style = \"wrap\" }\n", &scroll()),
             "tabs = { style = \"scroll\" }\n"
         );
-        let p = file(&dir, "tabs.style = \"wrap\"\n");
-        write_setting(&p, &scroll()).unwrap();
-        assert_eq!(fs::read_to_string(&p).unwrap(), "tabs.style = \"scroll\"\n");
+        assert_eq!(
+            changed("tabs.style = \"wrap\"\n", &scroll()),
+            "tabs.style = \"scroll\"\n"
+        );
     }
 
     #[test]
     fn write_setting_sets_activity_panel_width() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "[activity_panel]\nside = \"left\"\n");
-        write_setting(&p, &SettingChange::ActivityPanelWidth(420.5)).unwrap();
-        let s = load_strict(&p).unwrap();
+        let out = changed(
+            "[activity_panel]\nside = \"left\"\n",
+            &SettingChange::ActivityPanelWidth(420.5),
+        );
+        let s = loaded(&out);
         assert!((s.activity_panel.width_px - 420.5).abs() < f32::EPSILON);
         assert_eq!(s.activity_panel.side, PanelSide::Left);
     }
 
     #[test]
     fn activity_panel_width_out_of_range_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let text = "[activity_panel]\nside = \"left\"\n";
-        let p = file(&dir, text);
-        let err = write_setting(&p, &SettingChange::ActivityPanelWidth(100.0)).unwrap_err();
+        let err = refused(
+            "[activity_panel]\nside = \"left\"\n",
+            &[SettingChange::ActivityPanelWidth(100.0).edit()],
+        );
         assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
-        assert_eq!(fs::read_to_string(&p).unwrap(), text);
     }
 
     #[test]
     fn write_setting_sets_tab_position() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "[tabs]\nstyle = \"scroll\"\n");
-        write_setting(&p, &SettingChange::TabPosition(TabPosition::Bottom)).unwrap();
-        let s = load_strict(&p).unwrap();
+        let s = loaded(&changed(
+            "[tabs]\nstyle = \"scroll\"\n",
+            &SettingChange::TabPosition(TabPosition::Bottom),
+        ));
         assert_eq!(s.tabs.position, TabPosition::Bottom);
         assert_eq!(s.tabs.style, TabStyle::Scroll);
     }
 
     #[test]
     fn written_file_loads_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "");
-        write_setting(&p, &scroll()).unwrap();
-        write_setting(&p, &SettingChange::FontSize(18.5)).unwrap();
-        let s = load_strict(&p).unwrap();
+        let out = changed("", &scroll());
+        let out = changed(&out, &SettingChange::FontSize(18.5));
+        let s = loaded(&out);
         assert_eq!(s.tabs.style, TabStyle::Scroll);
         assert!((s.font.size_px - 18.5).abs() < f32::EPSILON);
     }
 
     #[test]
     fn write_tray_enabled_keeps_the_rest_of_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(
-            &dir,
-            "# mine\n[tray]\nenabled = true  # on\n\n[font]\nsize_px = 15.0\n",
-        );
-        write_setting(&p, &SettingChange::TrayEnabled(false)).unwrap();
         assert_eq!(
-            fs::read_to_string(&p).unwrap(),
+            changed(
+                "# mine\n[tray]\nenabled = true  # on\n\n[font]\nsize_px = 15.0\n",
+                &SettingChange::TrayEnabled(false)
+            ),
             "# mine\n[tray]\nenabled = false  # on\n\n[font]\nsize_px = 15.0\n"
         );
-        let p = file(&dir, "# c\nscrollback_lines = 500\n");
-        write_setting(&p, &SettingChange::TrayEnabled(false)).unwrap();
+        let out = changed(
+            "# c\nscrollback_lines = 500\n",
+            &SettingChange::TrayEnabled(false),
+        );
         assert_eq!(
-            fs::read_to_string(&p).unwrap(),
+            out,
             "# c\nscrollback_lines = 500\n\n[tray]\nenabled = false\n"
         );
-        assert!(!load_strict(&p).unwrap().tray.enabled);
-    }
-
-    fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
-        SettingEdit { key, value }
+        assert!(!loaded(&out).tray.enabled);
     }
 
     #[test]
     fn a_batch_applies_every_edit_in_one_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, COMMENTED);
-        write_settings(
-            &p,
+        let out = done(
+            COMMENTED,
             &[
                 edit("font.size_px", Some(SettingValue::Float(16.0))),
                 edit("tabs.style", Some(SettingValue::Str("scroll".into()))),
                 edit("scrollback_lines", Some(SettingValue::Int(20000))),
             ],
-        )
-        .unwrap();
+        );
         assert_eq!(
-            fs::read_to_string(&p).unwrap(),
+            out,
             "# mine\nscrollback_lines = 20000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\nsize_px = 16.0\n\n[tabs]\nstyle = \"scroll\"\n"
         );
     }
@@ -530,36 +685,40 @@ mod tests {
 
     #[test]
     fn a_top_level_key_lands_before_the_first_table() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "[font]\nsize_px = 14.0\n");
-        write_settings(
-            &p,
+        let out = done(
+            "[font]\nsize_px = 14.0\n",
             &[edit(
                 "emoji_font",
                 Some(SettingValue::Str("Twemoji".into())),
             )],
-        )
-        .unwrap();
-        let text = fs::read_to_string(&p).unwrap();
-        let key = text.find("emoji_font").unwrap();
-        assert!(key < text.find("[font]").unwrap(), "{text}");
-        assert_eq!(load_strict(&p).unwrap().emoji_font, "Twemoji");
+        );
+        let key = out.find("emoji_font").unwrap();
+        assert!(key < out.find("[font]").unwrap(), "{out}");
+        assert_eq!(loaded(&out).emoji_font, "Twemoji");
     }
 
     #[test]
     fn removing_a_key_keeps_the_rest() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, COMMENTED);
-        write_settings(&p, &[edit("font.family", None)]).unwrap();
-        assert_eq!(
-            fs::read_to_string(&p).unwrap(),
-            "# mine\nscrollback_lines = 5000 # lines\n\n[font]\n"
-        );
-        load_strict(&p).unwrap();
+        let out = done(COMMENTED, &[edit("font.family", None)]);
+        assert_eq!(out, "# mine\nscrollback_lines = 5000 # lines\n\n[font]\n");
+        loaded(&out);
     }
 
     #[test]
     fn removing_a_missing_key_changes_nothing() {
+        let out = done(
+            COMMENTED,
+            &[
+                edit("font.size_px", None),
+                edit("nothing.here", None),
+                edit("emoji_font", None),
+            ],
+        );
+        assert_eq!(out, COMMENTED);
+    }
+
+    #[test]
+    fn removing_a_missing_key_does_not_rewrite_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, COMMENTED);
         #[cfg(unix)]
@@ -581,70 +740,65 @@ mod tests {
     }
 
     #[test]
-    fn removing_from_an_inline_table_keeps_it_inline() {
+    fn a_missing_file_is_an_empty_document() {
         let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "font = { family = \"X\", size_px = 15.0 }\n");
-        write_settings(&p, &[edit("font.family", None)]).unwrap();
+        let p = dir.path().join("config.toml");
+        write_settings(&p, &[edit("scrollback_lines", None)]).unwrap();
+        assert!(!p.exists(), "a no-op edit creates no file");
+    }
+
+    #[test]
+    fn removing_from_an_inline_table_keeps_it_inline() {
         assert_eq!(
-            fs::read_to_string(&p).unwrap(),
+            done(
+                "font = { family = \"X\", size_px = 15.0 }\n",
+                &[edit("font.family", None)]
+            ),
             "font = { size_px = 15.0 }\n"
         );
     }
 
     #[test]
     fn floats_are_written_in_shortest_form() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, "");
-        write_settings(
-            &p,
+        let out = done(
+            "",
             &[
                 edit("font.size_px", Some(SettingValue::Float(14.1))),
                 edit("window.opacity", Some(SettingValue::Float(0.85))),
             ],
-        )
-        .unwrap();
-        let text = fs::read_to_string(&p).unwrap();
-        assert!(text.contains("size_px = 14.1\n"), "{text}");
-        assert!(text.contains("opacity = 0.85\n"), "{text}");
+        );
+        assert!(out.contains("size_px = 14.1\n"), "{out}");
+        assert!(out.contains("opacity = 0.85\n"), "{out}");
     }
 
     #[test]
     fn a_bad_key_is_an_error_not_a_panic() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, COMMENTED);
         for key in ["", "a.b.c", ".x", "x."] {
-            let err = write_settings(&p, &[edit(key, None)]).unwrap_err();
+            let err = refused(COMMENTED, &[edit(key, None)]);
             assert!(matches!(err, ConfigError::Edit { .. }), "{err:?}");
         }
-        assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
     }
 
     #[test]
     fn a_root_key_that_is_a_table_is_not_removed_or_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = file(&dir, COMMENTED);
         for value in [None, Some(SettingValue::Str("x".into()))] {
-            let err = write_settings(&p, &[edit("font", value)]).unwrap_err();
+            let err = refused(COMMENTED, &[edit("font", value)]);
             assert!(matches!(err, ConfigError::Edit { .. }), "{err:?}");
-            assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
         }
     }
 
     #[test]
     fn a_root_key_that_is_an_inline_table_or_array_is_not_removed_or_replaced() {
-        let dir = tempfile::tempdir().unwrap();
         for (key, text) in [
             ("font", "font = { size_px = 15.0 }\n"),
             ("shell", "shell = [\"zsh\"]\n"),
         ] {
-            let p = file(&dir, text);
             for value in [None, Some(SettingValue::Str("x".into()))] {
-                let err = write_settings(&p, &[edit(key, value.clone())]).unwrap_err();
+                let err = refused(text, &[edit(key, value.clone())]);
                 assert!(
                     matches!(err, ConfigError::Edit { .. }),
                     "{key} {value:?}: {err:?}"
                 );
-                assert_eq!(fs::read_to_string(&p).unwrap(), text, "{key} {value:?}");
             }
         }
     }

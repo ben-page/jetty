@@ -31,4 +31,6 @@ pub use settings::{
     TabSettings, TabStyle, WindowMode, WindowSettings, WorkspaceSettings, load,
 };
 pub use watch::{Watcher, watch};
-pub use write::{SettingChange, SettingEdit, SettingValue, write_setting, write_settings};
+pub use write::{
+    SettingChange, SettingEdit, SettingValue, edit_text, write_setting, write_settings,
+};
