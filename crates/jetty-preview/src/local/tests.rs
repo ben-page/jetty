@@ -70,7 +70,10 @@ fn a_png_named_txt_is_still_an_image() {
 #[test]
 fn an_mp3_is_audio() {
     assert_eq!(
-        kind_of("a.mp3", b"ID3\x03\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00"),
+        kind_of(
+            "a.mp3",
+            b"ID3\x04\x00\x00\x00\x00\x00\x0aTIT2\x00\x00\x00\x02\x00\x00\x00A\xff\xfb\x90\x00"
+        ),
         FileKind::Audio
     );
 }
@@ -161,7 +164,7 @@ fn a_script_is_never_media() {
     // Even with media magic after the shebang line's first bytes, `#!` wins.
     let mut b = b"#!".to_vec();
     b.extend_from_slice(&png());
-    assert_ne!(kind_of("x.png", &b), FileKind::Image);
+    assert_eq!(kind_of("x.png", &b), FileKind::Other);
 }
 
 #[test]
@@ -179,4 +182,31 @@ fn a_desktop_file_is_text_not_media() {
     )
     .expect("a file");
     assert_eq!(facts.kind, FileKind::Text);
+}
+
+#[test]
+fn a_short_file_ending_in_a_lone_lead_byte_is_not_text() {
+    assert_eq!(kind_of("short", b"ab\xc3"), FileKind::Other);
+}
+
+#[test]
+fn a_full_sniff_cut_mid_character_is_text() {
+    let mut bytes = vec![b'a'; 8191];
+    bytes.push(0xc3); // the 8192-byte read ends on a lead byte
+    bytes.extend_from_slice(b"\xa9 and more");
+    assert_eq!(kind_of("cut", &bytes), FileKind::Text);
+}
+
+#[test]
+fn text_that_looks_like_a_weak_magic_number_is_text() {
+    assert_eq!(kind_of("a", b"BMW is a car\n"), FileKind::Text);
+    assert_eq!(kind_of("b", b"ID3 notes\n"), FileKind::Text);
+}
+
+#[test]
+fn a_path_through_a_file_is_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("f");
+    std::fs::write(&file, "x").expect("write");
+    assert_eq!(LocalFiles.facts(&file.join("child")).expect("facts"), None);
 }

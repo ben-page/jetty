@@ -23,7 +23,15 @@ impl FileReader for LocalFiles {
         };
         let meta = match std::fs::metadata(path) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // ENOTDIR: a path through a file.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
             Err(e) => return Err(io_err(e)),
         };
         if meta.is_dir() {
@@ -56,16 +64,19 @@ impl FileReader for LocalFiles {
     }
 }
 
-/// Classifies the first bytes of a regular file.
+/// Classifies the first bytes of a regular file. Text wins over magic numbers: infer's weak matchers take
+/// any `BM` or `ID3` prefix, so only a head that is not text goes to infer for media. A `#!` file is never
+/// media.
 fn sniff(head: &[u8]) -> FileFacts {
-    let text = FileFacts {
-        kind: FileKind::Text,
-        mime: Some("text/plain".into()),
-    };
-    if head.starts_with(b"#!") {
-        return if is_text(head) { text } else { other(head) };
+    if is_text(head, head.len() as u64 == SNIFF_BYTES) {
+        return FileFacts {
+            kind: FileKind::Text,
+            mime: Some("text/plain".into()),
+        };
     }
-    if let Some(kind) = infer::get(head) {
+    if !head.starts_with(b"#!")
+        && let Some(kind) = infer::get(head)
+    {
         let media = match kind.matcher_type() {
             MatcherType::Image => Some(FileKind::Image),
             MatcherType::Audio => Some(FileKind::Audio),
@@ -79,24 +90,21 @@ fn sniff(head: &[u8]) -> FileFacts {
             };
         }
     }
-    if is_text(head) { text } else { other(head) }
-}
-
-fn other(head: &[u8]) -> FileFacts {
     FileFacts {
         kind: FileKind::Other,
         mime: infer::get(head).map(|t| t.mime_type().into()),
     }
 }
 
-/// Valid UTF-8 (a character cut at the end is fine) with no NUL.
-fn is_text(head: &[u8]) -> bool {
+/// Valid UTF-8 with no NUL. When the read filled the sniff buffer (`full`), a character cut at its end is
+/// fine; a short file ends where the file ends, so a cut character there is a defect.
+fn is_text(head: &[u8], full: bool) -> bool {
     if head.contains(&0) {
         return false;
     }
     match std::str::from_utf8(head) {
         Ok(_) => true,
-        Err(e) => e.error_len().is_none() && e.valid_up_to() + 4 > head.len(),
+        Err(e) => full && e.error_len().is_none() && e.valid_up_to() + 4 > head.len(),
     }
 }
 
