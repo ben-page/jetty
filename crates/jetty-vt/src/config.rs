@@ -142,12 +142,15 @@ impl ReplyKinds {
     /// No replies at all.
     pub const NONE: Self = Self(0);
 
-    /// Every reply.
-    pub const V1_DEFAULT: Self = Self::all();
-
-    const fn all() -> Self {
-        Self((1 << ReplyKind::ALL.len()) - 1)
-    }
+    /// The replies a new [`Config`] enables. Listed by kind, so a new [`ReplyKind`] is off until someone decides.
+    pub const V1_DEFAULT: Self = Self::NONE
+        .with(ReplyKind::PrimaryAttributes)
+        .with(ReplyKind::SecondaryAttributes)
+        .with(ReplyKind::Status)
+        .with(ReplyKind::CursorPosition)
+        .with(ReplyKind::ModeReport)
+        .with(ReplyKind::TextAreaSize)
+        .with(ReplyKind::KittyKeyboard);
 
     /// Whether `kind` is in the set.
     #[must_use]
@@ -157,7 +160,7 @@ impl ReplyKinds {
 
     /// The set with `kind` added.
     #[must_use]
-    pub fn with(self, kind: ReplyKind) -> Self {
+    pub const fn with(self, kind: ReplyKind) -> Self {
         Self(self.0 | kind.bit())
     }
 
@@ -220,8 +223,10 @@ mod tests {
         assert!(
             ReplyKind::ALL
                 .iter()
-                .all(|kind| ReplyKinds::V1_DEFAULT.contains(*kind))
+                .all(|kind| ReplyKinds::V1_DEFAULT.contains(*kind)),
+            "V1_DEFAULT is every kind there is today; a new kind needs a decision and a line here"
         );
+        assert_eq!(ReplyKinds::V1_DEFAULT.0, (1 << ReplyKind::ALL.len()) - 1);
     }
 
     #[test]

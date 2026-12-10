@@ -22,8 +22,9 @@ pub(in crate::grid) enum HistoryHit {
 /// Scrollback: a bounded queue of rows, the oldest evicted first.
 ///
 /// History also numbers the logical lines of its grid: every held row has a start (a line number and the offset in
-/// that line), and the start of live row 0 is kept so numbers continue upward after rows are evicted or cleared. The numbers of held rows never change; a live row's
-/// number is derived from the start of live row 0 and the wrap flags above it, so it can change when a flag does.
+/// that line), and the start of live row 0 is kept so numbers continue upward after rows are evicted or cleared. The
+/// numbers of held rows never change; a live row's number is derived from the start of live row 0 and the wrap flags
+/// above it, so it can change when a flag does (#314 tracks a line id on live rows).
 #[derive(Debug)]
 pub struct History {
     rows: VecDeque<Row>,
@@ -129,8 +130,13 @@ impl History {
 
     /// Drops every row. Line numbers are not reused.
     pub(crate) fn clear(&mut self) {
-        self.lines.clear(self.rows.len());
-        self.rows.clear();
+        let Self {
+            rows,
+            cap: _,
+            lines,
+        } = self;
+        lines.clear(rows.len());
+        rows.clear();
     }
 
     /// Moves live row 0's start to `at`, which must not precede any number already used. The history must hold no
@@ -245,16 +251,22 @@ impl Grid {
             .last()
             .map_or(self.history.live_start().line, |start| start.line)
             .saturating_add(1);
-        self.history.clear();
-        self.history.start_live_at(LineOffset {
+        let Self {
+            rows,
+            size,
+            history,
+            damage,
+        } = self;
+        history.clear();
+        history.start_live_at(LineOffset {
             line: next,
             offset: 0,
         });
-        let cols = usize::from(self.size.cols());
-        for row in &mut self.rows {
+        let cols = usize::from(size.cols());
+        for row in rows {
             row.reset(cols, Cell::BLANK);
         }
-        self.damage.mark_all();
+        damage.mark_all();
     }
 }
 
