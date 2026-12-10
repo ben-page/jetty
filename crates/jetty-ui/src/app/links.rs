@@ -4,6 +4,8 @@
 //!
 //! Plain hover only underlines. With Ctrl held the link is armed: its text and underline take the
 //! accent, the pointer is a hand, and a pill under its first cell says what Ctrl+click will open.
+//! Ctrl+click opens it ([`ClientApp::open_link`]) by the same plan the pill showed: a terminal editor
+//! in a new tab (a `Launch`), anything else through the worker.
 //! Nothing here touches the file system or the desktop: the worker does.
 
 use std::sync::Arc;
@@ -12,12 +14,14 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, CursorIcon, Frame, Id, LayerId, Pos2, Rect, TextStyle, Ui, pos2, vec2};
 use jetty_platform::{DesktopApp, EditorEnv, EditorSetting, OpenPlan, plan_open};
 use jetty_preview::{FileFacts, FileKind};
-use jetty_protocol::{ClientMsg, LinkTargetView, LinkView, TerminalId};
+use jetty_protocol::{
+    ClientMsg, LaunchCwd, LaunchPlace, LaunchSpec, LinkTargetView, LinkView, TerminalId,
+};
 
 use super::ClientApp;
-use super::link_worker::{Job, Reply};
+use super::link_worker::{Job, Open, Origin, Reply};
 use crate::chrome::{ChromeColors, medium};
-use crate::links::{Answer, Hover, Opener, PillText, pill_text};
+use crate::links::{Answer, Hover, Opener, PillText, open_failure_notice, pill_text};
 use crate::term_view::range_cells;
 
 /// Space between the pill and the link's cell, in points.
@@ -177,6 +181,21 @@ impl ClientApp {
                         self.ctx.request_repaint();
                     }
                 }
+                Reply::Opened { result: Ok(()), .. } => {}
+                Reply::Opened {
+                    open,
+                    origin: Origin::Link,
+                    result: Err(e),
+                } => {
+                    let path = !matches!(open, Open::Url(_));
+                    let notice = open_failure_notice(open.target(), path, &e, self.home.as_deref());
+                    self.show_notice(notice);
+                }
+                Reply::Opened {
+                    origin: Origin::UserGuides,
+                    result: Err(e),
+                    ..
+                } => self.user_guides_failed(&e),
             }
         }
     }
@@ -211,8 +230,6 @@ impl ClientApp {
 
     /// The armed link at cell `cell` (`(col, row)`) of `term`, if the pointer is on one with Ctrl
     /// held.
-    // Ctrl+click (the next step) opens it; until then only tests read it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) fn armed_link_at(&self, term: TerminalId, cell: (u16, u16)) -> Option<&Hover> {
         let cols = self.terms.get(&term)?.grid.cols();
         self.links
@@ -229,26 +246,90 @@ impl ClientApp {
         }
     }
 
-    /// What the pill says for `hover`: for a text file the editor `plan_open` picks (by the
-    /// `[links] editor` setting, `$VISUAL`/`$EDITOR` and the desktop's text app), for media the
-    /// desktop's app.
+    /// How a text file `hover` names opens: `plan_open` by the `[links] editor` setting,
+    /// `$VISUAL`/`$EDITOR` and the desktop's text app the worker named with the hover's facts.
+    /// `None` when `hover` is not a text file. The pill and Ctrl+click both ask here, so they agree.
+    /// The worker names the text app before the hover shows, so there is no "not known yet": no
+    /// text app means none is set, and the plan falls back as `plan_open` says (to the desktop
+    /// opener when nothing else names an editor).
+    fn text_plan(&self, hover: &Hover) -> Option<OpenPlan> {
+        let LinkTargetView::File { path, line, col } = &hover.link.target else {
+            return None;
+        };
+        if hover.facts.as_ref().map(|f| f.kind) != Some(FileKind::Text) {
+            return None;
+        }
+        let env = EditorEnv {
+            visual: self.editor_env.visual.as_deref(),
+            editor: self.editor_env.editor.as_deref(),
+            desktop_text_app: hover.app.as_ref().map(|a| a.id.as_str()),
+        };
+        let setting = editor_setting(&self.settings.links.editor);
+        Some(plan_open(setting, &env, path, *line, *col))
+    }
+
+    /// Opens `hover`'s link (a Ctrl+click on it), as its pill says:
+    /// - a URL: the browser, through the worker;
+    /// - a text file: the plan's editor in a new tab in the clicked terminal's folder, or detached
+    ///   through the worker, or the desktop opener through the worker;
+    /// - an image, audio or video file, or a folder: the desktop opener, through the worker;
+    /// - any other file, or a refused link: nothing.
+    ///
+    /// The worker checks a file again before the desktop gets it; a failure comes back as a notice.
+    pub(super) fn open_link(&mut self, hover: &Hover) {
+        let kind = hover.facts.as_ref().map(|f| f.kind);
+        let open = match (&hover.link.target, kind) {
+            (LinkTargetView::Url(url), _) => Open::Url(url.clone()),
+            (LinkTargetView::File { path, .. }, Some(FileKind::Text)) => {
+                match self.text_plan(hover) {
+                    Some(OpenPlan::InTab { argv, .. }) => {
+                        // `profile` names a configured profile (Recently closed reopens by it), so
+                        // an editor's name stays out of it.
+                        let mut spec = LaunchSpec::default();
+                        spec.command = argv;
+                        spec.cwd = LaunchCwd::FromTerminal(hover.term);
+                        self.send(ClientMsg::Launch {
+                            spec,
+                            place: LaunchPlace::NewTab,
+                        });
+                        return;
+                    }
+                    Some(OpenPlan::Detached { argv, .. }) => Open::Editor {
+                        argv,
+                        file: path.clone(),
+                    },
+                    Some(OpenPlan::Desktop) | None => Open::Path {
+                        path: path.clone(),
+                        kind: FileKind::Text,
+                    },
+                }
+            }
+            (
+                LinkTargetView::File { path, .. },
+                Some(
+                    kind @ (FileKind::Image | FileKind::Audio | FileKind::Video | FileKind::Folder),
+                ),
+            ) => Open::Path {
+                path: path.clone(),
+                kind,
+            },
+            // `Other`, a file never checked, a refused link, or a target a newer server names.
+            _ => return,
+        };
+        self.link_worker.send(Job::Open {
+            open,
+            origin: Origin::Link,
+        });
+    }
+
+    /// What the pill says for `hover`: for a text file the editor [`Self::text_plan`] picks, for
+    /// media the desktop's app.
     pub(super) fn hover_pill_text(&self, hover: &Hover) -> PillText {
         let kind = hover.facts.as_ref().map(|f| f.kind);
         let app_name = hover.app.as_ref().map(|a| a.name.as_str());
-        let editor = match (&hover.link.target, kind) {
-            (LinkTargetView::File { path, line, col }, Some(FileKind::Text)) => {
-                let env = EditorEnv {
-                    visual: self.editor_env.visual.as_deref(),
-                    editor: self.editor_env.editor.as_deref(),
-                    desktop_text_app: hover.app.as_ref().map(|a| a.id.as_str()),
-                };
-                let setting = editor_setting(&self.settings.links.editor);
-                match plan_open(setting, &env, path, *line, *col) {
-                    OpenPlan::InTab { name, .. } | OpenPlan::Detached { name, .. } => Some(name),
-                    OpenPlan::Desktop => None,
-                }
-            }
-            _ => None,
+        let editor = match self.text_plan(hover) {
+            Some(OpenPlan::InTab { name, .. } | OpenPlan::Detached { name, .. }) => Some(name),
+            Some(OpenPlan::Desktop) | None => None,
         };
         let opener = match (kind, editor.as_deref(), app_name) {
             (Some(FileKind::Text), Some(name), _) => Opener::Editor(name),

@@ -41,8 +41,6 @@ pub(crate) struct Hover {
 impl Hover {
     /// Whether viewport cell `cell` (`(col, row)`) of a grid `cols` wide is one of its cells.
     #[must_use]
-    // Read through `ClientApp::armed_link_at`, which Ctrl+click (the next step) uses.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn covers(&self, cell: (u16, u16), cols: u16) -> bool {
         self.cells.iter().any(|r| {
             r.cols_on_row(cell.1, cols)
@@ -359,6 +357,28 @@ fn shorten_home<'a>(path: &'a str, home: Option<&str>) -> std::borrow::Cow<'a, s
         Some(rest) if rest.starts_with('/') => format!("~{rest}").into(),
         _ => path.into(),
     }
+}
+
+/// The notice for a link that failed to open: "Couldn't open {target}: {error}", both escaped and
+/// shortened as the pill shows them, and a file's `home` shown as `~` (`path`: `target` is a file,
+/// not an address).
+#[must_use]
+pub(crate) fn open_failure_notice(
+    target: &str,
+    path: bool,
+    error: &str,
+    home: Option<&str>,
+) -> String {
+    let shown = if path {
+        shorten_home(target, home)
+    } else {
+        target.into()
+    };
+    let mut text = String::from("Couldn't open ");
+    push_shown(&mut text, &shown);
+    text.push_str(": ");
+    push_shown(&mut text, error);
+    text
 }
 
 /// What opens a file a link names, as the pill says it.

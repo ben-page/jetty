@@ -5,7 +5,9 @@
 //! edge in `drags`, the scratch terminal's bottom edge in `scratch`,
 //! scrollbar thumbs: a press on a pane's scrollbar lane is the bar's, see
 //! `scrollbar_view`), and the pointer's cell and Ctrl to the link under it
-//! (`links`; hovering changes nothing a program is told). The scratch
+//! (`links`; hovering changes nothing a program is told). A Ctrl+click on an
+//! armed link is Jetty's alone: it opens the link, and neither its press nor
+//! its release reaches the program or starts a selection. The scratch
 //! terminal, when shown, is the topmost pane.
 
 use egui::{Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
@@ -236,6 +238,9 @@ impl ClientApp {
         if let Some(btn) = button_number(button) {
             self.release_reported(usize::from(btn), None, mods);
         }
+        if button == PointerButton::Primary {
+            self.link_press = false;
+        }
         if !self.on_panes(pos, layer) {
             return;
         }
@@ -271,6 +276,19 @@ impl ClientApp {
         let Some(cell) = self.cell(term, pos) else {
             return;
         };
+        // Ctrl+click on an armed link opens it; Shift keeps its selection meaning. As for any click
+        // on a pane, select mode and a preedit end and the pane takes focus (above).
+        if button == PointerButton::Primary
+            && mods.ctrl
+            && !mods.shift
+            && let Some(hover) = self.armed_link_at(term, cell).cloned()
+        {
+            self.open_link(&hover);
+            self.link_press = true;
+            // It ends a click count, so the next click on this cell is a single click.
+            self.clicks = crate::input_router::ClickCounter::default();
+            return;
+        }
         if self.reporting(term, mods) {
             self.report(term, MouseKind::Press, btn, cell, mods);
             if let Some(slot) = self.reported.get_mut(usize::from(btn)) {
@@ -301,6 +319,10 @@ impl ClientApp {
     }
 
     fn release(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers) {
+        // The release of a Ctrl+click that opened a link is Jetty's too.
+        if button == PointerButton::Primary && std::mem::take(&mut self.link_press) {
+            return;
+        }
         if button == PointerButton::Primary {
             self.end_drags();
         }

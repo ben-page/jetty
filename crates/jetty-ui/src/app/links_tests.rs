@@ -2,18 +2,19 @@
 
 use std::sync::Arc;
 
-use egui::{CursorIcon, Modifiers, Pos2, Rect, vec2};
+use egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rect, vec2};
 use jetty_platform::DesktopApp;
 use jetty_preview::{FileFacts, FileKind};
 use jetty_protocol::{
-    ClientMsg, EncodedRow, LayoutNode, LinkTargetView, LinkView, MouseKind, MouseMode, Pos,
-    PosRange, ScreenView, ServerMsg, TabView, TermUpdate, WorkspaceView,
+    ClientMsg, EncodedRow, LaunchCwd, LaunchPlace, LaunchSpec, LayoutNode, LinkTargetView,
+    LinkView, MouseKind, MouseMode, Pos, PosRange, ScreenView, ServerMsg, TabView, TermUpdate,
+    WorkspaceView,
 };
 use jetty_render::{LinkLook, SelRange};
 
 use super::ClientApp;
 use super::link_worker::LinkWorker;
-use super::test_support::{AREA, CELL_PX, FakeDesktop, FakeFiles, term, term_view};
+use super::test_support::{AREA, CELL_PX, DesktopCall, FakeDesktop, FakeFiles, term, term_view};
 use crate::links::{Opener, PillText, pill_text};
 
 /// A workspace whose one tab shows terminal 1 alone.
@@ -645,4 +646,316 @@ fn a_hover_on_a_terminal_no_longer_drawn_is_dropped() {
     app.show(other);
     assert_eq!(grid_link(&mut app), None);
     assert!(app.links.hover().is_none(), "terminal 1 is not drawn");
+}
+
+// --- Ctrl+click opens ---
+
+/// The fake desktop's opening calls (`default_app` lookups left out).
+fn opened(desktop: &FakeDesktop) -> Vec<DesktopCall> {
+    desktop
+        .calls()
+        .into_iter()
+        .filter(|c| !matches!(c, DesktopCall::DefaultApp(_)))
+        .collect()
+}
+
+/// Terminal 1 with a worker over `files` and a recording desktop.
+fn app_with(files: &[(&str, Option<FileFacts>)]) -> (ClientApp, Arc<FakeFiles>, FakeDesktop) {
+    let mut app = app();
+    let files = FakeFiles::with(files);
+    let desktop = FakeDesktop::default();
+    app.link_worker = LinkWorker::inline(files.clone(), Arc::new(desktop.clone()));
+    (app, files, desktop)
+}
+
+/// The pointer at terminal 1's cell (3, 2), hovering `target` over row 2, columns 2..=10; a file is
+/// checked by the worker first.
+fn hovering(app: &mut ClientApp, target: LinkTargetView) {
+    app.move_to(at(app, 3, 2));
+    let (id, _) = one_request(app);
+    answer(app, id, Some(link(2, 2, 10, target)));
+    app.flush_worker();
+    assert!(app.links.hover().is_some(), "hovering");
+}
+
+/// A Ctrl+click at terminal 1's cell (`col`, `row`): the press and the release, then the worker's
+/// replies are applied.
+fn ctrl_click(app: &mut ClientApp, col: u16, row: u16) {
+    click_with(app, col, row, Modifiers::CTRL);
+}
+
+/// A primary click at terminal 1's cell (`col`, `row`) with `mods` held, then the worker's replies.
+fn click_with(app: &mut ClientApp, col: u16, row: u16, mods: Modifiers) {
+    let here = at(app, col, row);
+    app.press_button_with(here, PointerButton::Primary, mods);
+    app.release_with(here, PointerButton::Primary, mods);
+    app.flush_worker();
+}
+
+/// The mouse reports sent since the last call: (kind, col, row, mods).
+fn reports(sent: &[ClientMsg]) -> Vec<(MouseKind, u16, u16, u8)> {
+    sent.iter()
+        .filter_map(|m| match m {
+            ClientMsg::Mouse { event, .. } => Some((event.kind, event.col, event.row, event.mods)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The launches sent: (spec, place).
+fn launches(sent: &[ClientMsg]) -> Vec<(LaunchSpec, LaunchPlace)> {
+    sent.iter()
+        .filter_map(|m| match m {
+            ClientMsg::Launch { spec, place } => Some((spec.clone(), place.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn ctrl_click_on_a_url_opens_it() {
+    let (mut app, _, desktop) = app_with(&[]);
+    hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+    app.take_sent();
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        opened(&desktop),
+        [DesktopCall::Url("https://a.example/x".into())]
+    );
+    assert_eq!(app.notice, None);
+    assert!(app.selection.is_none(), "no selection started");
+}
+
+#[test]
+fn ctrl_click_on_a_text_file_launches_the_editor_in_a_tab() {
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, _, desktop) = app_with(&[("/r/src/pty.rs", Some(text))]);
+    app.editor_env.visual = Some("nvim".into());
+    hovering(&mut app, file_target("/r/src/pty.rs", Some(42)));
+    app.take_sent();
+    ctrl_click(&mut app, 5, 2);
+    let mut want = LaunchSpec::default();
+    want.command = vec!["nvim".into(), "+42".into(), "/r/src/pty.rs".into()];
+    want.cwd = LaunchCwd::FromTerminal(term(1));
+    assert_eq!(launches(&app.take_sent()), [(want, LaunchPlace::NewTab)]);
+    assert_eq!(opened(&desktop), [], "the tab runs it, not the desktop");
+}
+
+#[test]
+fn ctrl_click_on_a_gui_editor_or_no_editor_goes_through_the_worker() {
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, _, desktop) = app_with(&[("/r/a.rs", Some(text))]);
+    app.settings.links.editor = "gedit +{line} {file}".into();
+    hovering(&mut app, file_target("/r/a.rs", Some(3)));
+    app.take_sent();
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        opened(&desktop),
+        [DesktopCall::Spawn(vec![
+            "gedit".into(),
+            "+3".into(),
+            "/r/a.rs".into()
+        ])]
+    );
+    assert_eq!(launches(&app.take_sent()), []);
+
+    // No editor at all (auto, no $VISUAL or $EDITOR, no desktop text app): the desktop opener,
+    // as the pill says.
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, _, desktop) = app_with(&[("/r/a.rs", Some(text))]);
+    hovering(&mut app, file_target("/r/a.rs", Some(3)));
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(opened(&desktop), [DesktopCall::Path("/r/a.rs".into())]);
+}
+
+#[test]
+fn ctrl_click_on_media_opens_with_the_desktop() {
+    let folder = FileFacts {
+        kind: FileKind::Folder,
+        mime: None,
+    };
+    for (path, kind) in [
+        ("/m/a.png", Some(facts(FileKind::Image, "image/png"))),
+        ("/m/a.ogg", Some(facts(FileKind::Audio, "audio/ogg"))),
+        ("/m/a.mp4", Some(facts(FileKind::Video, "video/mp4"))),
+        ("/m/dir", Some(folder.clone())),
+    ] {
+        let (mut app, _, desktop) = app_with(&[(path, kind)]);
+        hovering(&mut app, file_target(path, None));
+        ctrl_click(&mut app, 5, 2);
+        assert_eq!(opened(&desktop), [DesktopCall::Path(path.into())], "{path}");
+        assert_eq!(app.notice, None);
+    }
+}
+
+#[test]
+fn ctrl_click_on_other_or_refused_does_nothing() {
+    let other = FileFacts {
+        kind: FileKind::Other,
+        mime: Some("application/x-executable".into()),
+    };
+    for target in [
+        file_target("/bin/x", None),
+        LinkTargetView::RefusedScheme("ssh".into()),
+        LinkTargetView::RefusedHost("box".into()),
+    ] {
+        let (mut app, _, desktop) = app_with(&[("/bin/x", Some(other.clone()))]);
+        app.terms.get_mut(&term(1)).expect("terminal 1").modes.mouse = MouseMode::Click;
+        hovering(&mut app, target.clone());
+        app.take_sent();
+        ctrl_click(&mut app, 5, 2);
+        assert_eq!(opened(&desktop), [], "{target:?}");
+        let sent = app.take_sent();
+        assert_eq!(launches(&sent), []);
+        assert_eq!(reports(&sent), [], "still Jetty's click: {target:?}");
+        assert_eq!(app.notice, None);
+    }
+}
+
+#[test]
+fn ctrl_click_on_a_link_is_not_reported() {
+    let (mut app, _, desktop) = app_with(&[]);
+    app.terms.get_mut(&term(1)).expect("terminal 1").modes.mouse = MouseMode::Drag;
+    hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+    app.take_sent();
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(reports(&app.take_sent()), [], "neither press nor release");
+    assert!(app.reported.iter().all(Option::is_none));
+    assert_eq!(opened(&desktop).len(), 1);
+    // A program's press whose release the window lost is released when the button is pressed
+    // again, as for any press; the Ctrl+click itself, press and release, stays Jetty's.
+    app.reported[0] = Some(super::ReportedPress {
+        term: term(1),
+        button: 0,
+        cell: (3, 1),
+    });
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        reports(&app.take_sent()),
+        [(MouseKind::Release, 3, 1, 4)],
+        "only the lost press's release, with the Ctrl held then"
+    );
+    assert!(app.reported.iter().all(Option::is_none));
+    // The next plain click is reported as ever.
+    click_with(&mut app, 5, 2, Modifiers::NONE);
+    let sent = app.take_sent();
+    assert_eq!(
+        reports(&sent),
+        [(MouseKind::Press, 5, 2, 0), (MouseKind::Release, 5, 2, 0)]
+    );
+}
+
+#[test]
+fn ctrl_click_off_a_link_is_reported() {
+    let (mut app, _, desktop) = app_with(&[]);
+    app.terms.get_mut(&term(1)).expect("terminal 1").modes.mouse = MouseMode::Drag;
+    hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+    // Off the link: the pointer leaves it, and its cell has no link.
+    app.move_to(at(&app, 20, 2));
+    let (id, _) = one_request(&app);
+    answer(&mut app, id, None);
+    app.take_sent();
+    ctrl_click(&mut app, 20, 2);
+    let ctrl = 4;
+    assert_eq!(
+        reports(&app.take_sent()),
+        [
+            (MouseKind::Press, 20, 2, ctrl),
+            (MouseKind::Release, 20, 2, ctrl)
+        ]
+    );
+    assert_eq!(opened(&desktop), []);
+}
+
+#[test]
+fn shift_click_is_unchanged() {
+    for mods in [Modifiers::SHIFT, Modifiers::SHIFT | Modifiers::CTRL] {
+        let (mut app, _, desktop) = app_with(&[]);
+        app.terms.get_mut(&term(1)).expect("terminal 1").modes.mouse = MouseMode::Drag;
+        hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+        app.take_sent();
+        let here = at(&app, 5, 2);
+        app.press_button_with(here, PointerButton::Primary, mods);
+        assert!(app.selection.is_some(), "a selection starts: {mods:?}");
+        assert_eq!(app.sel_drag, Some(term(1)));
+        app.release_with(here, PointerButton::Primary, mods);
+        app.flush_worker();
+        assert_eq!(reports(&app.take_sent()), [], "{mods:?}");
+        assert_eq!(opened(&desktop), [], "{mods:?}");
+    }
+}
+
+#[test]
+fn a_failed_open_shows_a_notice() {
+    let (mut app, _, desktop) = app_with(&[]);
+    *desktop.fail.lock().expect("fail lock") = Some("no browser".into());
+    hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        app.notice.map(|(text, _)| text),
+        Some("Couldn't open https://a.example/x: no browser".into())
+    );
+}
+
+#[test]
+fn a_file_deleted_after_the_hover_shows_a_notice() {
+    let png = facts(FileKind::Image, "image/png");
+    let (mut app, files, desktop) = app_with(&[("/home/u/a.png", Some(png))]);
+    app.home = Some("/home/u".into());
+    hovering(&mut app, file_target("/home/u/a.png", None));
+    files.set("/home/u/a.png", None);
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(opened(&desktop), [], "never handed to the opener");
+    assert_eq!(
+        app.notice.map(|(text, _)| text),
+        Some("Couldn't open ~/a.png: it is no longer there".into())
+    );
+}
+
+#[test]
+fn a_file_that_changed_kind_after_the_hover_is_not_opened() {
+    let png = facts(FileKind::Image, "image/png");
+    let (mut app, files, desktop) = app_with(&[("/p/a.png", Some(png))]);
+    hovering(&mut app, file_target("/p/a.png", None));
+    let other = FileFacts {
+        kind: FileKind::Other,
+        mime: None,
+    };
+    files.set("/p/a.png", Some(other));
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(opened(&desktop), []);
+    assert_eq!(
+        app.notice.map(|(text, _)| text),
+        Some("Couldn't open /p/a.png: it changed since Jetty checked it".into())
+    );
+}
+
+#[test]
+fn the_failure_notice_escapes_what_it_shows() {
+    let (mut app, _, desktop) = app_with(&[]);
+    *desktop.fail.lock().expect("fail lock") = Some("bad\u{1b}[2J".into());
+    hovering(
+        &mut app,
+        LinkTargetView::Url("https://a.example/\u{202e}x".into()),
+    );
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        app.notice.map(|(text, _)| text),
+        Some("Couldn't open https://a.example/\u{fffd}x: bad\u{fffd}[2J".into())
+    );
+}
+
+#[test]
+fn a_ctrl_click_on_a_link_ends_a_click_count() {
+    let (mut app, _, _) = app_with(&[]);
+    let t = next(&app);
+    // A click on the link's cell just before.
+    assert_eq!(app.clicks.press(t, p(5, 2)), 1);
+    hovering(&mut app, LinkTargetView::Url("https://a.example/x".into()));
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        app.clicks.press(t, p(5, 2)),
+        1,
+        "the next click there is a single click"
+    );
 }

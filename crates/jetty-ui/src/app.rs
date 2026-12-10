@@ -40,7 +40,8 @@
 //! highlights and the overlay),
 //! `select_mode` (keyboard select-and-copy: its keys, cursor and hint), `links`
 //! (the link under the pointer: its requests, underline, hand pointer and pill),
-//! `link_worker` (the thread that checks a link's file and asks the desktop),
+//! `link_worker` (the thread that checks a link's file, asks the desktop and
+//! opens links and the user guides),
 //! and in tests only `test_support` (a `ClientApp` without a window, for routing
 //! tests), `pointer_tests`, `ime_tests`, `activity_tests` and `links_tests`.
 
@@ -239,7 +240,8 @@ pub struct AppOptions {
     /// Move Tab to New Window or a tab dropped outside every window).
     pub open_window: OpenWindow,
     /// Opens addresses, files and programs on the desktop (Help › User Guides;
-    /// opened links); the UI spawns no process itself.
+    /// opened links), on the window's link worker; the UI thread spawns no
+    /// process itself.
     pub desktop: Arc<dyn Desktop>,
     /// `$VISUAL` and `$EDITOR`, for opening a link's file in an editor.
     pub editor_env: EditorVars,
@@ -599,7 +601,6 @@ pub struct ClientApp {
     /// The session variables every attach of this window sends ([`AppOptions::env`]).
     client_env: ClientEnv,
     open_window: OpenWindow,
-    desktop: Arc<dyn Desktop>,
     /// `$VISUAL` and `$EDITOR`, read once at start; they name the editor a link's file opens in.
     editor_env: EditorVars,
     /// The link under the pointer (see `crate::links`).
@@ -608,6 +609,9 @@ pub struct ClientApp {
     link_worker: link_worker::LinkWorker,
     /// The armed link's pill, as last laid out.
     link_pill: Option<links::PillCache>,
+    /// A Ctrl+click opened a link: its primary release is Jetty's too, never reported or ending a
+    /// selection.
+    link_press: bool,
     link: Link,
     /// The latency trace's arrival stamps, shared with every connection's
     /// reader.
@@ -896,14 +900,14 @@ impl ClientApp {
             frame_trace,
             paint_stamp,
             open_window: opts.open_window,
-            link_worker: link_worker::LinkWorker::spawn(opts.files, Arc::clone(&opts.desktop), {
+            link_worker: link_worker::LinkWorker::spawn(opts.files, opts.desktop, {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             }),
-            desktop: opts.desktop,
             editor_env: opts.editor_env,
             links: crate::links::LinkState::default(),
             link_pill: None,
+            link_press: false,
             link,
             chrome,
             tab_style: s.tabs.style,

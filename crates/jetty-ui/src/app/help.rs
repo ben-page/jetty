@@ -1,12 +1,14 @@
 //! The Help menu: the shortcut list and About dialogs, and opening the user
-//! guides through the injected [`Desktop`](jetty_platform::Desktop).
+//! guides through the injected [`Desktop`](jetty_platform::Desktop), on the
+//! link worker.
 
-use std::io;
+use std::fmt::Display;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, Grid, Key, RichText, Stroke, TextureHandle, Ui, vec2};
 
 use super::dialog_frame::{NARROW, WIDE, dialog};
+use super::link_worker::{Job, Open, Origin};
 use super::{ClientApp, Dialog};
 use crate::help::{REPOSITORY_URL, ShortcutKeys, USER_GUIDES_URL, about_lines, shortcut_rows};
 use crate::icon::icon_image;
@@ -29,26 +31,29 @@ impl ClientApp {
         ))
     }
 
-    /// Help › User Guides: opens them in the browser; a failure shows where
-    /// they are instead.
+    /// Help › User Guides: opens them in the browser, on the link worker; a
+    /// failure (its reply, [`Self::user_guides_failed`]) shows where they are
+    /// instead.
     pub(super) fn open_user_guides(&mut self) {
         // Help opens guides over https only, whatever the desktop opener also accepts.
-        let opened = if USER_GUIDES_URL.starts_with("https://") {
-            self.desktop.open_url(USER_GUIDES_URL)
+        if USER_GUIDES_URL.starts_with("https://") {
+            self.link_worker.send(Job::Open {
+                open: Open::Url(USER_GUIDES_URL.to_owned()),
+                origin: Origin::UserGuides,
+            });
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the guides address is not https",
-            ))
-        };
-        if let Err(e) = opened {
-            self.show_notice(guides_failure_notice(&e));
+            self.user_guides_failed(&"the guides address is not https");
         }
+    }
+
+    /// The user guides did not open, for `error`: says where they are.
+    pub(super) fn user_guides_failed(&mut self, error: &dyn Display) {
+        self.show_notice(guides_failure_notice(error));
     }
 }
 
 /// The notice for a failed Help › User Guides.
-fn guides_failure_notice(e: &io::Error) -> String {
+fn guides_failure_notice(e: &dyn Display) -> String {
     format!("Could not open the user guides: {e}. They are at {USER_GUIDES_URL}.")
 }
 
@@ -169,9 +174,11 @@ mod tests {
     use egui::{FullOutput, Shape};
 
     use super::*;
+    use std::io;
     use std::sync::Arc;
 
-    use crate::app::test_support::{AREA, DesktopCall, FakeDesktop};
+    use crate::app::link_worker::LinkWorker;
+    use crate::app::test_support::{AREA, DesktopCall, FakeDesktop, FakeFiles};
 
     #[test]
     fn a_failed_open_names_the_error_and_the_address() {
@@ -186,8 +193,10 @@ mod tests {
     fn user_guides_open_the_https_address_through_the_desktop() {
         let mut app = ClientApp::for_test();
         let desktop = FakeDesktop::default();
-        app.desktop = Arc::new(desktop.clone());
+        app.link_worker = LinkWorker::inline(FakeFiles::with(&[]), Arc::new(desktop.clone()));
         app.open_user_guides();
+        app.flush_worker();
+        assert_eq!(app.notice, None);
         assert_eq!(
             desktop.calls(),
             [DesktopCall::Url(USER_GUIDES_URL.to_owned())]
@@ -200,8 +209,10 @@ mod tests {
         let mut app = ClientApp::for_test();
         let desktop = FakeDesktop::default();
         *desktop.fail.lock().expect("fail lock") = Some("no xdg-open".to_owned());
-        app.desktop = Arc::new(desktop);
+        app.link_worker = LinkWorker::inline(FakeFiles::with(&[]), Arc::new(desktop));
         app.open_user_guides();
+        assert_eq!(app.notice, None, "the worker's reply brings the failure");
+        app.flush_worker();
         let e = io::Error::new(io::ErrorKind::NotFound, "no xdg-open");
         assert_eq!(
             app.notice.map(|(text, _)| text),

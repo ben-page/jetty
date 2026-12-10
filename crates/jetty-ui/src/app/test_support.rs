@@ -44,7 +44,8 @@
 //! time, which must stay ahead of it.
 //!
 //! [`ClientApp::hover_with`] runs a frame with modifiers held (Ctrl arms a
-//! link) and returns the cursor it set. The link worker runs inline over a
+//! link) and returns the cursor it set; [`ClientApp::press_with`] and
+//! [`ClientApp::release_with`] press and release with modifiers held. The link worker runs inline over a
 //! [`FakeFiles`] that knows no file; [`ClientApp::flush_worker`] applies its
 //! ready replies.
 //!
@@ -194,6 +195,13 @@ impl FakeFiles {
             ),
             calls: Mutex::new(0),
         })
+    }
+
+    /// Makes `path` answer `facts` from now on (a file written, changed or deleted).
+    pub(super) fn set(&self, path: &str, facts: Option<FileFacts>) {
+        let mut table = self.table.lock().expect("table lock");
+        table.retain(|(p, _)| p != path);
+        table.push((path.to_owned(), facts));
     }
 
     /// How many times `facts` was called.
@@ -389,7 +397,6 @@ impl ClientApp {
             open_window: Arc::new(|_| Ok(())),
             search: crate::search::SearchSlot::default(),
             select: None,
-            desktop: Arc::new(FakeDesktop::default()),
             editor_env: super::EditorVars::default(),
             links: crate::links::LinkState::default(),
             link_worker: super::link_worker::LinkWorker::inline(
@@ -397,6 +404,7 @@ impl ClientApp {
                 Arc::new(FakeDesktop::default()),
             ),
             link_pill: None,
+            link_press: false,
             link: Link::Failed(String::new()),
             new_shortcuts: NewShortcuts::new(&bindings),
             bindings,
@@ -573,6 +581,32 @@ impl ClientApp {
             pressed: true,
             modifiers,
         }]);
+    }
+
+    /// A press of `button` at `pos` with `mods` held (from this frame on, as in egui).
+    pub(super) fn press_button_with(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers) {
+        self.feed(vec![
+            Event::ModifiersChanged(mods),
+            Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                modifiers: mods,
+            },
+        ]);
+    }
+
+    /// A release of `button` at `pos` with `mods` held.
+    pub(super) fn release_with(&mut self, pos: Pos2, button: PointerButton, mods: Modifiers) {
+        self.feed(vec![
+            Event::ModifiersChanged(mods),
+            Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                modifiers: mods,
+            },
+        ]);
     }
 
     /// A primary press at `pos`.
