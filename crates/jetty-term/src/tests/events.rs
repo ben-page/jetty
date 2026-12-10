@@ -1,10 +1,16 @@
 //! OSC 7, shell marks (133/633), titles and the bell.
 
+use std::fmt::Write as _;
+use std::time::Instant;
+
 use jetty_core::{MAX_COMMAND_LEN, MarkKind, ShellMark};
 use jetty_protocol::MAX_TITLE;
 
-use super::{feed, feed_bytes, term};
-use crate::{TermEvent, sanitize_title};
+use super::{fed, feed, feed_bytes, term};
+use crate::{
+    EventBatch, MAX_BATCH_NOTIFICATIONS, MAX_BATCH_REPLY_BYTES, MAX_BATCH_SHELL_MARKS,
+    MAX_BATCH_STATUS_REPORTS, TermEvent, TermState, sanitize_title,
+};
 
 #[test]
 fn osc7_sets_cwd() {
@@ -32,11 +38,11 @@ fn osc7_among_csi_and_split_after_esc() {
     let mut t = term();
     // SGR noise, then an OSC 7 whose introducer is split between ESC and ']'.
     assert_eq!(feed(&mut t, "\x1b[31mred\x1b[0m \x1b"), Vec::new());
-    let ev = feed(&mut t, "]7;file:///a\x07\x1b[1mb\x1b\x1b]7;file:///b\x07");
-    assert_eq!(
-        ev,
-        vec![TermEvent::Cwd("/a".into()), TermEvent::Cwd("/b".into())]
-    );
+    // One batch keeps only its latest cwd, so the two OSC 7s come in two feeds.
+    let ev = feed(&mut t, "]7;file:///a\x07\x1b[1mb\x1b");
+    assert_eq!(ev, vec![TermEvent::Cwd("/a".into())]);
+    let ev = feed(&mut t, "\x1b]7;file:///b\x07");
+    assert_eq!(ev, vec![TermEvent::Cwd("/b".into())]);
     // An ESC that ends a feed and turns out to start a CSI is not an OSC.
     assert_eq!(feed(&mut t, "x\x1b"), Vec::new());
     assert_eq!(feed(&mut t, "[0m]7;file:///c\x1b\\"), Vec::new());
@@ -232,7 +238,8 @@ fn reset_title_and_bell() {
     assert!(!feed(&mut t, "\x1bc").contains(&TermEvent::ResetTitle));
 }
 
-fn policy_oscs() -> (String, Vec<TermEvent>) {
+/// Input with every policy OSC, the events it gives and its reply bytes.
+fn policy_oscs() -> (String, Vec<TermEvent>, Vec<u8>) {
     use jetty_core::{NotifySource, ReportState, StatusReport, TerminalNotification};
 
     use crate::program_status::CAPABILITY_REPLY;
@@ -250,7 +257,7 @@ fn policy_oscs() -> (String, Vec<TermEvent>) {
                  \x1b]7501;?\x1b\\\x1b[c\
                  \x1b]99;i=1:d=0;T\x1b\\\x1b]99;i=1:p=body;B\x1b\\\
                  \x1b]777;notify;T;B\x07";
-    let want = vec![
+    let events = vec![
         TermEvent::Cwd("/a".into()),
         mark(MarkKind::CommandLine("ls".into()), Some("n")),
         mark(MarkKind::CommandStart, Some("n")),
@@ -264,35 +271,250 @@ fn policy_oscs() -> (String, Vec<TermEvent>) {
             title: None,
             msg: None,
         }),
-        TermEvent::PtyWrite(CAPABILITY_REPLY.to_vec()),
-        TermEvent::PtyWrite(b"\x1b[?62;22c".to_vec()),
         notification(NotifySource::Osc99),
         notification(NotifySource::Osc777),
     ];
-    (input.to_owned(), want)
+    let replies = [CAPABILITY_REPLY, b"\x1b[?62;22c"].concat();
+    (input.to_owned(), events, replies)
+}
+
+/// The events and replies of feeding `parts` one batch each, concatenated.
+fn feed_parts(t: &mut TermState, parts: &[&str]) -> (Vec<TermEvent>, Vec<u8>) {
+    let mut events = Vec::new();
+    let mut replies = Vec::new();
+    for part in parts {
+        let b = fed(t, part.as_bytes(), Instant::now());
+        events.extend_from_slice(b.events());
+        replies.extend_from_slice(b.replies());
+    }
+    (events, replies)
 }
 
 #[test]
 fn every_policy_osc_survives_a_split_at_every_offset() {
-    let (full, want) = policy_oscs();
-    assert_eq!(feed(&mut term(), &full), want, "one feed");
+    let (full, events, replies) = policy_oscs();
+    let want = (events, replies);
+    assert_eq!(feed_parts(&mut term(), &[&full]), want, "one feed");
     for at in 0..=full.len() {
-        let mut t = term();
-        let mut ev = feed(&mut t, &full[..at]);
-        ev.extend(feed(&mut t, &full[at..]));
-        assert_eq!(ev, want, "split at {at}");
+        let got = feed_parts(&mut term(), &[&full[..at], &full[at..]]);
+        assert_eq!(got, want, "split at {at}");
     }
 }
 
 #[test]
 fn osc_events_come_in_byte_order_with_replies() {
-    let mut t = term();
+    // Events keep the byte order among themselves, and replies keep the order of their queries.
+    let b = fed(
+        &mut term(),
+        b"\x1b]7;file:///a\x1b\\\x1b[5n\x1b]133;A\x07\x1b[c\x1b]2;t\x07\x1b[6n",
+        Instant::now(),
+    );
     assert_eq!(
-        feed(&mut t, "\x1b]7;file:///a\x1b\\\x1b[5n\x1b]133;A\x07"),
-        vec![
+        b.events(),
+        [
             TermEvent::Cwd("/a".into()),
-            TermEvent::PtyWrite(b"\x1b[0n".to_vec()),
             mark(MarkKind::PromptStart, None),
+            TermEvent::Title("t".into()),
         ]
     );
+    assert_eq!(b.replies(), b"\x1b[0n\x1b[?62;22c\x1b[1;1R");
+}
+
+/// One batch of `input`.
+fn batch_of(input: &[u8]) -> EventBatch {
+    fed(&mut term(), input, Instant::now())
+}
+
+#[test]
+fn a_megabyte_of_bells_is_one_bell() {
+    let b = batch_of(&vec![0x07; 1024 * 1024]);
+    assert_eq!(
+        (b.events().len(), b.events().first()),
+        (1, Some(&TermEvent::Bell)),
+        "events"
+    );
+    assert_eq!(b.dropped(), 1024 * 1024 - 1);
+}
+
+#[test]
+fn only_the_latest_title_and_cwd_survive() {
+    let b = batch_of(
+        b"\x1b]2;one\x07\x1b]7;file:///a\x07\x1b]133;A\x07\x1b]2;two\x07\
+          \x1b]7;file:///b\x07\x07\x1b]2;three\x07",
+    );
+    assert_eq!(
+        b.events(),
+        [
+            mark(MarkKind::PromptStart, None),
+            TermEvent::Cwd("/b".into()),
+            TermEvent::Bell,
+            TermEvent::Title("three".into()),
+        ]
+    );
+    assert_eq!(b.dropped(), 3);
+    // A title followed by a reset leaves only the reset, and the other way round.
+    let reset = batch_of(b"\x1b]2;x\x07\x1b]2;\x07");
+    assert_eq!(reset.events(), [TermEvent::ResetTitle]);
+    let title = batch_of(b"\x1b]2;\x07\x1b]2;y\x07");
+    assert_eq!(title.events(), [TermEvent::Title("y".into())]);
+}
+
+fn report(progress: u8) -> TermEvent {
+    TermEvent::ProgramStatus(jetty_core::StatusReport {
+        state: jetty_core::ReportState::Working,
+        id: None,
+        kind: None,
+        progress: Some(progress),
+        app: None,
+        title: None,
+        msg: None,
+    })
+}
+
+fn osc9(body: &str) -> TermEvent {
+    TermEvent::Notification(
+        jetty_core::TerminalNotification::new(
+            jetty_core::NotifySource::Osc9,
+            None,
+            body,
+            None,
+            None,
+        )
+        .expect("a plain body makes a notification"),
+    )
+}
+
+#[test]
+fn marks_reports_and_notifications_keep_the_newest() {
+    let mut input = String::new();
+    let mut all = Vec::new();
+    for i in 0..100u8 {
+        write!(
+            input,
+            "\x1b]133;D;{i}\x07\x1b]7501;state=working:progress={i}\x07"
+        )
+        .expect("a String takes any text");
+        all.push(mark(
+            MarkKind::CommandEnd {
+                exit: Some(i32::from(i)),
+            },
+            None,
+        ));
+        all.push(report(i));
+        if i < 30 {
+            write!(input, "\x1b]9;n{i}\x07").expect("a String takes any text");
+            all.push(osc9(&format!("n{i}")));
+        }
+    }
+    let b = batch_of(input.as_bytes());
+    // The newest of each kind, in the byte order of what caused them.
+    let mut marks = 0;
+    let mut reports = 0;
+    let mut notes = 0;
+    let mut want: Vec<TermEvent> = all
+        .into_iter()
+        .rev()
+        .filter(|e| {
+            let (seen, cap) = match e {
+                TermEvent::Shell(_) => (&mut marks, MAX_BATCH_SHELL_MARKS),
+                TermEvent::ProgramStatus(_) => (&mut reports, MAX_BATCH_STATUS_REPORTS),
+                _ => (&mut notes, MAX_BATCH_NOTIFICATIONS),
+            };
+            *seen += 1;
+            *seen <= cap
+        })
+        .collect();
+    want.reverse();
+    assert_eq!(
+        (
+            MAX_BATCH_SHELL_MARKS,
+            MAX_BATCH_STATUS_REPORTS,
+            MAX_BATCH_NOTIFICATIONS
+        ),
+        (64, 64, 16)
+    );
+    assert_eq!(b.events().len(), 64 + 64 + 16);
+    assert_eq!(b.events(), want);
+    assert_eq!(b.dropped(), 36 + 36 + 14);
+}
+
+#[test]
+fn command_lines_at_the_cap_in_every_mark_keep_the_newest_marks() {
+    let line = |i: usize| format!("{i:04}{}", "A".repeat(MAX_COMMAND_LEN - 4));
+    let mut input = String::new();
+    for i in 0..70 {
+        write!(input, "\x1b]633;E;{};n\x07", line(i)).expect("a String takes any text");
+    }
+    let b = batch_of(input.as_bytes());
+    let want: Vec<TermEvent> = (6..70)
+        .map(|i| mark(MarkKind::CommandLine(line(i)), Some("n")))
+        .collect();
+    assert_eq!(b.events(), want);
+}
+
+const DA1: &[u8] = b"\x1b[?62;22c";
+
+#[test]
+fn replies_stop_at_the_budget_and_are_never_cut() {
+    assert_eq!(MAX_BATCH_REPLY_BYTES, 16 * 1024);
+    // 2000 answers of 9 bytes: 1820 fit (16380 bytes), the rest are dropped whole.
+    let b = batch_of(&b"\x1b[c".repeat(2000));
+    assert_eq!(b.replies().len(), 1820 * DA1.len());
+    assert_eq!(b.replies(), DA1.repeat(1820));
+    assert_eq!(b.dropped(), 180);
+
+    // Exactly the budget is kept.
+    let exact = [b"\x1b[c".repeat(1816), b"\x1b[5n".repeat(10)].concat();
+    let b = batch_of(&exact);
+    assert_eq!(b.replies().len(), MAX_BATCH_REPLY_BYTES);
+    assert_eq!(b.dropped(), 0);
+
+    // An answer that would cross the budget by one byte is dropped, and so is every later
+    // one, even one that would still fit.
+    let full = [b"\x1b[c".repeat(1816), b"\x1b[5n".repeat(8)].concat();
+    assert_eq!(1816 * 9 + 8 * 4 + DA1.len(), MAX_BATCH_REPLY_BYTES + 1);
+    let b = batch_of(&[full.as_slice(), b"\x1b[c\x1b[5n"].concat());
+    assert_eq!(b.replies().len(), MAX_BATCH_REPLY_BYTES - DA1.len() + 1);
+    assert!(b.replies().ends_with(b"\x1b[0n"));
+    assert_eq!(b.dropped(), 2);
+}
+
+#[test]
+fn the_status_query_answer_counts_as_a_reply() {
+    use crate::program_status::CAPABILITY_REPLY;
+
+    // 1820 answers leave 4 bytes, too few for the status answer.
+    let b = batch_of(&[b"\x1b[c".repeat(1820).as_slice(), b"\x1b]7501;?\x07"].concat());
+    assert!(CAPABILITY_REPLY.len() > MAX_BATCH_REPLY_BYTES - 1820 * DA1.len());
+    assert_eq!(b.replies(), DA1.repeat(1820));
+    assert_eq!(b.dropped(), 1);
+}
+
+#[test]
+fn clearing_the_batch_restores_the_budgets() {
+    let mut t = term();
+    let mut b = EventBatch::new();
+    let flood = [
+        b"\x07\x07".as_slice(),
+        &b"\x1b]133;A\x07".repeat(40),
+        &b"\x1b[c".repeat(1000),
+    ]
+    .concat();
+    // The bounds hold across every feed into one batch.
+    for _ in 0..2 {
+        t.feed(&flood, Instant::now(), &mut b);
+    }
+    assert_eq!(b.events().len(), 1 + MAX_BATCH_SHELL_MARKS);
+    assert_eq!(b.replies().len(), 1820 * DA1.len());
+    assert!(b.dropped() > 0);
+
+    b.clear();
+    assert_eq!(
+        (b.events(), b.replies(), b.dropped()),
+        (&[][..], &[][..], 0)
+    );
+    t.feed(&flood, Instant::now(), &mut b);
+    assert_eq!(b.events().len(), 1 + 40);
+    assert_eq!(b.replies(), DA1.repeat(1000));
+    assert_eq!(b.dropped(), 1);
 }

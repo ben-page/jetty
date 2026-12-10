@@ -1,5 +1,7 @@
 //! OSC 7501 program status and OSC 9/99/777 notifications.
 
+use std::time::Instant;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
@@ -8,7 +10,7 @@ use jetty_core::{
     StatusReport, TerminalNotification, Urgency,
 };
 
-use super::{feed, feed_bytes, screen_text, term, writes};
+use super::{fed, feed, feed_bytes, screen_text, term, writes};
 use crate::TermEvent;
 
 const STATUS_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
@@ -139,43 +141,40 @@ fn program_status_rejects_control_chars_and_oversize() {
 #[test]
 fn program_status_query_gets_reply() {
     let mut t = term();
-    let ev = feed(&mut t, &osc("7501;?"));
-    assert_eq!(ev, vec![TermEvent::PtyWrite(STATUS_REPLY.to_vec())]);
-    let ev = feed(&mut t, "ab\x1b]7501;?\x07cd");
-    assert_eq!(ev, vec![TermEvent::PtyWrite(STATUS_REPLY.to_vec())]);
+    assert_eq!(writes(&mut t, &osc("7501;?")), STATUS_REPLY);
+    let b = fed(&mut t, b"ab\x1b]7501;?\x07cd", Instant::now());
+    assert_eq!((b.events(), b.replies()), (&[][..], STATUS_REPLY));
     // Splitting the parse at the query loses no text.
     assert_eq!(screen_text(&t, 20, 5).lines().next(), Some("abcd"));
 }
 
 #[test]
 fn program_status_query_reply_precedes_da_reply() {
-    let check = |ev: &[TermEvent]| {
-        let w = writes(ev);
-        assert_eq!(w.len(), 2, "{ev:?}");
-        assert_eq!(w[0], STATUS_REPLY);
-        assert!(w[1].starts_with(b"\x1b[?"), "{ev:?}");
+    let check = |w: &[u8]| {
+        let rest = w.strip_prefix(STATUS_REPLY);
+        assert!(rest.is_some_and(|r| r.starts_with(b"\x1b[?")), "{w:?}");
     };
     let mut t = term();
-    check(&feed(&mut t, "\x1b]7501;?\x1b\\\x1b[c"));
+    check(&writes(&mut t, "\x1b]7501;?\x1b\\\x1b[c"));
 
     // Split mid-OSC: the query completes in the second feed.
     let mut t = term();
-    let mut ev = feed(&mut t, "\x1b]75");
-    ev.extend(feed(&mut t, "01;?\x1b\\\x1b[c"));
-    check(&ev);
+    let mut w = writes(&mut t, "\x1b]75");
+    w.extend(writes(&mut t, "01;?\x1b\\\x1b[c"));
+    check(&w);
 
     // Split inside the terminator.
     let mut t = term();
-    let mut ev = feed(&mut t, "\x1b]7501;?\x1b");
-    ev.extend(feed(&mut t, "\\\x1b[c"));
-    check(&ev);
+    let mut w = writes(&mut t, "\x1b]7501;?\x1b");
+    w.extend(writes(&mut t, "\\\x1b[c"));
+    check(&w);
 
     // DA first, then the query: replies keep the query order.
-    let mut t = term();
-    let w = writes(&feed(&mut t, "\x1b[c\x1b]7501;?\x07"));
-    assert_eq!(w.len(), 2);
-    assert!(w[0].starts_with(b"\x1b[?"));
-    assert_eq!(w[1], STATUS_REPLY);
+    let w = writes(&mut term(), "\x1b[c\x1b]7501;?\x07");
+    assert!(
+        w.starts_with(b"\x1b[?") && w.ends_with(STATUS_REPLY),
+        "{w:?}"
+    );
 }
 
 fn notification(source: NotifySource, title: Option<&str>, body: &str) -> TerminalNotification {

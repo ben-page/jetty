@@ -520,6 +520,7 @@ mod tests {
     use crossbeam_channel::bounded;
     use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
     use jetty_protocol::FrameReader;
+    use jetty_term::EventBatch;
 
     fn scratch() -> Scratch {
         Scratch {
@@ -539,7 +540,9 @@ mod tests {
         let (mut full, mut seen) = (false, 0);
         // Whatever a new terminal starts with is taken.
         let _ = snapshot(state.lock(), t, (&mut full, &mut seen, true), 1, &mut s);
-        state.lock().feed(b"hi", Instant::now(), &mut Vec::new());
+        state
+            .lock()
+            .feed(b"hi", Instant::now(), &mut EventBatch::new());
 
         // A session that is not the consumer: every row, damage left alone.
         let u =
@@ -573,7 +576,7 @@ mod tests {
         );
         state
             .lock()
-            .feed(b"ab\x1b[?2026hX", at(3000), &mut Vec::new());
+            .feed(b"ab\x1b[?2026hX", at(3000), &mut EventBatch::new());
         assert!(
             snapshot(state.lock(), t, (&mut full, &mut seen, false), 2, &mut s).is_none(),
             "held: the second session keeps its frame"
@@ -581,7 +584,7 @@ mod tests {
         // The hold expires at a feed whose bytes end it and begin another.
         state
             .lock()
-            .feed(b"\x1b[?2026lY\x1b[?2026h", at(4500), &mut Vec::new());
+            .feed(b"\x1b[?2026lY\x1b[?2026h", at(4500), &mut EventBatch::new());
         assert!(
             state
                 .lock()

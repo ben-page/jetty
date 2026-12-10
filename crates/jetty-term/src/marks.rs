@@ -10,16 +10,15 @@ use crate::term::TermEvent;
 /// byte (`\xHH`), plus room for the mark's other fields. A larger mark is dropped.
 const MAX_MARK_BYTES: usize = 4 * MAX_COMMAND_LEN + 1024;
 
-/// Pushes the [`TermEvent::Shell`]s `mark` stands for: none for an unknown kind, a malformed `E`
-/// or an oversized mark. A `C` with a decodable `cmdline_url` pushes the command line first.
-/// The protocol is ignored: 633 aliases 133.
-pub(crate) fn push_shell_marks(mark: &EngineMark, out: &mut Vec<TermEvent>) {
+/// Gives `push` the [`TermEvent::Shell`]s `mark` stands for: none for an unknown kind, a
+/// malformed `E` or an oversized mark. A `C` with a decodable `cmdline_url` gives the command
+/// line first. The protocol is ignored: 633 aliases 133.
+pub(crate) fn push_shell_marks(mark: &EngineMark, mut push: impl FnMut(TermEvent)) {
     let size: usize = mark.fields.iter().map(Vec::len).sum();
     if size > MAX_MARK_BYTES {
         return;
     }
-    let mut send =
-        |kind, nonce: Option<String>| out.push(TermEvent::Shell(ShellMark { kind, nonce }));
+    let mut send = |kind, nonce: Option<String>| push(TermEvent::Shell(ShellMark { kind, nonce }));
     if mark.kind == b'E' {
         // `E;<escaped>[;<nonce>]`; the escaping hides `;` so the split is safe.
         let Some(text) = mark.fields.first().and_then(|f| unescape_command(f)) else {
@@ -111,7 +110,7 @@ mod tests {
 
     fn marks(mark: &EngineMark) -> Vec<TermEvent> {
         let mut out = Vec::new();
-        push_shell_marks(mark, &mut out);
+        push_shell_marks(mark, |e| out.push(e));
         out
     }
 

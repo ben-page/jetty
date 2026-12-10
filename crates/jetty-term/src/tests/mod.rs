@@ -4,21 +4,27 @@ use std::time::Instant;
 
 use jetty_protocol::{RowBuilder, decode_row};
 
-use crate::{RawRows, TermEvent, TermState, encode_rows};
+use crate::{EventBatch, RawRows, TermEvent, TermState, encode_rows};
 
 pub(super) fn term() -> TermState {
     TermState::new(20, 5, 1000)
 }
 
+/// The events of feeding `s` as one batch.
 pub(super) fn feed(t: &mut TermState, s: &str) -> Vec<TermEvent> {
     feed_at(t, s, Instant::now())
 }
 
-/// Feeds `s` at the instant `now`.
+/// The events of feeding `s` as one batch at the instant `now`.
 pub(super) fn feed_at(t: &mut TermState, s: &str, now: Instant) -> Vec<TermEvent> {
-    let mut ev = Vec::new();
-    t.feed(s.as_bytes(), now, &mut ev);
-    ev
+    fed(t, s.as_bytes(), now).events().to_vec()
+}
+
+/// The batch that feeding `b` at `now` fills: its events, its replies and its drop count.
+pub(super) fn fed(t: &mut TermState, b: &[u8], now: Instant) -> EventBatch {
+    let mut batch = EventBatch::new();
+    t.feed(b, now, &mut batch);
+    batch
 }
 
 /// Decoded screen text, one line per row, trailing blanks trimmed.
@@ -43,10 +49,9 @@ pub(super) fn screen_text(t: &TermState, cols: u16, rows: u16) -> String {
     out
 }
 
+/// The events of feeding the bytes `b` as one batch.
 pub(super) fn feed_bytes(t: &mut TermState, b: &[u8]) -> Vec<TermEvent> {
-    let mut ev = Vec::new();
-    t.feed(b, Instant::now(), &mut ev);
-    ev
+    fed(t, b, Instant::now()).events().to_vec()
 }
 
 /// Viewport row `row` decoded into `cols` cells.
@@ -60,13 +65,9 @@ pub(super) fn decoded_row(t: &TermState, row: u16, cols: u16) -> Vec<jetty_proto
     cells
 }
 
-pub(super) fn writes(ev: &[TermEvent]) -> Vec<Vec<u8>> {
-    ev.iter()
-        .filter_map(|e| match e {
-            TermEvent::PtyWrite(b) => Some(b.clone()),
-            _ => None,
-        })
-        .collect()
+/// The reply bytes of feeding `s` as one batch, in the order of their queries.
+pub(super) fn writes(t: &mut TermState, s: &str) -> Vec<u8> {
+    fed(t, s.as_bytes(), Instant::now()).replies().to_vec()
 }
 
 /// A 10x4 terminal keeping 20 history lines, with `n` lines `line N` fed one feed each and the

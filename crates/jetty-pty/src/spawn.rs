@@ -103,8 +103,11 @@ pub trait TerminalSink: Send + Sync {
     /// output (up to 1 MiB) and after a synchronized-update flush; the sink is
     /// expected to coalesce.
     fn damaged(&self, t: TerminalId);
-    /// Title, working-directory, shell-mark or bell events from a batch. Never empty;
-    /// query replies (`PtyWrite`) are routed to the PTY and not delivered.
+    /// The events of one batch of PTY output: title or title reset, working
+    /// directory, bell, shell marks, program status reports and notifications,
+    /// within the bounds of a [`jetty_term::EventBatch`] and in the byte order
+    /// of what caused them. Never empty. Query replies are not events: the
+    /// reader writes them to the PTY.
     fn events(&self, t: TerminalId, ev: Vec<TermEvent>);
     /// The child exited and its output is fully drained. `None` if it was
     /// terminated by a signal (or its status could not be read).

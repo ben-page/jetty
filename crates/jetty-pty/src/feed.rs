@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use jetty_core::TerminalId;
-use jetty_term::{TermEvent, TermState};
+use jetty_term::{EventBatch, TermEvent, TermState};
 use parking_lot::Mutex;
 
 use crate::TerminalSink;
@@ -23,14 +23,15 @@ pub(crate) const BATCH: usize = 1024 * 1024;
 /// the PTY open and flooding).
 pub(crate) const EXIT_DRAIN_LIMIT: usize = 4 * BATCH;
 /// Most terminal-generated reply bytes (DA/DSR answers) queued for the PTY.
-/// Further replies are dropped; user input is never dropped.
+/// A batch's replies are queued whole as one message or dropped whole; user
+/// input is never dropped.
 pub(crate) const MAX_PENDING_REPLY_BYTES: usize = 64 * 1024;
 
 /// What the writer thread sends to the PTY.
 pub(crate) enum WriterMsg {
     /// User input; never dropped.
     Input(Vec<u8>),
-    /// A reply to a terminal query; counted in `pending_reply`.
+    /// The replies of one batch to terminal queries; counted in `pending_reply`.
     Reply(Vec<u8>),
 }
 
@@ -133,7 +134,7 @@ impl Feeder {
     /// signals damage once, so an idle program's held frame is shown.
     pub(crate) fn run(&self, src: &mut impl Source) -> End {
         let mut buf = vec![0u8; BATCH];
-        let mut events: Vec<TermEvent> = Vec::new();
+        let mut events = EventBatch::new();
         // Pending synchronized-update deadline, read under the same lock that fed.
         let mut deadline: Option<Instant> = self.state.lock().sync_deadline();
         // Output still drained after the child has been seen to exit.
@@ -175,7 +176,10 @@ impl Feeder {
     /// One batch (R52): read once (`src` is readable) and parse that read
     /// under the state lock; read and parse again while more is immediately
     /// available, up to [`BATCH`] bytes. Then route the batch's events and
-    /// signal damage once.
+    /// replies and signal damage once.
+    ///
+    /// `events` is cleared first, and every read of the batch is fed into it,
+    /// so its bounds hold for the whole batch whatever the reads.
     ///
     /// Parsing each read at once lets the program refill the PTY while we
     /// parse; reading everything first left the parser idle while the reader
@@ -185,7 +189,7 @@ impl Feeder {
         &self,
         src: &mut impl Source,
         buf: &mut [u8],
-        events: &mut Vec<TermEvent>,
+        events: &mut EventBatch,
     ) -> Batch {
         events.clear();
         let mut out = Batch {
@@ -224,36 +228,42 @@ impl Feeder {
         out
     }
 
-    /// Sends query replies to the writer and everything else to the sink.
-    fn route(&self, events: &mut Vec<TermEvent>) {
-        let mut others: Vec<TermEvent> = Vec::new();
-        for ev in events.drain(..) {
-            match ev {
-                TermEvent::PtyWrite(b) => self.queue_reply(b),
-                other => others.push(other),
-            }
+    /// Sends the batch's replies to the writer as one message and its events
+    /// to the sink, and logs once what the bounds dropped.
+    fn route(&self, batch: &mut EventBatch) {
+        let queue_full = !batch.replies().is_empty() && !self.queue_replies(batch.replies());
+        let events: Vec<TermEvent> = batch.drain_events().collect();
+        if !events.is_empty() {
+            self.sink.events(self.id, events);
         }
-        if !others.is_empty() {
-            self.sink.events(self.id, others);
+        if batch.dropped() > 0 || queue_full {
+            tracing::debug!(
+                terminal = self.id.get(),
+                dropped = batch.dropped(),
+                queue_full,
+                "dropped terminal events or replies over their bounds"
+            );
         }
     }
 
-    /// Queues a terminal reply for the writer unless too many are pending (a
-    /// program flooding queries without reading stdin would otherwise grow
-    /// memory without bound).
-    fn queue_reply(&self, bytes: Vec<u8>) {
-        if self.pending_reply.load(Ordering::Relaxed) + bytes.len() > MAX_PENDING_REPLY_BYTES {
-            tracing::debug!(
-                terminal = self.id.get(),
-                "dropping terminal reply: queue full"
-            );
-            return;
-        }
-        self.pending_reply.fetch_add(bytes.len(), Ordering::Relaxed);
+    /// Queues a batch's reply bytes for the writer unless they would take the
+    /// pending replies past [`MAX_PENDING_REPLY_BYTES`] (a program flooding
+    /// queries without reading stdin would otherwise grow memory without
+    /// bound). Whole or not at all, so no reply is cut. `false` when dropped.
+    fn queue_replies(&self, bytes: &[u8]) -> bool {
         let len = bytes.len();
-        if self.writer_tx.send(WriterMsg::Reply(bytes)).is_err() {
+        if self.pending_reply.load(Ordering::Relaxed) + len > MAX_PENDING_REPLY_BYTES {
+            return false;
+        }
+        self.pending_reply.fetch_add(len, Ordering::Relaxed);
+        if self
+            .writer_tx
+            .send(WriterMsg::Reply(bytes.to_vec()))
+            .is_err()
+        {
             self.pending_reply.fetch_sub(len, Ordering::Relaxed);
         }
+        true
     }
 }
 
@@ -444,7 +454,7 @@ mod tests {
         sink: Arc<CountingSink>,
         replies: Receiver<WriterMsg>,
         buf: Vec<u8>,
-        events: Vec<TermEvent>,
+        events: EventBatch,
     }
 
     fn fixture() -> Fixture {
@@ -461,7 +471,7 @@ mod tests {
             sink,
             replies,
             buf: vec![0; BATCH],
-            events: Vec::new(),
+            events: EventBatch::new(),
         }
     }
 
@@ -677,7 +687,7 @@ mod tests {
         f.feeder
             .state
             .lock()
-            .feed(BEGIN, src.start, &mut Vec::new());
+            .feed(BEGIN, src.start, &mut EventBatch::new());
         assert!(matches!(f.run(&mut src), End::Eof));
         assert_eq!(src.timeouts, vec![Some(Duration::ZERO), None]);
         assert_eq!(f.damaged(), 1);
@@ -724,6 +734,142 @@ mod tests {
             after_exit(true, EXIT_DRAIN_LIMIT, || panic!("no recheck")),
             AfterExit::Finish
         ));
+    }
+
+    const DA1: &[u8] = b"\x1b[?62;22c";
+
+    /// The writer's queue, oldest first, without writing it.
+    fn queued(f: &Fixture) -> Vec<WriterMsg> {
+        f.replies.try_iter().collect()
+    }
+
+    fn reply_bytes(msg: &WriterMsg) -> &[u8] {
+        match msg {
+            WriterMsg::Reply(r) => r,
+            WriterMsg::Input(_) => panic!("expected a reply, got input"),
+        }
+    }
+
+    #[test]
+    fn a_megabyte_of_bells_reaches_the_sink_as_one_event() {
+        let mut f = fixture();
+        let bells = vec![0x07; BATCH];
+        let mut src = f.script(&[&bells], false);
+        assert_eq!(f.batch(&mut src).bytes, BATCH);
+        let events = f.sink.events.lock();
+        assert_eq!(
+            (events.len(), events.first()),
+            (1, Some(&TermEvent::Bell)),
+            "events"
+        );
+        assert_eq!(f.events.dropped(), BATCH - 1);
+    }
+
+    #[test]
+    fn bounds_span_the_reads_of_one_batch() {
+        let mut f = fixture();
+        let queries = b"\x1b[c".repeat(1000);
+        let mut reads: Vec<&[u8]> = vec![b"\x07"; 4096];
+        reads.extend(std::iter::repeat_n(b"\x1b]133;A\x07".as_slice(), 65));
+        reads.extend([queries.as_slice(), queries.as_slice()]);
+        let mut src = f.script(&reads, false);
+        f.batch(&mut src);
+        assert_eq!(src.reads, 4096 + 65 + 2, "one batch");
+        let prompt = TermEvent::Shell(jetty_core::ShellMark {
+            kind: jetty_core::MarkKind::PromptStart,
+            nonce: None,
+        });
+        let mut want = vec![TermEvent::Bell];
+        want.extend(std::iter::repeat_n(
+            prompt,
+            jetty_term::MAX_BATCH_SHELL_MARKS,
+        ));
+        assert_eq!(*f.sink.events.lock(), want);
+        let msgs = queued(&f);
+        assert_eq!(msgs.len(), 1, "one reply message per batch");
+        assert_eq!(reply_bytes(&msgs[0]), DA1.repeat(1820));
+        // The next batch starts with its own bounds.
+        src.chunks.push_back(b"\x07".to_vec());
+        f.batch(&mut src);
+        assert_eq!(f.sink.events.lock().last(), Some(&TermEvent::Bell));
+        assert_eq!(f.sink.events.lock().len(), want.len() + 1);
+    }
+
+    /// One batch of 2000 DA1 queries: 1820 answers (16380 bytes) fit its budget.
+    fn query_flood(f: &mut Fixture) {
+        let flood = b"\x1b[c".repeat(2000);
+        let mut src = f.script(&[&flood], false);
+        f.batch(&mut src);
+    }
+
+    #[test]
+    fn a_query_flood_stays_under_the_pending_cap() {
+        // Nothing drains the writer's channel, as when the program never reads its input.
+        let mut f = fixture();
+        for _ in 0..6 {
+            query_flood(&mut f);
+            let pending = f.feeder.pending_reply.load(Ordering::Relaxed);
+            assert!(
+                pending <= MAX_PENDING_REPLY_BYTES,
+                "{pending} bytes pending"
+            );
+        }
+        let msgs = queued(&f);
+        assert_eq!(msgs.len(), MAX_PENDING_REPLY_BYTES / (1820 * DA1.len()));
+        for msg in &msgs {
+            assert_eq!(reply_bytes(msg), DA1.repeat(1820), "whole replies");
+        }
+        assert_eq!(
+            f.feeder.pending_reply.load(Ordering::Relaxed),
+            msgs.iter().map(|m| reply_bytes(m).len()).sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn input_is_queued_while_replies_are_dropped() {
+        let mut f = fixture();
+        for _ in 0..5 {
+            query_flood(&mut f);
+        }
+        let pending = f.feeder.pending_reply.load(Ordering::Relaxed);
+        // User input goes on the writer's channel as `TerminalHandle::write` sends it.
+        f.feeder
+            .writer_tx
+            .send(WriterMsg::Input(b"ls\r".to_vec()))
+            .expect("the writer's channel is open");
+        query_flood(&mut f);
+        assert_eq!(
+            f.feeder.pending_reply.load(Ordering::Relaxed),
+            pending,
+            "replies are dropped and input is not counted"
+        );
+        let msgs = queued(&f);
+        assert_eq!(msgs.len(), 4 + 1);
+        assert!(matches!(&msgs[4], WriterMsg::Input(b) if b == b"ls\r"));
+        // Once the writer drains the queue, the next batch's replies are queued again.
+        f.feeder.pending_reply.store(0, Ordering::Relaxed);
+        query_flood(&mut f);
+        assert_eq!(queued(&f).len(), 1);
+    }
+
+    #[test]
+    fn a_notification_finished_by_the_last_byte_of_a_batch_is_delivered() {
+        let mut f = fixture();
+        let mut src = f.script(
+            &[
+                b"\x1b]99;i=1:d=0;T\x1b\\",
+                b"\x1b]99;i=1:p=body;B\x1b",
+                b"\\",
+            ],
+            false,
+        );
+        f.batch(&mut src);
+        assert_eq!(src.reads, 3);
+        let events = f.sink.events.lock();
+        assert!(
+            matches!(events.as_slice(), [TermEvent::Notification(n)] if n.body == "B"),
+            "{events:?}"
+        );
     }
 
     #[test]

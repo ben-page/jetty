@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::{feed, feed_at, screen_text, small_with_lines, term};
-use crate::DamageKind;
+use crate::{DamageKind, EventBatch};
 
 #[test]
 fn feed_text_damages_row_0() {
@@ -169,7 +169,7 @@ fn steady_output_past_the_deadline_is_shown() {
     let start = deadline
         .checked_sub(Duration::from_millis(500))
         .expect("a representable time");
-    let mut ev = Vec::new();
+    let mut ev = EventBatch::new();
     for step in 0..10u32 {
         let now = start + Duration::from_millis(100) * step;
         t.feed(b"y", now, &mut ev);

@@ -7,13 +7,14 @@ use jetty_protocol::{CursorView, Modes, Pos};
 use jetty_vt::{CellKind, Size};
 
 use crate::encode::RawRows;
-use crate::events::Events;
+use crate::events::{EventBatch, Events};
 use crate::modes::{modes_of, shape_of};
 use crate::notify::Osc99;
 use crate::policy::engine_config;
 use crate::wire::from_wire;
 
-/// Something the terminal wants the server to act on, produced by [`TermState::feed`].
+/// Something the terminal wants the server to act on, produced by [`TermState::feed`] into an
+/// [`EventBatch`]. Query replies are not events: they are the batch's reply bytes.
 ///
 /// Engine events not listed here are deliberately ignored: progress (OSC 9;4) and the icon name
 /// have no consumer yet.
@@ -26,8 +27,6 @@ pub enum TermEvent {
     ResetTitle,
     /// OSC 7 working-directory report.
     Cwd(String),
-    /// Bytes the terminal wants written back to the PTY (query replies).
-    PtyWrite(Vec<u8>),
     /// Bell.
     Bell,
     /// OSC 133/633 shell mark (prompt, command start/end, command line).
@@ -83,12 +82,13 @@ impl TermState {
         }
     }
 
-    /// Parses `bytes` from the PTY, read at `now`, and appends resulting [`TermEvent`]s to
-    /// `events`, in the byte order of what caused them (a query's reply stays between the
-    /// sequences around it). A synchronized update whose deadline is at or before `now` ends
-    /// first.
-    pub fn feed(&mut self, bytes: &[u8], now: Instant, events: &mut Vec<TermEvent>) {
-        let mut sink = Events::new(events, &mut self.osc99);
+    /// Parses `bytes` from the PTY, read at `now`, and writes the resulting [`TermEvent`]s and
+    /// query replies into `out`, within its bounds: the events in the byte order of what caused
+    /// them, the replies in the order of their queries. Several reads of one batch go into the
+    /// same `out`, so the bounds hold across them. A synchronized update whose deadline is at
+    /// or before `now` ends first.
+    pub fn feed(&mut self, bytes: &[u8], now: Instant, out: &mut EventBatch) {
+        let mut sink = Events::new(out, &mut self.osc99);
         self.term.feed(bytes, now, &mut sink);
     }
 

@@ -243,7 +243,6 @@ fn title_event_is_delivered_and_query_reply_goes_to_pty() {
         .recv_timeout(Duration::from_secs(2))
         .expect("events");
     assert!(ev.contains(&TermEvent::Title("hello".into())));
-    assert!(!ev.iter().any(|e| matches!(e, TermEvent::PtyWrite(_))));
     wait_until("DSR reply echoed", Duration::from_secs(3), || {
         screen(&*h.io).contains("033")
     });

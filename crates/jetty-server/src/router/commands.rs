@@ -302,8 +302,9 @@ impl Router {
                 TermEvent::Notification(n) => {
                     restatused |= self.program_notification(t, &n, now);
                 }
-                // PtyWrite never reaches the sink (jetty-pty routes replies
-                // to the PTY itself).
+                // Events added to jetty-term later are ignored until the
+                // router has a use for them. Query replies are not events:
+                // jetty-pty writes them to the PTY itself.
                 _ => {}
             }
         }

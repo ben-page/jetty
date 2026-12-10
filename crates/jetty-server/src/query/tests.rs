@@ -3,7 +3,7 @@ use std::ops::Deref;
 use std::time::Instant;
 
 use jetty_protocol::{Pos, PosRange};
-use jetty_term::{Chunk, QueryError, TermState};
+use jetty_term::{Chunk, EventBatch, QueryError, TermState};
 
 use super::run_chunked;
 
@@ -40,7 +40,7 @@ impl Drop for Guard<'_> {
 
 fn with_history(lines: usize) -> TermState {
     let mut state = TermState::new(20, 5, 1000);
-    let mut events = Vec::new();
+    let mut events = EventBatch::new();
     for n in 0..lines {
         state.feed(
             format!("line {n}\r\n").as_bytes(),

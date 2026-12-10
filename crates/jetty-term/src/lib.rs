@@ -23,6 +23,9 @@ mod wire;
 mod tests;
 
 pub use encode::{RawRows, encode_rows};
-pub use events::sanitize_title;
+pub use events::{
+    EventBatch, MAX_BATCH_EVENTS, MAX_BATCH_NOTIFICATIONS, MAX_BATCH_REPLY_BYTES,
+    MAX_BATCH_SHELL_MARKS, MAX_BATCH_STATUS_REPORTS, sanitize_title,
+};
 pub use query::{Chunk, QueryError, Search, SearchError};
 pub use term::{DamageKind, TermEvent, TermState};

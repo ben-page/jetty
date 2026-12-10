@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use jetty_protocol::{Pos, PosRange, RowBuilder, SearchQuery, ServerMsg, TermUpdate, write_msg};
-use jetty_term::{Chunk, DamageKind, RawRows, Search, TermState, encode_rows};
+use jetty_term::{Chunk, DamageKind, EventBatch, RawRows, Search, TermState, encode_rows};
 use jetty_vt::{Config, Discard, Size, Terminal};
 
 /// Payload size per parse case (about).
@@ -109,7 +109,7 @@ fn parse(c: &mut Criterion) {
             b.iter(|| term.feed(black_box(&bytes), now, &mut Discard));
         });
         let mut state = TermState::new(103, 28, SCROLLBACK);
-        let mut events = Vec::new();
+        let mut events = EventBatch::new();
         group.bench_function(format!("{name}/term_state"), |b| {
             b.iter(|| {
                 events.clear();
@@ -123,7 +123,7 @@ fn parse(c: &mut Criterion) {
 /// A terminal of `cols` x `rows` with history and a screenful of mixed styles.
 fn filled_state(cols: u16, rows: u16) -> TermState {
     let mut state = TermState::new(cols, rows, SCROLLBACK);
-    let mut events = Vec::new();
+    let mut events = EventBatch::new();
     let now = Instant::now();
     state.feed(&b"\r\n".repeat(100), now, &mut events);
     state.feed(&payload(Case::DenseCells, cols, rows), now, &mut events);
@@ -189,7 +189,7 @@ fn frame(c: &mut Criterion) {
 /// Selection text and search over a 10,000-line history at 200x50.
 fn select(c: &mut Criterion) {
     let mut state = TermState::new(200, 50, SCROLLBACK);
-    let mut events = Vec::new();
+    let mut events = EventBatch::new();
     let mut line: Vec<u8> = (0..199u8).map(|i| b'a' + i % 26).collect();
     line.extend_from_slice(b"\r\n");
     state.feed(&line.repeat(SCROLLBACK + 100), Instant::now(), &mut events);
