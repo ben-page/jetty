@@ -4,9 +4,10 @@ use egui::{Key, Modifiers};
 use jetty_platform::KeypadKey;
 use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_PASTE};
 
-/// Mouse report modifier bits: 1 Shift, 2 Alt, 4 Ctrl.
+/// The kitty modifier bits egui knows: 1 Shift, 2 Alt, 4 Ctrl. A mouse report carries only these; a key event
+/// adds the key tap's Super, Hyper, Meta and lock bits to them (ADR-0033).
 #[must_use]
-pub fn mouse_mods(m: Modifiers) -> u8 {
+pub fn egui_mod_bits(m: Modifiers) -> u8 {
     u8::from(m.shift) | (u8::from(m.alt) << 1) | (u8::from(m.ctrl) << 2)
 }
 
@@ -68,7 +69,7 @@ pub fn key_event(
         _ => None,
     };
     let mut event = KeyEvent::new(code, kind);
-    event.mods = mouse_mods(mods);
+    event.mods = egui_mod_bits(mods);
     event.text = text;
     event.shifted = shifted;
     event.base_layout = base_layout;

@@ -9,7 +9,7 @@ use jetty_config::{Action, Chord};
 use jetty_core::FocusDir;
 use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_KEY_TEXT, Modes, MouseMode, Pos};
 
-use crate::input::{key_event, keypad_name, may_type_text, mouse_mods};
+use crate::input::{egui_mod_bits, key_event, keypad_name, may_type_text};
 use crate::key_tags::KeypadTag;
 use crate::selection::SelKind;
 
@@ -96,7 +96,7 @@ impl KeyRouter {
         };
         if let Some(press) = self.held.remove(&physical_key.unwrap_or(*key)) {
             let mut release = KeyEvent::new(press.event.key, KeyKind::Release);
-            release.mods = mouse_mods(*modifiers);
+            release.mods = egui_mod_bits(*modifiers);
             release.base_layout = press.event.base_layout;
             out.push(Routed::Key(release));
         }

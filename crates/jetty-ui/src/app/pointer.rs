@@ -10,7 +10,7 @@ use egui::{Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2}
 use jetty_protocol::{ClientMsg, MouseEvent, MouseKind, MouseMode, Pos, TabId, TerminalId};
 
 use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
-use crate::input::mouse_mods;
+use crate::input::egui_mod_bits;
 use crate::input_router::{WheelAction, cell_at, middle_paste_target, press_kind, wheel_action};
 use crate::panes::{Separator, drag_ratio};
 use crate::selection::{SelKind, Selection};
@@ -170,7 +170,7 @@ impl ClientApp {
         event.button = button;
         event.col = cell.0;
         event.row = cell.1;
-        event.mods = mouse_mods(mods);
+        event.mods = egui_mod_bits(mods);
         self.send(ClientMsg::Mouse { term, event });
     }
 
