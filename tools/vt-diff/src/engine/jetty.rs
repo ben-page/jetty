@@ -11,6 +11,7 @@ use jetty_vt::{Config, Event, Keypad, Point, Position, ReplyKinds, Size, Termina
 
 use super::{DamageSnap, Engine, EngineState, Output, Snap, ViewportSnap, row_text};
 use crate::SCROLLBACK;
+use crate::conformance::EngineUnderTest;
 use crate::spec::{
     ModeName, PositionExpect, Query, QueryResult, SpecCase, SpecStep, ViewportScroll,
     cursor_shape_name, modify_other_keys_level,
@@ -177,6 +178,24 @@ impl Engine for JettyVt {
 
     fn query(&mut self, query: &Query) -> Option<QueryResult> {
         query::answer(self, query)
+    }
+}
+
+/// jetty-vt as an engine under test. The case format is jetty-vt's, so it can express every case.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct JettyVtUnderTest;
+
+impl EngineUnderTest for JettyVtUnderTest {
+    fn name(&self) -> &'static str {
+        "jetty-vt"
+    }
+
+    fn supports(&self, _case: &SpecCase) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn build(&self, case: &SpecCase) -> Box<dyn Engine> {
+        Box::new(JettyVt::for_case(case))
     }
 }
 

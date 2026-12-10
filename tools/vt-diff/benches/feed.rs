@@ -1,4 +1,5 @@
-//! Parse throughput of rio-vt and `jetty-vt` on each Plan B payload, for before and after baselines of a fix.
+//! Parse throughput of `jetty-vt` on each Plan B payload, for before and after baselines of a fix. rio-vt's arm of
+//! this bench is `tools/vt-reference`'s (ADR-0030).
 //!
 //! Ids are compared across fixes, so do not rename them.
 
@@ -7,18 +8,19 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use vt_diff::conformance::EngineUnderTest;
+use vt_diff::engine::JettyVtUnderTest;
 use vt_diff::measure::{Feeder, payloads};
-use vt_diff::reference::EngineKind;
 
 fn feed(c: &mut Criterion) {
     for (name, payload) in payloads() {
         let mut group = c.benchmark_group(format!("feed/{name}"));
         group.throughput(Throughput::Bytes(payload.len() as u64));
-        for kind in [EngineKind::Rio, EngineKind::JettyVt] {
-            let mut feeder = Feeder::new(&kind);
-            feeder.feed(&payload);
-            group.bench_function(kind.name(), |b| b.iter(|| feeder.feed(black_box(&payload))));
-        }
+        let mut feeder = Feeder::new(&JettyVtUnderTest);
+        feeder.feed(&payload);
+        group.bench_function(JettyVtUnderTest.name(), |b| {
+            b.iter(|| feeder.feed(black_box(&payload)));
+        });
         group.finish();
     }
 }

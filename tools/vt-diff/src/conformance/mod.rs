@@ -103,11 +103,10 @@ pub fn run(cases: &[SpecCase], engines: &[Box<dyn EngineUnderTest>]) -> Vec<Case
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::JettyVt;
-    use crate::reference::EngineKind;
+    use crate::engine::{JettyVt, JettyVtUnderTest};
     use crate::spec::{
         CaseConfig, CellExpect, DamageExpect, Expect, KindExpect, ModesExpect, OutputExpect,
-        SpecStep, ViewportExpect, ViewportScroll,
+        SpecStep,
     };
 
     fn case(bytes: &[u8], expect: Expect) -> SpecCase {
@@ -132,12 +131,12 @@ mod tests {
         }
     }
 
-    /// The mismatches of a run that is expected to have run; a pass is none.
-    fn mismatches(case: &SpecCase, engine: EngineKind) -> Vec<String> {
-        match check(case, &engine) {
+    /// The mismatches of a run on jetty-vt; a pass is none.
+    fn mismatches(case: &SpecCase) -> Vec<String> {
+        match check(case, &JettyVtUnderTest) {
             Outcome::Pass => Vec::new(),
             Outcome::Fail(mismatches) => mismatches,
-            Outcome::NotSupported(why) => panic!("{}: not supported: {why}", engine.name()),
+            Outcome::NotSupported(why) => panic!("not supported: {why}"),
         }
     }
 
@@ -186,21 +185,16 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_case_passes_on_every_engine() {
+    fn a_plain_case_passes() {
         let c = case(b"ab\r\ncd", plain(&["ab", "cd", ""]));
-        for e in EngineKind::ALL {
-            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
-        }
+        assert_eq!(check(&c, &JettyVtUnderTest), Outcome::Pass);
     }
 
     #[test]
     fn a_wrong_expectation_is_reported() {
-        let c = case(b"ab\r\ncd", plain(&["ab", "XX", ""]));
-        for e in EngineKind::ALL {
-            let m = mismatches(&c, e);
-            assert_eq!(m.len(), 1, "{}: {m:?}", e.name());
-            assert!(m[0].starts_with("screen row 1"), "{}", m[0]);
-        }
+        let m = mismatches(&case(b"ab\r\ncd", plain(&["ab", "XX", ""])));
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(m[0].starts_with("screen row 1"), "{}", m[0]);
     }
 
     #[test]
@@ -209,10 +203,8 @@ mod tests {
             cursor: Some((0, 0)),
             ..Expect::default()
         };
-        for e in EngineKind::ALL {
-            let m = mismatches(&case(b"ab\r\ncd", want.clone()), e);
-            assert_eq!(m, ["cursor: expected (0, 0) got (1, 2)"], "{}", e.name());
-        }
+        let m = mismatches(&case(b"ab\r\ncd", want));
+        assert_eq!(m, ["cursor: expected (0, 0) got (1, 2)"]);
     }
 
     #[test]
@@ -226,11 +218,9 @@ mod tests {
             }],
             ..Expect::default()
         };
-        for e in EngineKind::ALL {
-            let m = mismatches(&case(b"ab", want.clone()), e);
-            assert_eq!(m.len(), 1, "{}: {m:?}", e.name());
-            assert!(m[0].starts_with("cell (0, 1) text"), "{}", m[0]);
-        }
+        let m = mismatches(&case(b"ab", want));
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(m[0].starts_with("cell (0, 1) text"), "{}", m[0]);
     }
 
     #[test]
@@ -243,26 +233,20 @@ mod tests {
             },
         );
         c.steps.push(SpecStep::Resize(5, 2));
-        for e in EngineKind::ALL {
-            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
-        }
+        assert_eq!(check(&c, &JettyVtUnderTest), Outcome::Pass);
     }
 
     #[test]
     fn a_height_mismatch_reports_only_the_height() {
         let mut c = case(b"ab", plain(&["ab", ""]));
         c.rows = 3;
-        for e in EngineKind::ALL {
-            assert_eq!(
-                mismatches(&c, e),
-                [
-                    "screen rows: expected 2 got 3",
-                    "cursor: expected (1, 2) got (0, 2)"
-                ],
-                "{}",
-                e.name()
-            );
-        }
+        assert_eq!(
+            mismatches(&c),
+            [
+                "screen rows: expected 2 got 3",
+                "cursor: expected (1, 2) got (0, 2)"
+            ]
+        );
     }
 
     #[test]
@@ -274,22 +258,15 @@ mod tests {
             }],
             ..Expect::default()
         };
-        // jetty-vt's SGR body is plan 02's.
-        for e in [EngineKind::Alacritty, EngineKind::Rio] {
-            let bytes = b"\x1b[1;4mX";
-            assert_eq!(
-                mismatches(&case(bytes, cell(&["bold"])), e).len(),
-                1,
-                "{}",
-                e.name()
-            );
-            assert_eq!(
-                check(&case(bytes, cell(&["bold", "underline", "bold"])), &e),
-                Outcome::Pass,
-                "{}",
-                e.name()
-            );
-        }
+        let bytes = b"\x1b[1;4mX";
+        assert_eq!(mismatches(&case(bytes, cell(&["bold"]))).len(), 1);
+        assert_eq!(
+            check(
+                &case(bytes, cell(&["bold", "underline", "bold"])),
+                &JettyVtUnderTest
+            ),
+            Outcome::Pass
+        );
     }
 
     fn output(entries: Vec<OutputExpect>) -> Expect {
@@ -304,18 +281,16 @@ mod tests {
         let reply = OutputExpect::Reply(b"\x1b[0n".to_vec());
         let bell = OutputExpect::Event("bell".into());
         let bytes = b"\x1b[5n\x07";
-        for e in [EngineKind::Rio, EngineKind::Alacritty] {
-            let in_order = case(bytes, output(vec![reply.clone(), bell.clone()]));
-            assert_eq!(check(&in_order, &e), Outcome::Pass, "{}", e.name());
-            let reversed = case(bytes, output(vec![bell.clone(), reply.clone()]));
-            let m = mismatches(&reversed, e);
-            assert_eq!(m.len(), 1, "{}: {m:?}", e.name());
-            assert!(m[0].starts_with("output"), "{}", m[0]);
-        }
+        let in_order = case(bytes, output(vec![reply.clone(), bell.clone()]));
+        assert_eq!(check(&in_order, &JettyVtUnderTest), Outcome::Pass);
+        let reversed = case(bytes, output(vec![bell, reply]));
+        let m = mismatches(&reversed);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(m[0].starts_with("output"), "{}", m[0]);
     }
 
     #[test]
-    fn pending_wrap_and_wrapped_compare_on_every_engine() {
+    fn pending_wrap_and_wrapped_compare() {
         let mut c = case(
             b"abcdef",
             Expect {
@@ -326,9 +301,7 @@ mod tests {
         );
         c.cols = 5;
         c.rows = 2;
-        for e in EngineKind::ALL {
-            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
-        }
+        assert_eq!(check(&c, &JettyVtUnderTest), Outcome::Pass);
         let mut c = case(
             b"abcde",
             Expect {
@@ -338,101 +311,7 @@ mod tests {
         );
         c.cols = 5;
         c.rows = 2;
-        for e in EngineKind::ALL {
-            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
-        }
-    }
-
-    #[test]
-    fn what_rio_and_alacritty_cannot_express_is_not_supported() {
-        let step = |step: SpecStep| {
-            let mut c = case(b"x", plain(&["x", "", ""]));
-            c.steps.push(step);
-            c
-        };
-        let expecting = |expect: Expect| case(b"x", expect);
-        let cell_attrs = |names: &[&str]| Expect {
-            cells: vec![CellExpect {
-                attrs: Some(names.iter().map(|s| (*s).to_owned()).collect()),
-                ..CellExpect::default()
-            }],
-            ..Expect::default()
-        };
-        let mut replies_off = case(b"x", plain(&["x", "", ""]));
-        replies_off.config.replies_off = vec![jetty_vt::ReplyKind::Status];
-        let mut kitty_config = case(b"x", plain(&["x", "", ""]));
-        kitty_config.config.kitty_keyboard = Some(true);
-        let cases = [
-            ("config kitty_keyboard", kitty_config),
-            (
-                "output input entry",
-                expecting(output(vec![OutputExpect::Input(b"x".to_vec())])),
-            ),
-            ("step paste", step(SpecStep::Paste("p".into()))),
-            ("step commit", step(SpecStep::Commit("c".into()))),
-            (
-                "step scroll_viewport",
-                step(SpecStep::ScrollViewport(ViewportScroll::Bottom)),
-            ),
-            (
-                "expectation modes",
-                expecting(Expect {
-                    modes: Some(ModesExpect::default()),
-                    ..Expect::default()
-                }),
-            ),
-            (
-                "expectation viewport",
-                expecting(Expect {
-                    viewport: Some(ViewportExpect {
-                        offset: 0,
-                        rows: vec![String::new(); 3],
-                    }),
-                    ..Expect::default()
-                }),
-            ),
-            (
-                "event cwd",
-                expecting(output(vec![OutputExpect::Event("cwd x".into())])),
-            ),
-            ("attribute blink", expecting(cell_attrs(&["blink"]))),
-            (
-                "expectation damage",
-                expecting(Expect {
-                    damage: Some(DamageExpect::default()),
-                    ..Expect::default()
-                }),
-            ),
-            ("config replies_off", replies_off),
-        ];
-        for (why, c) in cases {
-            for e in [EngineKind::Rio, EngineKind::Alacritty] {
-                assert_eq!(
-                    check(&c, &e),
-                    Outcome::NotSupported(why.to_owned()),
-                    "{}",
-                    e.name()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_supported_case_is_not_reported_as_unsupported() {
-        let c = case(b"x", cell_text("x"));
-        for e in EngineKind::ALL {
-            assert!(e.supports(&c).is_ok(), "{}", e.name());
-        }
-    }
-
-    fn cell_text(text: &str) -> Expect {
-        Expect {
-            cells: vec![CellExpect {
-                text: Some(text.into()),
-                ..CellExpect::default()
-            }],
-            ..Expect::default()
-        }
+        assert_eq!(check(&c, &JettyVtUnderTest), Outcome::Pass);
     }
 
     #[test]
@@ -449,7 +328,7 @@ mod tests {
                 ..Expect::default()
             },
         );
-        assert_eq!(check(&modes, &EngineKind::JettyVt), Outcome::Pass);
+        assert_eq!(check(&modes, &JettyVtUnderTest), Outcome::Pass);
         let mut damage = case(
             b"x",
             Expect {
@@ -462,11 +341,11 @@ mod tests {
             },
         );
         damage.steps.insert(0, SpecStep::TakeDamage);
-        assert_eq!(check(&damage, &EngineKind::JettyVt), Outcome::Pass);
+        assert_eq!(check(&damage, &JettyVtUnderTest), Outcome::Pass);
     }
 
     #[test]
-    fn wide_cells_and_default_colors_compare_on_every_engine() {
+    fn wide_cells_and_default_colors_compare() {
         let cell = |col, text: Option<&str>, kind, fg, bg| CellExpect {
             row: 0,
             col,
@@ -488,16 +367,12 @@ mod tests {
                 ..Expect::default()
             },
         );
-        for e in EngineKind::ALL {
-            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
-        }
+        assert_eq!(check(&c, &JettyVtUnderTest), Outcome::Pass);
     }
 
     #[test]
     fn jetty_vt_reports_the_bell_as_output() {
         let c = case(b"\x07", output(vec![OutputExpect::Event("bell".into())]));
-        for e in EngineKind::ALL {
-            assert_eq!(check(&c, &e), Outcome::Pass, "{}", e.name());
-        }
+        assert_eq!(check(&c, &JettyVtUnderTest), Outcome::Pass);
     }
 }

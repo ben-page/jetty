@@ -1,7 +1,8 @@
 //! Adapter for `rio-vt`.
 
+use vt_diff::engine::{Cell, Col, Engine, Output, Snap, attr};
+
 use super::output::SharedOutput;
-use super::{Cell, Col, Engine, Output, Snap, attr};
 
 mod r {
     pub use rio_vt::ansi::CursorShape;

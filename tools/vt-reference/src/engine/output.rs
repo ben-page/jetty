@@ -3,8 +3,8 @@
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::Output;
-use crate::spec::escape;
+use vt_diff::engine::Output;
+use vt_diff::spec::escape;
 
 /// A queue an engine's event listener writes to and its adapter drains.
 #[derive(Clone, Default)]

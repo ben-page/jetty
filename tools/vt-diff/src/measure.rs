@@ -362,7 +362,7 @@ pub fn mem(engine: &dyn EngineUnderTest) -> Result<MemReport, Error> {
     Ok(MemReport { before, after })
 }
 
-/// The line `vt-diff mem <engine>` prints, which `parse_mem_line` reads back.
+/// The line `vt-diff mem` and `vt-reference mem <engine>` print, which `parse_mem_line` reads back.
 #[must_use]
 pub fn format_mem_line(engine: &str, report: &MemReport) -> String {
     format!(
@@ -399,13 +399,11 @@ fn rss_kib() -> Result<u64, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reference::EngineKind;
+    use crate::engine::JettyVtUnderTest;
 
     #[test]
-    fn feeder_builds_every_engine() {
-        for kind in EngineKind::ALL {
-            Feeder::new(&kind).feed(b"ab\r\n");
-        }
+    fn feeder_builds_and_feeds_the_engine() {
+        Feeder::new(&JettyVtUnderTest).feed(b"ab\r\n");
     }
 
     #[test]
@@ -433,9 +431,9 @@ mod tests {
             before: 100,
             after: 8_800,
         };
-        for kind in EngineKind::ALL {
+        for name in ["rio", "jetty-vt"] {
             assert_eq!(
-                parse_mem_line(&format_mem_line(kind.name(), &report), kind.name()),
+                parse_mem_line(&format_mem_line(name, &report), name),
                 Some(8_700)
             );
         }
@@ -483,7 +481,7 @@ mod tests {
     #[test]
     fn fingerprint_changes_with_the_screen_and_repeats_without() {
         let fed = |bytes: &[u8]| {
-            let mut feeder = Feeder::new(&EngineKind::JettyVt);
+            let mut feeder = Feeder::new(&JettyVtUnderTest);
             feeder.feed(bytes);
             feeder.fingerprint()
         };
@@ -571,18 +569,13 @@ mod tests {
     #[test]
     fn bench_ab_measures_every_payload_and_round() {
         let payloads = [("x", b"ab\r\n".repeat(64)), ("y", b"y\r\n".repeat(64))];
-        for (a, b) in [
-            (EngineKind::Rio, EngineKind::JettyVt),
-            (EngineKind::Rio, EngineKind::Rio),
-        ] {
-            let rows = bench_ab_on(&payloads, &a, &b, n(3), 1);
-            let names: Vec<_> = rows.iter().map(|r| r.payload).collect();
-            assert_eq!(names, ["x", "y"]);
-            for row in &rows {
-                assert_eq!(row.a.count(), 3);
-                assert_eq!(row.b.count(), 3);
-                assert!(row.a.min() >= 0.0 && row.b.min() >= 0.0);
-            }
+        let rows = bench_ab_on(&payloads, &JettyVtUnderTest, &JettyVtUnderTest, n(3), 1);
+        let names: Vec<_> = rows.iter().map(|r| r.payload).collect();
+        assert_eq!(names, ["x", "y"]);
+        for row in &rows {
+            assert_eq!(row.a.count(), 3);
+            assert_eq!(row.b.count(), 3);
+            assert!(row.a.min() >= 0.0 && row.b.min() >= 0.0);
         }
     }
 }

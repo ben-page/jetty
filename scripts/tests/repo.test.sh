@@ -165,6 +165,28 @@ PY
   [ -z "$out" ] && ok "$name" || bad "$name" "$out"
 }
 
+# tools/vt-reference is outside the workspace (ADR-0030), so it copies the workspace's lint tables; they stay equal.
+t_vt_reference_lints_match_the_workspace() {
+  local name=${FUNCNAME[0]} out
+  out="$(python3 -I - "$HERE" <<'PY'
+import sys, os, tomllib
+root = sys.argv[1]
+ws = tomllib.load(open(os.path.join(root, "Cargo.toml"), "rb"))["workspace"]["lints"]
+vr = tomllib.load(open(os.path.join(root, "tools/vt-reference/Cargo.toml"), "rb")).get("lints", {})
+problems = []
+for tool in sorted(set(ws) | set(vr)):
+    a, b = ws.get(tool, {}), vr.get(tool, {})
+    for k in sorted(set(a) | set(b)):
+        if a.get(k) != b.get(k):
+            problems.append(f"{tool}.{k}: workspace={a.get(k)!r} vt-reference={b.get(k)!r}")
+if not ws:
+    problems.append("no workspace lints found")
+print("; ".join(problems))
+PY
+)" || { bad "$name" "python failed"; return; }
+  [ -z "$out" ] && ok "$name" || bad "$name" "$out"
+}
+
 # Every variable the gate scripts read through a ${NAME<op>...} expansion (op: :- - :? ? := = :+ +; NAME upper case) is
 # classified in release-gate.sh's lists (the one home): a seam, a knob, required, or internal with a reason. A new one
 # fails here until it is placed. Not seen: a bare $NAME or ${NAME} (a caller's variable cannot be told from a local

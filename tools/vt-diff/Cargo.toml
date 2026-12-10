@@ -5,12 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Test bench for Jetty's VT engine: a differential harness over rio-vt and alacritty_terminal, and a conformance runner with a spec corpus and coverage ratchet"
+description = "Test bench for Jetty's VT engine: a conformance runner with a spec corpus and coverage ratchet, and the engine's speed, memory and fingerprint measurements"
 
 [dependencies]
-alacritty_terminal.workspace = true
 jetty-vt.workspace = true
-rio-vt.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 serde.workspace = true

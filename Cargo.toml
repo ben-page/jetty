@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*", "apps/*", "tools/*"]
-exclude = ["spike"]
+exclude = ["spike", "tools/vt-reference"]
 resolver = "3"
 
 [workspace.package]
@@ -12,8 +12,6 @@ publish = false
 
 [workspace.dependencies]
 jetty-core = { version = "0.1.0", path = "crates/jetty-core" }
-alacritty_terminal = "0.26"
-rio-vt = { version = "=0.5.32", default-features = false }
 portable-pty = "0.9"
 interprocess = "2.4"
 crossbeam-channel = "0.5"
@@ -100,9 +98,3 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ttf-parser]
 opt-level = 3
-
-# rio-vt 0.5.32 plus the origin-mode and blank-line fixes (raphamorim/rio#2153, #2154), from the
-# owner's fork: the comparison engine and speed baseline in `tools/vt-diff` (ADR-0020); no
-# product crate depends on it.
-[patch.crates-io]
-rio-vt = { git = "https://github.com/ben-page/rio", rev = "b054f409286011e5775baf2f0970e4c6bf4d99e5" }

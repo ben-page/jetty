@@ -12,7 +12,7 @@ pub enum Step {
 
 /// A named sequence of steps on a grid of a given size.
 pub struct Case {
-    /// The case's name, the key in `verdicts.toml`.
+    /// The case's name, the key in `tools/vt-reference/verdicts.toml`.
     pub name: String,
     /// Initial columns.
     pub cols: usize,

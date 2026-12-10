@@ -1,7 +1,8 @@
 //! Adapter for `alacritty_terminal`.
 
+use vt_diff::engine::{Cell, Col, Engine, Output, Snap, attr};
+
 use super::output::SharedOutput;
-use super::{Cell, Col, Engine, Output, Snap, attr};
 
 mod a {
     pub use alacritty_terminal::event::{Event, EventListener};

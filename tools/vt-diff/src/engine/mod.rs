@@ -1,19 +1,15 @@
-//! The engines under test behind one trait, and a common, engine-neutral snapshot of a terminal:
-//! every line of scrollback and screen, every cell's text, colors and attributes, plus the cursor.
+//! The engine trait, jetty-vt's adapter, and a common, engine-neutral snapshot of a terminal: every line of
+//! scrollback and screen, every cell's text, colors and attributes, plus the cursor. Other engines (the reference
+//! engines of `tools/vt-reference`) implement [`Engine`] outside this crate.
 
-mod alacritty;
 mod jetty;
-mod output;
-mod rio;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::spec::{PositionExpect, Query, QueryResult, SpecStep, ViewportScroll};
 
-pub use alacritty::Alacritty;
-pub use jetty::JettyVt;
-pub use rio::Rio;
+pub use jetty::{JettyVt, JettyVtUnderTest};
 
 /// A color as an engine reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]

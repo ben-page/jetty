@@ -1,5 +1,5 @@
-//! The conformance corpus: its cases name inventory rows, and the engines fail exactly the cases
-//! `known-failures.toml` lists.
+//! The conformance corpus: its cases name inventory rows, and jetty-vt fails exactly the cases
+//! `known-failures.toml` lists. The reference engines' known failures are `tools/vt-reference`'s.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,8 @@ use vt_diff::conformance::{
     EngineUnderTest, KNOWN_FAILURES_FILE, NOT_ENGINE_FILE, audit, load_known_failures,
     load_not_engine, run, uncovered_v1,
 };
+use vt_diff::engine::JettyVtUnderTest;
 use vt_diff::inventory::{INVENTORY, Tier, parse};
-use vt_diff::reference::{self, EngineKind};
 use vt_diff::spec::{SpecCase, load_dir};
 
 fn corpus_dir() -> PathBuf {
@@ -25,25 +25,6 @@ fn corpus_loads() -> anyhow::Result<()> {
     // The loader checks names, principle, sources and expectations; the other two tests pin
     // which cases there are.
     assert!(!corpus()?.is_empty(), "the corpus has no cases");
-    Ok(())
-}
-
-#[test]
-fn jetty_vt_supports_every_case() -> anyhow::Result<()> {
-    let unsupported: Vec<String> = corpus()?
-        .iter()
-        .filter_map(|c| {
-            EngineKind::JettyVt
-                .supports(c)
-                .err()
-                .map(|why| format!("{}: {why}", c.name))
-        })
-        .collect();
-    assert!(
-        unsupported.is_empty(),
-        "jetty-vt cannot run:\n  {}",
-        unsupported.join("\n  ")
-    );
     Ok(())
 }
 
@@ -73,7 +54,7 @@ fn failures_match_known_failures() -> anyhow::Result<()> {
     let cases = corpus()?;
     let text = std::fs::read_to_string(corpus_dir().join(KNOWN_FAILURES_FILE))?;
     let known = load_known_failures(&text)?;
-    let engines = reference::all();
+    let engines: Vec<Box<dyn EngineUnderTest>> = vec![Box::new(JettyVtUnderTest)];
     let names: Vec<&str> = engines.iter().map(|e| e.name()).collect();
     let problems = audit(&known, &run(&cases, &engines), &names);
     assert!(

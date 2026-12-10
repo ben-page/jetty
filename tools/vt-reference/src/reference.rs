@@ -1,14 +1,27 @@
-//! The foreign engines: `alacritty_terminal` and `rio-vt` as engines under test, and what they cannot
-//! express. This is the one place the conformance runner, the measurements and the ratchet learn of
-//! them; everything else reaches an engine through [`EngineUnderTest`].
+//! The reference engines: `alacritty_terminal` and `rio-vt` as engines under test beside jetty-vt, and
+//! what they cannot express. `vt-diff`'s runner, measurements and ratchet reach them only through
+//! [`EngineUnderTest`].
 
-use crate::SCROLLBACK;
-use crate::conformance::EngineUnderTest;
-use crate::engine::{Alacritty, Engine, JettyVt, Rio};
-use crate::spec::{ATTR_NAMES, OutputExpect, SpecCase, SpecStep};
+use vt_diff::SCROLLBACK;
+use vt_diff::conformance::EngineUnderTest;
+use vt_diff::engine::{Engine, JettyVtUnderTest};
+use vt_diff::spec::{OutputExpect, SpecCase, SpecStep};
 
-/// Attribute names rio-vt and alacritty can report: the first nine of [`ATTR_NAMES`].
-const BASIC_ATTRS: usize = 9;
+use crate::engine::{Alacritty, Rio};
+
+/// Attribute names rio-vt and alacritty can report, by name: every other name in
+/// [`ATTR_NAMES`](vt_diff::spec::ATTR_NAMES) is not supported, wherever it sits in that list.
+const BASIC_ATTRS: [&str; 9] = [
+    "bold",
+    "italic",
+    "underline",
+    "inverse",
+    "dim",
+    "strike",
+    "hidden",
+    "double-underline",
+    "undercurl",
+];
 
 /// The events rio-vt and alacritty report: the first word of an event's text.
 const BASIC_EVENTS: [&str; 3] = ["bell", "title", "title-reset"];
@@ -20,13 +33,16 @@ pub enum EngineKind {
     Alacritty,
     /// `rio-vt`.
     Rio,
-    /// `jetty-vt`, the engine under development.
+    /// `jetty-vt`, Jetty's engine.
     JettyVt,
 }
 
 impl EngineKind {
     /// Every engine.
     pub const ALL: [EngineKind; 3] = [EngineKind::Alacritty, EngineKind::Rio, EngineKind::JettyVt];
+
+    /// The two reference engines, whose known failures `known-failures.toml` lists.
+    pub const REFERENCES: [EngineKind; 2] = [EngineKind::Alacritty, EngineKind::Rio];
 
     /// The engine's name as printed in reports and written in `known-failures.toml`.
     #[must_use]
@@ -39,12 +55,12 @@ impl EngineKind {
     }
 }
 
-/// Every engine, boxed for the runner.
+/// These engines, boxed for the runner.
 #[must_use]
-pub fn all() -> Vec<Box<dyn EngineUnderTest>> {
-    EngineKind::ALL
-        .into_iter()
-        .map(|kind| Box::new(kind) as Box<dyn EngineUnderTest>)
+pub fn boxed(kinds: &[EngineKind]) -> Vec<Box<dyn EngineUnderTest>> {
+    kinds
+        .iter()
+        .map(|kind| Box::new(*kind) as Box<dyn EngineUnderTest>)
         .collect()
 }
 
@@ -56,7 +72,7 @@ impl EngineUnderTest for EngineKind {
     /// Names the first step, setting or expectation the engine cannot express.
     fn supports(&self, case: &SpecCase) -> Result<(), String> {
         match self {
-            EngineKind::JettyVt => Ok(()),
+            EngineKind::JettyVt => JettyVtUnderTest.supports(case),
             EngineKind::Alacritty | EngineKind::Rio => basic_engine_supports(case),
         }
     }
@@ -67,7 +83,7 @@ impl EngineUnderTest for EngineKind {
         match self {
             EngineKind::Alacritty => Box::new(Alacritty::new(cols, rows, scrollback)),
             EngineKind::Rio => Box::new(Rio::new(cols, rows, scrollback)),
-            EngineKind::JettyVt => Box::new(JettyVt::for_case(case)),
+            EngineKind::JettyVt => JettyVtUnderTest.build(case),
         }
     }
 }
@@ -106,11 +122,10 @@ fn basic_engine_supports(case: &SpecCase) -> Result<(), String> {
             return Err("expectation cells underline_color".to_owned());
         }
         let names = cell.attrs.iter().flatten();
-        if let Some(name) = names.into_iter().find(|name| {
-            !ATTR_NAMES[..BASIC_ATTRS]
-                .iter()
-                .any(|(known, _)| known == name)
-        }) {
+        if let Some(name) = names
+            .into_iter()
+            .find(|name| !BASIC_ATTRS.contains(&name.as_str()))
+        {
             return Err(format!("attribute {name}"));
         }
     }
@@ -144,3 +159,6 @@ fn step_name(step: &SpecStep) -> &'static str {
         SpecStep::Query { .. } => "query",
     }
 }
+
+#[cfg(test)]
+mod tests;

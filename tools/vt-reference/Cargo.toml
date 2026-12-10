@@ -1,0 +1,54 @@
+# The reference engines (rio-vt and alacritty_terminal) beside jetty-vt: the differential commands, the speed and
+# memory gate against rio, `verdicts.toml` and the reference engines' known failures (ADR-0030). Outside the root
+# workspace (its `exclude`), with its own Cargo.lock, so the gate and a fresh clone never resolve these engines or the
+# fork. Run by hand: `scripts/check-vt-reference.sh`, or `cargo run --manifest-path tools/vt-reference/Cargo.toml`.
+
+[workspace]
+
+[package]
+name = "vt-reference"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.100"
+publish = false
+description = "jetty-vt beside two reference engines, rio-vt and alacritty_terminal: differential runs, the speed and memory gate against rio, and the reference engines' known failures"
+
+[dependencies]
+vt-diff = { path = "../vt-diff" }
+jetty-vt = { path = "../../crates/jetty-vt" }
+alacritty_terminal = "0.26"
+rio-vt = { version = "=0.5.32", default-features = false }
+thiserror = "2"
+anyhow = "1"
+
+[dev-dependencies]
+criterion = "0.8"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+
+[[bench]]
+name = "feed"
+harness = false
+
+# Copied from the root Cargo.toml's [workspace.lints]; keep the two the same.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+# Pedantic lints that add noise without catching bugs here.
+module_name_repetitions = "allow" # e.g. ids::WindowId reads fine at call sites
+must_use_candidate = "allow"      # too noisy for small accessors
+
+# Release builds as the root's: the gate measures a release binary.
+[profile.release]
+debug = 1
+
+# rio-vt 0.5.32 plus the origin-mode and blank-line fixes (raphamorim/rio#2153, #2154), from the owner's fork: the
+# comparison engine and speed baseline here (ADR-0020, ADR-0030). Only this tool resolves it.
+[patch.crates-io]
+rio-vt = { git = "https://github.com/ben-page/rio", rev = "b054f409286011e5775baf2f0970e4c6bf4d99e5" }

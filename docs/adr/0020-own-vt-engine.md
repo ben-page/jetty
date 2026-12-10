@@ -1,6 +1,6 @@
 # 0020. Jetty's own VT engine
 
-- Status: Accepted (2026-12-07)
+- Status: Accepted (2026-12-07); decision 6 (where the comparison engines live) amended by 0030
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 - Supersedes: [0018](0018-rio-vt-for-emulation.md)

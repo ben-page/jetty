@@ -358,10 +358,13 @@ verdict: the gate never changes the machine to obtain one.
 lines in a fresh process, and the gate compares the medians of five runs per engine, alternating, against rio-vt and
 the server's byte budget.
 
-**Commands.** `cargo run --release -p vt-diff -- gate` decides the gate; `bench` prints a quick throughput table over
-all three engines; `mem <engine>` is one memory run; `fingerprint <engine>` prints a hash of the engine's whole final
-snapshot per payload, taken on a fresh engine fed that payload once; `cargo bench -p vt-diff --bench feed` is the
-criterion bench of all five payloads on both engines (ids `feed/{payload}/{engine}`), for before and after baselines.
+**Commands.** The gate needs rio-vt, so it runs from `tools/vt-reference`, outside the workspace (ADR-0030):
+`cargo run --release --manifest-path tools/vt-reference/Cargo.toml -- gate` decides it, `bench` there prints a quick
+throughput table over all three engines, and `mem <engine>` is one memory run. On jetty-vt alone, in the workspace:
+`cargo run --release -p vt-diff -- fingerprint` prints a hash of the engine's whole final snapshot per payload, taken
+on a fresh engine fed that payload once, and `bench` and `mem` measure it; `cargo bench -p vt-diff --bench feed` is the
+criterion bench of all five payloads (ids `feed/{payload}/jetty-vt`), for before and after baselines, and
+`cargo bench --manifest-path tools/vt-reference/Cargo.toml --bench feed` is rio-vt's (`feed/{payload}/rio`).
 
 **Measuring a fix.** A fix to `jetty-vt` lands with a criterion baseline comparison, unchanged fingerprints (the fix
 changed speed, not behavior) and a gate re-run on a quiet machine. The end-to-end `scripts/bench-ab.sh` check through
@@ -405,7 +408,7 @@ host setting (`[keyboard] kitty_protocol`, design §5.1) turns it on. The client
 switch is policy only. The wire `Modes` carry no kitty field.
 
 **Bench.** `crates/jetty-term/benches/pipeline.rs` measures the bare engine and `TermState` over the same bytes;
-rio-vt remains only inside `vt-diff` as a comparison engine.
+rio-vt remains only inside `tools/vt-reference` as a comparison engine.
 
 ### Over the wire (plan 09)
 

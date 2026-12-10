@@ -28,7 +28,7 @@ fn corpus_differs_only_where_judged() -> anyhow::Result<()> {
         "a case has two verdicts"
     );
 
-    let results = vt_diff::run_corpus();
+    let results = vt_reference::run_corpus();
     let differing: BTreeSet<String> = results
         .iter()
         .filter(|(_, d)| !d.is_empty())

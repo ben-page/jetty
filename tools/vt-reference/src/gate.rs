@@ -6,8 +6,9 @@ use std::fmt::{self, Write as _};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use vt_diff::measure::{AbRow, FEEDS_PER_SAMPLE, Samples, Verdict};
+
 use crate::Error;
-use crate::measure::{AbRow, FEEDS_PER_SAMPLE, Samples, Verdict};
 
 /// A 1-minute load average at or above this is not a quiet machine (`scripts/bench-common.sh`).
 pub const MAX_LOAD: f64 = 1.0;
@@ -91,7 +92,7 @@ impl Machine {
     }
 }
 
-/// How the `vt-diff` binary was built.
+/// How the `vt-reference` binary was built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
     /// Optimised: its timings mean something.
@@ -235,7 +236,7 @@ pub fn decide(input: &GateInput) -> GateVerdict {
     }
 }
 
-/// The text `vt-diff gate` prints; its last line is the verdict.
+/// The text `vt-reference gate` prints; its last line is the verdict.
 #[must_use]
 pub fn report(input: &GateInput, verdict: &GateVerdict) -> String {
     let mut out = String::new();
@@ -263,7 +264,7 @@ pub fn report(input: &GateInput, verdict: &GateVerdict) -> String {
         let _ = writeln!(out, "  {name:<9} {runs:?} median {median}");
     }
     let _ = writeln!(out, "  budget    {MEM_BUDGET_BYTES} bytes");
-    let _ = write!(out, "vt-diff gate: {verdict}");
+    let _ = write!(out, "vt-reference gate: {verdict}");
     out
 }
 
@@ -523,7 +524,7 @@ mod tests {
     #[test]
     fn report_ends_with_the_verdict() {
         let text = report(&input(), &GateVerdict::Pass);
-        assert_eq!(text.lines().last(), Some("vt-diff gate: PASS"));
+        assert_eq!(text.lines().last(), Some("vt-reference gate: PASS"));
         for part in [
             "build: release, rounds 3, 8 feeds per sample",
             "machine before: governor performance, load 0.20 0.20 0.20",
