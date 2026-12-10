@@ -6,7 +6,7 @@
 use crate::DbusError;
 
 /// The longest line accepted from the bus, `\r\n` included.
-const MAX_LINE: usize = 512;
+pub(crate) const MAX_LINE: usize = 512;
 
 /// What to do after feeding a line.
 #[derive(Debug, Clone, PartialEq, Eq)]

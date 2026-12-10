@@ -25,8 +25,8 @@ pub(crate) fn system_clock() -> Clock {
     Arc::new(Instant::now)
 }
 
-/// Whether `token` may be passed on: 1 to [`MAX_ACTIVATION_TOKEN`] bytes of printable, non-space ASCII (the
-/// rule Jetty's wire protocol applies). D-Bus input is untrusted; a token that breaks it is dropped.
+/// Whether `token` may be passed on: 1 to [`MAX_ACTIVATION_TOKEN`] bytes of printable, non-space ASCII. This
+/// crate's own rule (it refuses the empty token). D-Bus input is untrusted; a token that breaks it is dropped.
 pub(crate) fn valid_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= MAX_ACTIVATION_TOKEN
