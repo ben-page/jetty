@@ -79,7 +79,7 @@ and never writes to it. It works with no setup.
 **Hooks make the panel instant.** With Claude Code's hooks, the panel updates as soon as a command starts or ends.
 
 - **Claude Code started from a profile** gets the hooks for that process only, on its command line (`--settings`).
-  Jetty writes no file.
+  Jetty writes no file. They are the same hooks the dialog below adds, so with both, each hook still runs once.
 - **Claude Code typed by hand** can only get them from your own Claude Code settings. The first time Jetty sees it, a
   dialog asks: "Turn on instant activity updates for Claude Code?" It shows the exact file
   (`~/.claude/settings.json`) and the exact text it would add.

@@ -172,7 +172,8 @@ impl AgentAdapter for ClaudeCodeAdapter {
             .collect()
     }
 
-    /// Per-process hooks: `--settings <hooks block>` running the plain hook command.
+    /// Per-process hooks: `--settings <hooks block>` running the guarded hook command, the same
+    /// entries as the global integration's.
     fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
         if self.hook_argv.is_empty() {
             return None;
@@ -346,11 +347,31 @@ mod tests {
             let entry = &groups[0]["hooks"][0];
             assert_eq!(entry["type"], "command");
             assert_eq!(entry["async"], true);
-            assert_eq!(entry["command"], "/opt/jetty/jetty-server hook claude-code");
+            assert_eq!(
+                entry["command"],
+                hooks::guarded_hook_command(&adapter().hook_argv).unwrap()
+            );
             let tool_event = event.contains("ToolUse");
             assert_eq!(groups[0].get("matcher").is_some(), tool_event, "{event}");
         }
         assert_eq!(plan.env, Vec::new());
+    }
+
+    /// Claude runs a handler defined in two settings files once only when the entries are the
+    /// same, so a profile launch with the global hooks also installed must not run each twice.
+    #[test]
+    fn launch_hooks_match_the_global_hooks_entry_for_entry() {
+        let a = adapter();
+        let plan = a
+            .launch_plan(&LaunchRequest {
+                terminal: TerminalId::from(3),
+                argv: vec!["claude".into()],
+            })
+            .unwrap();
+        let launch: Value = serde_json::from_str(&plan.args[1]).unwrap();
+        let global: Value =
+            serde_json::from_str(&a.global_integration().unwrap().addition).unwrap();
+        assert_eq!(launch, global);
     }
 
     #[test]

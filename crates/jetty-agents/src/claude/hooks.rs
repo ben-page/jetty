@@ -61,20 +61,11 @@ fn double_quoted(s: &str) -> String {
     out
 }
 
-/// The plain hook command for per-process settings: `hook_command` joined as a shell command.
+/// The guarded hook command: it runs the hook client only inside Jetty (`JETTY_HOOK_SOCKET` set)
+/// and only while the executable exists, and always exits 0.
 ///
-/// It contains [`HOOK_MARKER`] when the executable is named `jetty-server` and its path needs no
-/// quoting; only the guarded form is ever looked for in a settings file.
-pub(crate) fn plain_hook_command(hook_command: &[String]) -> Option<String> {
-    if hook_command.is_empty() {
-        return None;
-    }
-    let words: Vec<String> = hook_command.iter().map(|w| shell_word(w)).collect();
-    Some(words.join(" "))
-}
-
-/// The guarded hook command for the global settings: it runs the hook client only inside
-/// Jetty (`JETTY_HOOK_SOCKET` set) and only while the executable exists, and always exits 0.
+/// The global settings and a launch's `--settings` carry this same string: Claude runs a handler
+/// defined at two settings levels once only when the entries are identical.
 ///
 /// [`HOOK_MARKER`] is passed as the script's `$0`, so the command carries it whatever the
 /// executable's path or name.
@@ -112,10 +103,10 @@ fn settings_value(command: Option<&str>) -> Value {
     json!({ "hooks": hooks })
 }
 
-/// The `{"hooks":{…}}` settings block, compact, that runs the plain hook command; passed to claude
-/// with `--settings` for a process Jetty launches.
+/// The `{"hooks":{…}}` settings block, compact, that runs the guarded hook command; passed to
+/// claude with `--settings` for a process Jetty launches. Its entries are the global block's.
 pub fn hook_settings_json(hook_command: &[String]) -> String {
-    settings_value(plain_hook_command(hook_command).as_deref()).to_string()
+    settings_value(guarded_hook_command(hook_command).as_deref()).to_string()
 }
 
 /// The settings block, pretty-printed, that runs the guarded hook command: the exact text
@@ -376,21 +367,12 @@ mod tests {
     #[test]
     fn hook_commands_carry_the_marker() {
         assert_eq!(
-            plain_hook_command(&cmd()).unwrap(),
-            "/opt/jetty/bin/jetty-server hook"
-        );
-        assert_eq!(
             guarded_hook_command(&cmd()).unwrap(),
             r#"sh -c '[ -n "$JETTY_HOOK_SOCKET" ] && [ -x "/opt/jetty/bin/jetty-server" ] && exec "/opt/jetty/bin/jetty-server" hook; exit 0' 'jetty-server hook'"#
         );
         // An odd path or a renamed executable still yields the marker in the guarded form.
         let odd = vec!["/a b/it's $x/jetty-dev".to_owned(), "hook".to_owned()];
         assert!(guarded_hook_command(&odd).unwrap().contains(HOOK_MARKER));
-        assert_eq!(
-            plain_hook_command(&odd).unwrap(),
-            r"'/a b/it'\''s $x/jetty-dev' hook"
-        );
-        assert_eq!(plain_hook_command(&[]), None);
         assert_eq!(guarded_hook_command(&[]), None);
     }
 
