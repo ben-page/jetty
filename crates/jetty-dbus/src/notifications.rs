@@ -13,10 +13,12 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, after, bounded, never, select};
+use crossbeam_channel::{Receiver, Sender, TrySendError, after, bounded, never, select};
 
+use crate::conn::Delivery;
+use crate::rule::owner_rule;
 use crate::token::{Clock, Pairing, system_clock};
-use crate::{Connection, DbusError, MatchRule, Message, Signature, Value};
+use crate::{Connection, DbusError, MatchRule, Message, SIGNAL_QUEUE, Signature, Value};
 
 /// The notification server's bus name, which is also its interface's name.
 const NAME: &str = "org.freedesktop.Notifications";
@@ -73,6 +75,10 @@ pub enum NotificationEvent {
         /// The notification's id.
         id: u32,
     },
+    /// The owner of the server's name changed: a server started, was replaced, or went away. Every id the
+    /// old server issued means nothing now (the new one numbers from 1 again) and the new server's
+    /// capabilities may differ. It reaches the receiver before any signal of the new owner.
+    ServerChanged,
 }
 
 /// The connection's notification client. Dropping it stops its events.
@@ -104,11 +110,31 @@ impl Notifications {
         events: Sender<NotificationEvent>,
         clock: Clock,
     ) -> Result<Self, DbusError> {
-        let signals = c.signals(MatchRule::new().sender(NAME).path(PATH).interface(NAME))?;
+        // One channel for the server's signals and its owner's changes: the reader thread fills it in the order
+        // the bus sent them, so a change comes before the new owner's first signal.
+        let (incoming_tx, incoming) = bounded(SIGNAL_QUEUE);
+        let signal_tx = incoming_tx.clone();
+        c.subscribe(
+            MatchRule::new().sender(NAME).path(PATH).interface(NAME),
+            Box::new(move |m: &Message| {
+                read_signal(m).map_or(Delivery::Delivered, |s| {
+                    deliver(&signal_tx, Incoming::Signal(s))
+                })
+            }),
+        )?;
+        c.subscribe(
+            owner_rule(NAME),
+            Box::new(move |m: &Message| match m.body.as_slice() {
+                [Value::Str(_), Value::Str(old), Value::Str(new)] if old != new => {
+                    deliver(&incoming_tx, Incoming::OwnerChanged)
+                }
+                _ => Delivery::Delivered,
+            }),
+        )?;
         let (stop, stopped) = bounded(0);
         thread::Builder::new()
             .name("jetty-dbus-notify".into())
-            .spawn(move || pair_signals(&signals, &stopped, &events, &clock))?;
+            .spawn(move || pair_signals(&incoming, &stopped, &events, &clock))?;
         Ok(Self {
             conn: c.clone(),
             _stop: stop,
@@ -200,6 +226,20 @@ impl Notifications {
     }
 }
 
+/// What reaches the worker, in the order the bus sent it.
+enum Incoming {
+    Signal(ServerSignal),
+    OwnerChanged,
+}
+
+fn deliver(tx: &Sender<Incoming>, item: Incoming) -> Delivery {
+    match tx.try_send(item) {
+        Ok(()) => Delivery::Delivered,
+        Err(TrySendError::Full(_)) => Delivery::Full,
+        Err(TrySendError::Disconnected(_)) => Delivery::Closed,
+    }
+}
+
 /// What one of the server's signals says.
 enum ServerSignal {
     Token(u32, String),
@@ -232,7 +272,7 @@ fn read_signal(msg: &Message) -> Option<ServerSignal> {
 /// The worker: pairs tokens with clicks and sends the events, until `stop` is dropped, the connection ends, or
 /// nobody receives the events.
 fn pair_signals(
-    signals: &Receiver<Message>,
+    signals: &Receiver<Incoming>,
     stop: &Receiver<()>,
     events: &Sender<NotificationEvent>,
     clock: &Clock,
@@ -242,9 +282,9 @@ fn pair_signals(
         let timer = pairing
             .deadline()
             .map_or_else(never, |d| after(d.saturating_duration_since(clock())));
-        let signal = select! {
-            recv(signals) -> msg => match msg {
-                Ok(msg) => Some(msg),
+        let incoming = select! {
+            recv(signals) -> item => match item {
+                Ok(item) => Some(item),
                 Err(_) => return,
             },
             recv(stop) -> _ => return,
@@ -254,7 +294,17 @@ fn pair_signals(
         // A click whose grace has passed goes first: a token arriving now is too late for it.
         let mut ready: Vec<NotificationEvent> =
             pairing.expire(now).into_iter().map(clicked).collect();
-        match signal.as_ref().and_then(read_signal) {
+        let signal = match incoming {
+            Some(Incoming::Signal(signal)) => Some(signal),
+            Some(Incoming::OwnerChanged) => {
+                // The old server's tokens and half-paired clicks mean nothing to the new one.
+                pairing = Pairing::new(None, CLICK_GRACE);
+                ready.push(NotificationEvent::ServerChanged);
+                None
+            }
+            None => None,
+        };
+        match signal {
             Some(ServerSignal::Token(id, token)) => {
                 ready.extend(pairing.token(id, &token, now).map(clicked));
             }

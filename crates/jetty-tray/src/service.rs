@@ -411,7 +411,22 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                     self.early.push(id, NotificationEvent::Closed { id }, now);
                 }
             }
+            NotificationEvent::ServerChanged => self.server_changed(),
             _ => {}
+        }
+    }
+
+    /// The notification server's name has a new owner (or none). Every id on screen was the old server's, and a
+    /// click or a look carrying one must reveal and close nothing: they are forgotten, not closed. So are the
+    /// clicks waiting for an id. As at start, the new server is assumed to render markup until it says
+    /// otherwise.
+    fn server_changed(&mut self) {
+        tracing::info!("the notification server changed");
+        self.policy.forget_on_screen();
+        self.early = Early::default();
+        self.policy.set_markup(true);
+        if let Some(notes) = &self.notes {
+            notes.read_capabilities();
         }
     }
 

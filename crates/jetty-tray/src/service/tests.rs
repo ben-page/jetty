@@ -31,15 +31,21 @@ enum IconCall {
 /// Records calls and numbers notifications 1, 2, … . With a gate, `notify` waits for one message on it first.
 struct FakeNotifier {
     calls: Sender<NoteCall>,
-    next: AtomicU32,
-    /// `None`: `capabilities` fails (no answer yet).
-    caps: Option<Vec<String>>,
+    /// The last id given out; a test sets it to make a restarted server number again.
+    next: Arc<AtomicU32>,
+    /// `None`: `capabilities` fails (no answer yet). A test may change it: a server that was replaced.
+    caps: Arc<Mutex<Option<Vec<String>>>>,
+    /// One message per `capabilities` call, sent as the call starts.
+    cap_calls: Sender<()>,
     gate: Option<Receiver<()>>,
 }
 
 impl Notifier for FakeNotifier {
     fn capabilities(&self) -> Result<Vec<String>, TrayError> {
+        let _ = self.cap_calls.send(());
         self.caps
+            .lock()
+            .unwrap()
             .clone()
             .ok_or(TrayError::Handshake("no capabilities in this test"))
     }
@@ -145,6 +151,12 @@ struct Harness {
     tray_starts: Arc<AtomicUsize>,
     check: Sender<ServiceCheck>,
     note_calls: Receiver<NoteCall>,
+    /// One message per `capabilities` call of any notifier.
+    cap_calls: Receiver<()>,
+    /// What the first notifier answers to `capabilities`.
+    caps: Arc<Mutex<Option<Vec<String>>>>,
+    /// The first notifier's last id.
+    next_id: Arc<AtomicU32>,
     icon_calls: Receiver<IconCall>,
     launches: Receiver<(Launch, Option<String>)>,
     writes: Receiver<()>,
@@ -166,17 +178,24 @@ fn start(o: Options) -> Harness {
     let (check_tx, check) = unbounded();
     let (enabled_tx, enabled) = unbounded();
     let (nc_tx, note_calls) = unbounded();
+    let (cc_tx, cap_calls) = unbounded();
     let (ic_tx, icon_calls) = unbounded();
     let (l_tx, launches) = unbounded();
     let (w_tx, writes) = unbounded();
     let hints_dir = tempfile::tempdir().unwrap();
     let t0 = Instant::now();
     let now = Arc::new(Mutex::new(t0));
-    let (caps, nc) = (o.caps.clone(), nc_tx.clone());
+    let (caps, nc) = (Arc::new(Mutex::new(o.caps)), nc_tx.clone());
+    let (next_id, shared_caps, cc) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::clone(&caps),
+        cc_tx.clone(),
+    );
     let notifier = o.notifier.then(|| FakeNotifier {
         calls: nc_tx,
-        next: AtomicU32::new(0),
-        caps: o.caps,
+        next: Arc::clone(&next_id),
+        caps: Arc::clone(&caps),
+        cap_calls: cc_tx,
         gate: o.gate,
     });
     let icon = o.tray.then(|| FakeIcon(ic_tx.clone()));
@@ -185,8 +204,9 @@ fn start(o: Options) -> Harness {
     let note_starter = FakeStarter {
         make: Box::new(move || FakeNotifier {
             calls: nc.clone(),
-            next: AtomicU32::new(0),
-            caps: caps.clone(),
+            next: Arc::new(AtomicU32::new(0)),
+            caps: Arc::clone(&shared_caps),
+            cap_calls: cc.clone(),
             gate: None,
         }),
         starts: Arc::clone(&note_starts),
@@ -238,6 +258,9 @@ fn start(o: Options) -> Harness {
         tray_starts,
         check: check_tx,
         note_calls,
+        cap_calls,
+        caps,
+        next_id,
         icon_calls,
         launches,
         writes,
@@ -1146,4 +1169,92 @@ fn shows_decided_without_a_client_doom_nothing_later() {
             activation_token: None,
         }
     );
+}
+
+#[test]
+fn a_restarted_notification_server_forgets_what_was_on_screen() {
+    let h = start(Options {
+        caps: Some(vec!["actions".into()]),
+        ..Options::default()
+    });
+    h.cap_calls.recv_timeout(WAIT).unwrap(); // the read at start
+    h.view(one(vec![
+        term(1, StatusView::Idle),
+        term(2, StatusView::Idle),
+    ]));
+    let v = one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::Idle),
+    ]);
+    h.view(v.clone());
+    h.taken(&v, false);
+    assert_eq!(notified(&h.next_note()).summary, "t1"); // id 1
+
+    // A click waits for an id (7) the service does not know yet; then the server restarts and numbers again
+    // from 7. The service has handled the change once it asks for the capabilities again.
+    h.notes
+        .send(NotificationEvent::Clicked { id: 7, token: None })
+        .unwrap();
+    h.next_id.store(6, Ordering::SeqCst);
+    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+
+    // A click on the old server's id 1 reveals nothing.
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 1,
+            token: Some("old".into()),
+        })
+        .unwrap();
+    // Clear All Notifications closes nothing (a pause and a resume order it before what follows).
+    h.menu(&v, false, &TrayAction::ClearNotifications, None);
+    h.menu(&v, false, &TrayAction::PauseHour, None);
+    h.taken(&v, true);
+    h.menu(&v, true, &TrayAction::Resume, None);
+    h.taken(&v, false);
+    // Looking at the terminal closes nothing.
+    let mut seen = term(1, StatusView::Failed);
+    seen.looking = true;
+    let seen = one(vec![seen, term(2, StatusView::Idle)]);
+    h.view(seen.clone());
+    h.taken(&seen, false);
+
+    // A notification of the new server with id 7: the first call after all that is its show, not a close, and
+    // its click (not the one that waited across the restart) reveals it.
+    let mut again = term(1, StatusView::Failed);
+    again.looking = true;
+    h.view(one(vec![again, term(2, StatusView::NeedsYou)]));
+    assert_eq!(notified(&h.next_note()).summary, "t2");
+    h.notes
+        .send(NotificationEvent::Clicked {
+            id: 7,
+            token: Some("new".into()),
+        })
+        .unwrap();
+    assert_eq!(
+        h.next_out(),
+        ClientMsg::Reveal {
+            term: tid(2),
+            activation_token: Some("new".into()),
+        }
+    );
+}
+
+#[test]
+fn a_restarted_notification_server_is_asked_for_its_capabilities_again() {
+    let h = start(Options {
+        caps: Some(vec!["actions".into(), "body-markup".into()]),
+        ..Options::default()
+    });
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    h.view(one(vec![term(1, StatusView::Idle)]));
+    // The new server renders no markup.
+    *h.caps.lock().unwrap() = Some(vec!["actions".into()]);
+    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.cap_calls.recv_timeout(WAIT).unwrap();
+    // The worker has the answer by the time it shows the first notification; the next body follows it.
+    h.send(program_note(1, "first"));
+    h.next_note();
+    h.send(program_note(1, "a <b>"));
+    assert_eq!(notified(&h.next_note()).body, "a <b>\nw");
 }

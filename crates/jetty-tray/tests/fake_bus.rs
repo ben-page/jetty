@@ -31,9 +31,14 @@ fn sig(s: &str) -> Signature {
 
 /// A notification server: every call to the returned channel, `Notify` answered with ids 1, 2, ….
 fn notification_server(bus: &FakeBus) -> (FakePeer, Receiver<Message>) {
+    notification_server_from(bus, 1)
+}
+
+/// A notification server whose first id is `first`.
+fn notification_server_from(bus: &FakeBus, first: u32) -> (FakePeer, Receiver<Message>) {
     let peer = bus.peer(NOTIFICATIONS);
     let (tx, rx) = unbounded();
-    let next = AtomicU32::new(1);
+    let next = AtomicU32::new(first);
     peer.handle(NOTIFICATIONS_PATH, move |m: &Message| {
         tx.send(m.clone()).unwrap();
         match m.member.as_deref() {
@@ -118,19 +123,22 @@ fn next_member(calls: &Receiver<Message>, member: &str) -> Message {
     }
 }
 
-#[test]
-fn overview_notifies_and_a_click_reveals_through_the_bus() {
-    let bus = FakeBus::new();
-    let (server, server_calls) = notification_server(&bus);
-    let (watcher, watcher_calls) = watcher(&bus);
-    let conn = bus.connect();
+/// The service on the bus: what a test drives and reads.
+struct Rig {
+    server_tx: crossbeam_channel::Sender<ServerMsg>,
+    out: Receiver<ClientMsg>,
+    runner: thread::JoinHandle<()>,
+    item_name: String,
+}
 
+/// Starts the service on `conn` with the tray item registered with `watcher_calls`' watcher.
+fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message>) -> Rig {
     let (notes_tx, notes) = unbounded();
-    let notifications = Notifications::new(&conn, notes_tx).unwrap();
+    let notifications = Notifications::new(conn, notes_tx).unwrap();
     let (tray_tx, tray) = unbounded();
     let start_model = tray_model(&OverviewView::default(), &MenuState::default()).0;
-    let item = StatusNotifier::start(&conn, start_model, tray_tx).unwrap();
-    let register = next_member(&watcher_calls, "RegisterStatusNotifierItem");
+    let item = StatusNotifier::start(conn, start_model, tray_tx).unwrap();
+    let register = next_member(watcher_calls, "RegisterStatusNotifierItem");
     let Some(Value::Str(item_name)) = register.body.first().cloned() else {
         panic!("the item registers with its name");
     };
@@ -162,6 +170,27 @@ fn overview_notifies_and_a_click_reveals_through_the_bus() {
             &|| None,
         );
     });
+    Rig {
+        server_tx,
+        out,
+        runner,
+        item_name,
+    }
+}
+
+#[test]
+fn overview_notifies_and_a_click_reveals_through_the_bus() {
+    let bus = FakeBus::new();
+    let (server, server_calls) = notification_server(&bus);
+    let (watcher, watcher_calls) = watcher(&bus);
+    let conn = bus.connect();
+
+    let Rig {
+        server_tx,
+        out,
+        runner,
+        item_name,
+    } = start_service(&conn, &watcher_calls);
 
     // A first view only primes; a terminal then needing you is notified.
     server_tx
@@ -206,4 +235,51 @@ fn overview_notifies_and_a_click_reveals_through_the_bus() {
 
     drop(server_tx);
     runner.join().unwrap();
+}
+
+#[test]
+fn a_stale_id_from_a_new_notification_server_reveals_nothing() {
+    let bus = FakeBus::new();
+    let (old, old_calls) = notification_server(&bus);
+    let (_watcher, watcher_calls) = watcher(&bus);
+    let conn = bus.connect();
+    let rig = start_service(&conn, &watcher_calls);
+    rig.server_tx
+        .send(ServerMsg::Overview(view(StatusView::Idle)))
+        .unwrap();
+    rig.server_tx
+        .send(ServerMsg::Overview(view(StatusView::NeedsYou)))
+        .unwrap();
+    next_member(&old_calls, "Notify");
+
+    // The server is replaced by one that numbers its notifications from 5.
+    let observer = bus.connect();
+    let gone = jetty_dbus::name_owner_changes(&observer, NOTIFICATIONS).unwrap();
+    old.connection().close();
+    while gone.recv_timeout(WAIT).unwrap().1.is_some() {}
+    let (new, new_calls) = notification_server_from(&bus, 5);
+
+    // A click on the old server's id 1 arrives from the new server: it reveals nothing. The terminal needs
+    // you again; the new notification (id 5) is the one a click reveals.
+    signal(&new, "ActivationToken", 1, "tok-stale");
+    signal(&new, "ActionInvoked", 1, "default");
+    rig.server_tx
+        .send(ServerMsg::Overview(view(StatusView::Done)))
+        .unwrap();
+    rig.server_tx
+        .send(ServerMsg::Overview(view(StatusView::NeedsYou)))
+        .unwrap();
+    next_member(&new_calls, "Notify");
+    signal(&new, "ActivationToken", 5, "tok-new");
+    signal(&new, "ActionInvoked", 5, "default");
+    assert_eq!(
+        rig.out.recv_timeout(WAIT).unwrap(),
+        ClientMsg::Reveal {
+            term: TerminalId::from(7),
+            activation_token: Some("tok-new".into()),
+        }
+    );
+
+    drop(rig.server_tx);
+    rig.runner.join().unwrap();
 }

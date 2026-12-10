@@ -6,9 +6,9 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 
 use super::*;
-use crate::Reply;
 use crate::testing::{FakeBus, FakePeer};
 use crate::token::ManualClock;
+use crate::{Reply, RequestNameReply, request_name};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -323,5 +323,51 @@ fn dropping_notifications_stops_its_events() {
     assert_eq!(
         events.recv_timeout(WAIT),
         Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn a_new_server_owner_is_reported_before_its_signals() {
+    let bus = FakeBus::new();
+    let (first, _calls) = fake_server(&bus);
+    let c = bus.connect();
+    let (tx, events) = unbounded();
+    let _n = Notifications::new(&c, tx).unwrap();
+    // The same owner asking for its name again changes nothing: the next events are the restart's.
+    assert_eq!(
+        request_name(first.connection(), NAME).unwrap(),
+        RequestNameReply::AlreadyOwner
+    );
+    // The server leaves and none follows: its ids are gone all the same.
+    first.connection().close();
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        NotificationEvent::ServerChanged
+    );
+    // A new server, and a click on its id 1 right after it took the name: the change comes first.
+    let (second, _calls) = fake_server(&bus);
+    action(&second, 1, "default");
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        NotificationEvent::ServerChanged
+    );
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), clicked(1, None));
+}
+
+#[test]
+fn a_first_server_after_the_client_started_is_reported() {
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    let (tx, events) = unbounded();
+    let _n = Notifications::new(&c, tx).unwrap();
+    let (server, _calls) = fake_server(&bus);
+    closed(&server, 4);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        NotificationEvent::ServerChanged
+    );
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        NotificationEvent::Closed { id: 4 }
     );
 }

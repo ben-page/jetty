@@ -27,6 +27,8 @@ enum NoteJob {
         note: Notification,
     },
     Close(u32),
+    /// Ask the server for its capabilities again.
+    Capabilities,
 }
 
 /// What the notification worker reports back.
@@ -81,6 +83,12 @@ impl NoteWorker {
     /// was queued (if so, a `Shown` or `Failed` follows).
     pub(super) fn show(&self, term: TerminalId, note: Notification) -> bool {
         self.queue(NoteJob::Show { term, note })
+    }
+
+    /// Queues reading the server's capabilities again (a new server has taken the name); a
+    /// [`NoteDone::Markup`] follows when it answers.
+    pub(super) fn read_capabilities(&self) {
+        self.queue(NoteJob::Capabilities);
     }
 
     /// Queues closing the notification `id`.
@@ -147,6 +155,7 @@ fn serve_notes<N: Notifier>(
                     }
                 }
             }
+            NoteJob::Capabilities => known = report_markup(n, done),
             NoteJob::Close(id) => {
                 if let Err(e) = n.close(id) {
                     tracing::debug!(error = %e, id, "a notification could not be closed");

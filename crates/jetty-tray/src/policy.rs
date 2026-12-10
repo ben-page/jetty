@@ -296,6 +296,13 @@ impl NotifyPolicy {
         ids.into_iter().map(NotifyAction::Close).collect()
     }
 
+    /// Forgets every notification on screen without closing it: the server that issued the ids is gone, and
+    /// its ids mean nothing to the one that replaced it. Shows in flight are unaffected (they report their
+    /// ids, from whichever server answered, when the worker has them).
+    pub fn forget_on_screen(&mut self) {
+        self.on_screen.clear();
+    }
+
     /// Forgets every show still in flight: the service that would have reported them is gone. What was on
     /// screen is the caller's to close ([`NotifyPolicy::clear_all`]).
     pub fn abandon_in_flight(&mut self) {
