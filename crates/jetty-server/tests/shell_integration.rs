@@ -242,7 +242,7 @@ fn rerun_preloaded_in(
 #[test]
 fn the_preloaded_store_meets_the_store_contract() {
     use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
-    session_store_conformance(|| Preloaded("make".into()), Retention::Discards);
+    session_store_conformance(|| Preloaded("make".into()), Retention::DiscardsPreloaded);
 }
 
 /// [`rerun_preloaded_in`] for bash, with `bashrc` as its `.bashrc`.

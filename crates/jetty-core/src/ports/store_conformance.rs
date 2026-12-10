@@ -35,8 +35,11 @@ use crate::session::{AgentSessionRef, RECENTLY_CLOSED_CAP, SessionRecord};
 pub enum Retention {
     /// It stores what `save` is given and loads it back.
     Keeps,
-    /// It drops what `save` is given (a null object): `load` never changes.
+    /// It drops what `save` is given (a null object): `load` never changes. A new one loads empty.
     Discards,
+    /// As [`Retention::Discards`], but it starts with content of its own (a fake preloaded for a test), so
+    /// the first load is not required to be empty.
+    DiscardsPreloaded,
 }
 
 /// The suites' shared engine: `empty` is what a store with nothing in it loads, `samples` are values to save
@@ -49,7 +52,7 @@ fn check<T: Clone + Debug + PartialEq>(
     retention: Retention,
 ) {
     let first = load().unwrap_or_else(|e| panic!("a new store must load without error: {e}"));
-    if retention == Retention::Keeps {
+    if retention != Retention::DiscardsPreloaded {
         assert_eq!(&first, empty, "a new store must load empty");
     }
     assert_eq!(
@@ -58,21 +61,21 @@ fn check<T: Clone + Debug + PartialEq>(
         "two loads in a row must agree"
     );
 
-    for sample in samples {
+    for (n, sample) in samples.iter().enumerate() {
         save(sample).unwrap_or_else(|e| panic!("save must succeed: {e}"));
-        let expected = match retention {
-            Retention::Keeps => sample,
-            Retention::Discards => &first,
-        };
         for _ in 0..2 {
             let got = load().unwrap_or_else(|e| panic!("load after save must succeed: {e}"));
-            match retention {
-                Retention::Keeps => assert_eq!(
-                    &got, expected,
-                    "a keeping store must load exactly what was saved, in order, and a second save must replace"
+            match (retention, n) {
+                (Retention::Keeps, 0) => assert_eq!(
+                    &got, sample,
+                    "a keeping store must load exactly what was saved, in order"
                 ),
-                Retention::Discards => assert_eq!(
-                    &got, expected,
+                (Retention::Keeps, _) => assert_eq!(
+                    &got, sample,
+                    "a second save must replace the first, not add to it"
+                ),
+                _ => assert_eq!(
+                    &got, &first,
                     "a discarding store must load what it loaded before"
                 ),
             }
@@ -81,15 +84,14 @@ fn check<T: Clone + Debug + PartialEq>(
 
     save(empty).unwrap_or_else(|e| panic!("saving nothing must succeed: {e}"));
     let after = load().unwrap_or_else(|e| panic!("load after saving nothing must succeed: {e}"));
-    let expected = if retention == Retention::Keeps {
-        empty
+    if retention == Retention::Keeps {
+        assert_eq!(&after, empty, "saving nothing must empty a keeping store");
     } else {
-        &first
-    };
-    assert_eq!(
-        &after, expected,
-        "saving nothing must empty a keeping store"
-    );
+        assert_eq!(
+            &after, &first,
+            "a discarding store must load what it loaded before, after saving nothing"
+        );
+    }
 }
 
 /// A record with every optional field set, text a store might mangle, and the largest time.
@@ -306,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "exactly what was saved, in order")]
+    #[should_panic(expected = "must load exactly what was saved, in order")]
     fn a_store_that_reorders_is_caught() {
         run(Fault::Reorders, Retention::Keeps);
     }
@@ -336,7 +338,13 @@ mod tests {
     }
 
     #[test]
-    fn a_discarding_store_that_starts_full_passes() {
+    fn a_preloaded_discarding_store_passes() {
+        run(Fault::Preloaded, Retention::DiscardsPreloaded);
+    }
+
+    #[test]
+    #[should_panic(expected = "a new store must load empty")]
+    fn a_discarding_store_that_starts_full_is_caught() {
         run(Fault::Preloaded, Retention::Discards);
     }
 
@@ -399,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "exactly what was saved")]
+    #[should_panic(expected = "must load exactly what was saved, in order")]
     fn a_keeping_client_state_store_that_forgets_is_caught() {
         client_state_store_conformance(|| StuckState, Retention::Keeps);
     }
