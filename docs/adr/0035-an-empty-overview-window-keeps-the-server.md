@@ -1,6 +1,6 @@
 # 0035. An empty Overview window keeps the server
 
-- Status: Proposed (2026-12-10; the owner approved the recommendation behind it, "fix them all")
+- Status: Accepted (2026-12-10)
 - Date: 2026-12-10
 - Deciders: owner, Claude session
 

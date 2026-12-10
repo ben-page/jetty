@@ -1,6 +1,6 @@
 # 0034. Saved workspace layouts, restored detached with fresh shells
 
-- Status: Proposed (the owner approved the restore rule in the recommendations review; the file format awaits review)
+- Status: Accepted (2026-12-10)
 - Date: 2026-12-10
 - Deciders: owner, Claude session
 
