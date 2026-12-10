@@ -26,9 +26,9 @@ use jetty_core::{ConsentState, ConsentStore};
 use jetty_platform::PlatformError;
 
 use self::consent::Consent;
-pub(crate) use self::terminal::guarded;
 use self::terminal::{Agent, Terminal, drive};
 use crate::files::Watch;
+use crate::guard::guarded;
 use crate::hook_listener::HOOK_LINE_TIMEOUT;
 use crate::hook_listener::HookListener;
 use crate::service::{AgentCmd, AgentEvent, AgentService, AgentSink};

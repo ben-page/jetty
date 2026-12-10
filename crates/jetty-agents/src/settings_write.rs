@@ -13,7 +13,7 @@ use jetty_core::{AgentIntegration, IntegrationError};
 use jetty_platform::{create_new_private_file, file_change_time, file_identity};
 
 use crate::files::{MAX_READ, Symlink, open_regular, read_capped, read_regular};
-use crate::host::guarded;
+use crate::guard::guarded;
 
 /// Why the integration was not written. The original file is untouched in every case but
 /// [`NotVerified`](Self::NotVerified), which says what became of it.

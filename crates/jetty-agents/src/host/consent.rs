@@ -10,8 +10,8 @@ use jetty_core::TerminalId;
 use jetty_core::{ConsentState, ConsentStore};
 
 use super::Registered;
-use super::terminal::guarded;
 use crate::files::{Symlink, read_regular};
+use crate::guard::guarded;
 use crate::service::AgentEvent;
 
 /// The user's consent answers: stored (`Added`, `Never`) and for this run ("not now", asked,

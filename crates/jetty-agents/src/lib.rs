@@ -33,6 +33,7 @@
 mod claude;
 mod files;
 mod generic;
+mod guard;
 mod hook_listener;
 mod host;
 mod paths;

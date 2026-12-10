@@ -1,7 +1,6 @@
 //! One terminal as the host sees it, and the loop that runs its monitor.
 
 use std::collections::VecDeque;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use jetty_core::TerminalId;
@@ -11,6 +10,7 @@ use jetty_core::{
 use jetty_core::{truncate_bytes, truncate_chars};
 
 use crate::files::{self, Watch};
+use crate::guard::guarded;
 use crate::service::{AgentEvent, AgentSink};
 use crate::{MAX_COMMAND_TEXT_CHARS, MAX_OUTPUT_BYTES, MAX_TITLE_CHARS};
 
@@ -33,16 +33,6 @@ fn cut_event(event: &mut ActivityEvent) {
             }
         }
     }
-}
-
-/// Runs `f`, turning a panic into `None` (logged): a misbehaving adapter loses its terminal,
-/// never the host (standards §2, panics).
-pub(crate) fn guarded<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
-    let r = catch_unwind(AssertUnwindSafe(f));
-    if r.is_err() {
-        tracing::error!(what, "agent adapter panicked");
-    }
-    r.ok()
 }
 
 /// The adapter running a terminal's monitor.
