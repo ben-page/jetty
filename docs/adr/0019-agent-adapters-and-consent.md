@@ -34,7 +34,8 @@ Spec §7.4 wants a per-terminal status (working, needs you, done, failed, gone q
 - **Activity reaches a window in batches (R26).** The host collects one step's activity for a terminal into one event (a replayed transcript of thousands of commands included), and the router answers it with one `Activity` message of the changed entries, each once, as the log keeps them (at most `MAX_ACTIVITY_ENTRIES` per message). One message per command could overflow a client's 4096-message queue and drop the window.
 - **The panel and the markers never reflow terminals needlessly.** A terminal's activity panel opens by default only once it has a detected agent, at least one activity entry, and `open_for_agents` set (R24): an agent detected by its status app alone (any program printing OSC 7501 `app=`, or a `claude` over ssh) has no activity source, and an empty panel would only take width from the terminal. Every tab reserves the status marker's width whether one shows or not (R25), so a marker appearing never moves a wrapped tab row.
 - **Tab title (D10, R19).** The agent step uses only the agent's session name; the adapter's display name never appears in the title. Order: custom title, session name, OSC 7501 `title`, OSC 0/2, folder.
-- **Security rules the host enforces.** Session ids must be safe file stems (`[A-Za-z0-9_-]`, no leading `-`). Transcript watches must resolve inside `projects/` (no `..`). The resume command is `--resume=<id>`, never a separate argv (R12).
+- **Security rules the host enforces.** Session ids must be safe file stems (`[A-Za-z0-9_-]`, no leading `-`). Transcript watches must resolve inside `projects/` (no `..`). Resuming a session is not built; when it is, the id goes as `--resume=<id>`, never a separate argv (R12).
+  - Every monitor read and watch is confined to its adapter's `file_roots`, read once at start. The path is normalised lexically (`.` and `..` resolved without touching the filesystem) and compared by component, and the normalised path is the one opened. A read outside every root answers `FileMissing`; a watch outside is not started. An adapter with no roots reads nothing.
   - Every monitor read and watch (transcripts, pidfiles, folder listings) opens its path once with `O_NOFOLLOW | O_NONBLOCK` and checks what it opened with `fstat`. A symlink in the last component is never followed, a FIFO swapped in never stalls the host thread, and a folder is listed from the handle that was checked.
   - The user's settings file is read and written through its symlink (dotfiles often keep it elsewhere), still opened `O_NONBLOCK` and checked by `fstat`.
 - **Scope kept out.** Subagent commands (D7) and tool calls other than Bash are not in the panel. The scratch terminal has status but no panel (D16).
@@ -46,7 +47,7 @@ Spec §7.4 wants a per-terminal status (working, needs you, done, failed, gone q
 - **Storing the whole launch in the session record.** Rejected: it would freeze a stale command and env, and the server keeps no profile table (ADR-0016).
 
 ## Consequences
-- A WASM shim implements the two traits; the host grants file capabilities.
+- A WASM shim implements `AgentAdapter` and `AgentMonitor`, and `AgentIntegration` only if it offers a global integration (optional: `AgentAdapter::integration` defaults to none); the host grants file capabilities within the declared `file_roots`.
 - The wire is protocol 8 (status, activity, consent, `ReopenClosed.launch`); 6 is `CursorShape::Unset` and 7 workspaces and
   git context.
 - The router wakes every 500 ms while terminals live; the status poll and the output-activity bump are unmeasured (performance wave).
