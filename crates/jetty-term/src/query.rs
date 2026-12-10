@@ -5,7 +5,9 @@
 
 use jetty_core::links::{self, RawLink};
 use jetty_protocol::{Pos, PosRange, SearchQuery, SpanKind};
-use jetty_vt::{LineText, Point, RangeStep, SearchStep, TextProgress, TextShape};
+use jetty_vt::{
+    CellKind, LineText, Point, Position, RangeStep, SearchStep, TextProgress, TextShape,
+};
 
 use crate::events::cwd;
 use crate::term::TermState;
@@ -125,8 +127,9 @@ impl TermState {
         let Some(found) = links::detect(&scratch.text, offset) else {
             return Ok(None);
         };
-        // The first cell is the entry at the range's start; the last is the last entry before its end (a wide
-        // character has one entry, at its first cell, and the range's end is inclusive of that cell).
+        // The first cell is the entry at the range's start; the last is the last entry before its end. A wide
+        // character has one entry, at its head, so a range ending on one is extended to its spacer column, as
+        // `span` ends a wide glyph. An unmapped start or end answers `Ok(None)`.
         let starts = &scratch.starts;
         let first = starts.partition_point(|&(o, _)| o < found.range.start);
         let last = starts.partition_point(|&(o, _)| o < found.range.end);
@@ -136,10 +139,36 @@ impl TermState {
         ) else {
             return Ok(None);
         };
+        let end = if self.is_wide_head(end) {
+            Position::new(end.screen(), end.line(), end.offset() + 1)
+        } else {
+            end
+        };
         Ok(Some(RawHit {
             ranges: vec![range_of(jetty_vt::TextRange { start, end })],
             raw: RawLink::Text(found.kind),
         }))
+    }
+
+    /// Whether the cell at `at` is the first cell of a wide character.
+    fn is_wide_head(&self, at: Position) -> bool {
+        let Some(point) = self.term.locate(at) else {
+            return false;
+        };
+        let grid = self.term.grid();
+        let row = if point.row < 0 {
+            let back = usize::try_from(point.row.unsigned_abs()).unwrap_or(usize::MAX);
+            grid.history()
+                .len()
+                .checked_sub(back)
+                .and_then(|i| grid.history().get(i))
+        } else {
+            usize::try_from(point.row)
+                .ok()
+                .and_then(|r| grid.rows().get(r))
+        };
+        row.and_then(|r| r.cells().get(usize::from(point.col)))
+            .is_some_and(|c| c.kind() == CellKind::Wide)
     }
 
     /// The folder (host, path) that was current at the nearest shell mark at or above `at`; `None` when no

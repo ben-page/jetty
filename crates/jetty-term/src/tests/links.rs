@@ -84,3 +84,38 @@ fn cwd_keeps_the_host() {
     feed(&mut t, "\x1b]7;file:///a\x07\x1b]133;A\x07");
     assert_eq!(t.cwd_at(pos(&t, 0, 0)).unwrap(), Some((String::new(), "/a".into())));
 }
+
+#[test]
+fn a_detected_link_ending_in_a_wide_character_ends_on_its_spacer_column() {
+    let mut t = term();
+    feed(&mut t, "https://a.example/\u{65e5}");
+    let hit = t
+        .link_at(pos(&t, 0, 2), &mut LineText::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hit.raw,
+        RawLink::Text(DetectedKind::Url("https://a.example/\u{65e5}".into()))
+    );
+    assert_eq!(
+        (hit.ranges[0].start, hit.ranges[0].end),
+        (pos(&t, 0, 0), pos(&t, 0, 19))
+    );
+}
+
+#[test]
+fn an_osc8_link_ending_in_a_wide_character_ends_on_its_spacer_column() {
+    let mut t = term();
+    feed(
+        &mut t,
+        "\x1b]8;;https://x.test/\x1b\\ab\u{65e5}\x1b]8;;\x1b\\",
+    );
+    let hit = t
+        .link_at(pos(&t, 0, 0), &mut LineText::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (hit.ranges[0].start, hit.ranges[0].end),
+        (pos(&t, 0, 0), pos(&t, 0, 3))
+    );
+}
