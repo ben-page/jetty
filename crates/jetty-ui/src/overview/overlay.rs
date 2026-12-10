@@ -580,15 +580,15 @@ impl OverviewState {
     }
 
     /// The rows as drawn.
+    pub(crate) fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
     /// Each row's top in the list, then the list's height (see
     /// `list::row_tops`).
     #[cfg(test)]
     pub(crate) fn row_tops(&self) -> &[f32] {
         &self.tops
-    }
-
-    pub(crate) fn rows(&self) -> &[Row] {
-        &self.rows
     }
 
     /// How many times the rows were rebuilt.

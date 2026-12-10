@@ -164,8 +164,8 @@ impl RevealWait {
         now
     }
 
-    /// Whether to ask for a token now: a reveal is pending and has not asked
-    /// yet (marked asked at `now`).
+    /// Whether to ask for a token now: a `Reveal` or `RaiseWorkspace` is
+    /// pending and has not asked yet (marked asked at `now`).
     pub(super) fn token_request(&mut self, now: Instant) -> bool {
         match &mut self.pending {
             Some((_, at @ None)) => {
@@ -194,14 +194,14 @@ impl RevealWait {
         Some(target.msg(None))
     }
 
-    /// Whether a reveal waits for its token.
+    /// Whether a `Reveal` or `RaiseWorkspace` waits for its token.
     pub(super) fn waiting(&self) -> bool {
         self.pending.is_some()
     }
 
     /// The window (with no workspace) is to close: `true` when it may close
-    /// now; else it closes once the pending `Reveal` is sent
-    /// ([`take_close`](Self::take_close)).
+    /// now; else it closes once the pending `Reveal` or `RaiseWorkspace` is
+    /// sent ([`take_close`](Self::take_close)).
     pub(super) fn close_window(&mut self) -> bool {
         if self.pending.is_some() {
             self.close = true;
@@ -211,8 +211,8 @@ impl RevealWait {
         }
     }
 
-    /// Whether the window closes now: it was to close and its `Reveal` has
-    /// gone.
+    /// Whether the window closes now: it was to close and its `Reveal` or
+    /// `RaiseWorkspace` has gone.
     pub(super) fn take_close(&mut self) -> bool {
         self.pending.is_none() && std::mem::take(&mut self.close)
     }
@@ -305,8 +305,8 @@ impl ClientApp {
         }
     }
 
-    /// Closes a window with no workspace once its `Reveal` (if one waits for
-    /// its token) is sent.
+    /// Closes a window with no workspace once its `Reveal` or
+    /// `RaiseWorkspace` (if one waits for its token) is sent.
     pub(super) fn close_after_reveal(&mut self) {
         if self.raise.reveal.close_window() {
             self.close_empty_window();
@@ -315,10 +315,10 @@ impl ClientApp {
 
     /// From the end of `logic` and of `ui` (the frame of the click or key):
     /// asks for a pending reveal's token, takes a token that arrived, sends
-    /// the `Reveal` (with its token, or without after [`TOKEN_WAIT`]), and
-    /// closes the window if it waited for that. Keeps frames coming while a
-    /// token is awaited: the activator sees its answer only when a frame
-    /// pumps it.
+    /// the `Reveal` or `RaiseWorkspace` (with its token, or without after
+    /// [`TOKEN_WAIT`]), and closes the window if it waited for that. Keeps
+    /// frames coming while a token is awaited: the activator sees its answer
+    /// only when a frame pumps it.
     pub(super) fn reveal_tokens(&mut self, frame: &eframe::Frame) {
         let now = Instant::now();
         if self.raise.reveal.token_request(now)

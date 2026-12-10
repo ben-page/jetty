@@ -5,10 +5,12 @@
 //! alive nor act on a workspace beyond what the Overview offers.
 //!
 //! What the Overview offers: previewing, typing into and resizing any
-//! terminal (the window showing it is told when the preview lets go), revealing one (raising the window that shows it), raising a workspace's window as it is, attention, row actions
-//! by id, Clear all (every workspace), an empty window choosing a workspace,
-//! and the tray receiving every program notification. While a window's
-//! Overview is open, only its preview counts as looked at (#128).
+//! terminal (the window showing it is told when the preview lets go),
+//! revealing one (raising the window that shows it), raising a workspace's
+//! window as it is, attention, row actions by id, Clear all (every
+//! workspace), an empty window choosing a workspace, and the tray receiving
+//! every program notification. While a window's Overview is open, only its
+//! preview counts as looked at (#128).
 
 #![allow(clippy::expect_used)]
 mod common;
