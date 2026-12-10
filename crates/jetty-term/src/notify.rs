@@ -38,6 +38,9 @@ pub(crate) fn osc777(title: &[u8], body: &[u8]) -> Option<TerminalNotification> 
 enum Part {
     Title,
     Body,
+    /// A payload type that belongs to a notification but adds no text (`icon`, `buttons`); its
+    /// other keys still apply.
+    Unused,
 }
 
 /// One OSC 99 chunk's metadata.
@@ -54,8 +57,8 @@ struct Chunk<'a> {
 }
 
 impl<'a> Chunk<'a> {
-    /// Parses `k=v:k=v`; `None` when the chunk is not a title or body chunk, or its id is too
-    /// long.
+    /// Parses `k=v:k=v`; `None` when the chunk is a control (`close`, `alive`, `?`) or unknown
+    /// payload type, or its id is too long.
     fn parse(meta: &'a [u8]) -> Option<Self> {
         let mut chunk = Chunk {
             id: b"",
@@ -77,6 +80,7 @@ impl<'a> Chunk<'a> {
                     chunk.part = match value {
                         b"title" => Part::Title,
                         b"body" => Part::Body,
+                        b"icon" | b"buttons" => Part::Unused,
                         _ => return None,
                     }
                 }
@@ -120,6 +124,7 @@ impl Pending {
                 MAX_NOTIFY_TITLE,
             ),
             Part::Body => append(&mut self.body, &mut self.body_chars, text, MAX_NOTIFY_BODY),
+            Part::Unused => {}
         }
         // The last value given wins, an unknown one included.
         if let Some(u) = chunk.urgency {
@@ -128,6 +133,17 @@ impl Pending {
         if let Some(o) = chunk.occasion {
             self.occasion = parse_occasion(o);
         }
+    }
+
+    /// The most decoded bytes a chunk of `part` can still contribute: four per character that
+    /// fits (the longest UTF-8 form).
+    fn room(&self, part: Part) -> usize {
+        let chars = match part {
+            Part::Title => MAX_NOTIFY_TITLE - self.title_chars,
+            Part::Body => MAX_NOTIFY_BODY - self.body_chars,
+            Part::Unused => 0,
+        };
+        chars * 4
     }
 
     fn finish(self) -> Option<TerminalNotification> {
@@ -183,15 +199,21 @@ impl Osc99 {
     /// types are ignored and never answered.
     pub(crate) fn feed(&mut self, metadata: &[u8], data: &[u8]) -> Option<TerminalNotification> {
         let chunk = Chunk::parse(metadata)?;
+        let at = self.pending.iter().position(|p| p.id == chunk.id);
+        let room = at.and_then(|i| self.pending.get(i)).map_or_else(
+            || Pending::default().room(chunk.part),
+            |p| p.room(chunk.part),
+        );
         let decoded;
         let data = if chunk.base64 {
-            decoded = base64_decode(data)?;
+            // Cut to the base64 that decodes to at most `room` bytes, a whole number of quads.
+            let keep = (room / 3 * 4).min(data.len());
+            decoded = base64_decode(&data[..keep])?;
             &decoded[..]
         } else {
             data
         };
         let text = lossy(data);
-        let at = self.pending.iter().position(|p| p.id == chunk.id);
         if !chunk.done {
             if let Some(p) = at.and_then(|i| self.pending.get_mut(i)) {
                 p.add(&chunk, &text);
@@ -232,5 +254,71 @@ mod tests {
         let p = &osc99.pending[0];
         assert_eq!(p.body.chars().count(), MAX_NOTIFY_BODY);
         assert_eq!(p.title.chars().count(), MAX_NOTIFY_TITLE);
+    }
+
+    fn text_of(n: Option<TerminalNotification>) -> (String, String) {
+        let n = n.expect("a notification");
+        (n.title.unwrap_or_default(), n.body)
+    }
+
+    #[test]
+    fn a_final_chunk_of_an_ignored_type_delivers_the_notification() {
+        let mut osc99 = Osc99::default();
+        assert_eq!(osc99.feed(b"i=a:d=0:p=title", b"T"), None);
+        assert_eq!(osc99.feed(b"i=a:d=0:p=body", b"B"), None);
+        let got = osc99.feed(b"i=a:p=buttons:u=2:o=always", b"OK");
+        let n = got.expect("delivered");
+        assert_eq!(n.urgency, Some(Urgency::Critical));
+        assert_eq!(n.occasion, Some(Occasion::Always));
+        assert_eq!((n.title.as_deref(), n.body.as_str()), (Some("T"), "B"));
+        assert!(osc99.pending.is_empty());
+        // The ignored chunk adds no text, even when it is the final one.
+        osc99.feed(b"i=b:d=0", b"T");
+        let n = osc99.feed(b"i=b:p=icon", b"BODY").expect("delivered");
+        assert_eq!((n.title.as_deref(), n.body.as_str()), (Some("T"), ""));
+    }
+
+    #[test]
+    fn an_ignored_chunk_alone_delivers_nothing() {
+        let mut osc99 = Osc99::default();
+        assert_eq!(osc99.feed(b"p=icon", b"x"), None);
+        assert_eq!(osc99.feed(b"i=a:p=icon:u=2", b"x"), None);
+        assert!(osc99.pending.is_empty());
+    }
+
+    #[test]
+    fn control_payload_types_neither_deliver_nor_complete() {
+        let mut osc99 = Osc99::default();
+        osc99.feed(b"i=a:d=0", b"T");
+        for p in [&b"close"[..], b"alive", b"?"] {
+            let mut meta = b"i=a:u=2:p=".to_vec();
+            meta.extend_from_slice(p);
+            assert_eq!(osc99.feed(&meta, b"x"), None);
+        }
+        let n = osc99.feed(b"i=a:p=body", b"B").expect("still pending");
+        assert_eq!((n.title.as_deref(), n.body.as_str()), (Some("T"), "B"));
+        assert_eq!(n.urgency, None);
+    }
+
+    #[test]
+    fn an_oversize_base64_payload_is_cut_before_decoding() {
+        use base64::Engine as _;
+        let encode = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        let mut osc99 = Osc99::default();
+        let big = encode(&"x".repeat(768 * 1024));
+        let (_, body) = text_of(osc99.feed(b"e=1:p=body", big.as_bytes()));
+        assert_eq!(body.chars().count(), MAX_NOTIFY_BODY);
+        // Invalid base64 in the kept part drops the chunk, as before.
+        assert_eq!(osc99.feed(b"e=1", b"!!!!"), None);
+        // Invalid base64 beyond the cut is never decoded.
+        let mut late = encode(&"y".repeat(MAX_NOTIFY_TITLE * 4));
+        late.push_str(&"!".repeat(100));
+        let (title, _) = text_of(osc99.feed(b"e=1", late.as_bytes()));
+        assert_eq!(title.chars().count(), MAX_NOTIFY_TITLE);
+        // Short payloads, padded or not, are unaffected.
+        let (title, _) = text_of(osc99.feed(b"e=1", encode("hi").as_bytes()));
+        assert_eq!(title, "hi");
+        // An ignored type decodes nothing, so even invalid base64 is harmless.
+        assert_eq!(osc99.feed(b"e=1:p=icon", b"!!!!"), None);
     }
 }

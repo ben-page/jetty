@@ -313,6 +313,29 @@ fn osc99_queries_and_other_payloads_are_ignored() {
 }
 
 #[test]
+fn osc99_a_final_chunk_of_an_ignored_type_delivers() {
+    let mut t = term();
+    feed(&mut t, &osc("99;i=f:d=0:p=title;Title"));
+    feed(&mut t, &osc("99;i=f:d=0:p=body;Body"));
+    let ev = feed(&mut t, &osc("99;i=f:p=buttons:u=2;OK"));
+    let mut want = notification(NotifySource::Osc99, Some("Title"), "Body");
+    want.urgency = Some(Urgency::Critical);
+    assert_eq!(notifications(&ev), vec![want]);
+    // A control chunk neither delivers nor completes.
+    feed(&mut t, &osc("99;i=g:d=0;Title"));
+    assert_eq!(feed(&mut t, &osc("99;i=g:p=close;")), Vec::new());
+    let ev = feed(&mut t, &osc("99;i=g:p=body;B"));
+    assert_eq!(
+        notifications(&ev),
+        vec![notification(NotifySource::Osc99, Some("Title"), "B")]
+    );
+    // A 1 MiB base64 body on the final chunk is cut, not rejected.
+    let big = b64(&"z".repeat(700 * 1024));
+    let ev = feed(&mut t, &osc(&format!("99;e=1:p=body;{big}")));
+    assert_eq!(notifications(&ev).len(), 1);
+}
+
+#[test]
 fn osc99_pending_ids_are_bounded() {
     let mut t = term();
     for n in 1..=5 {
