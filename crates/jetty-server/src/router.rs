@@ -433,7 +433,7 @@ impl Router {
                 }
             }
         };
-        // Already done on the shutdown and panic paths; idempotent.
+        // Already done on the Quit All, shutdown and panic paths; idempotent.
         self.stop_listening();
         if !self.close_connections() {
             end = RouterEnd::Panicked;
@@ -484,7 +484,6 @@ impl Router {
             }
             Wake::Shutdown => {
                 tracing::info!("shutdown requested; ending everything");
-                self.stop_listening();
                 let fx = self.end_everything(now_unix());
                 self.apply(fx);
                 return Turn::Exit;
@@ -547,9 +546,12 @@ impl Router {
         }
     }
 
-    /// Quit and End Everything: notes every terminal's folder, then ends
-    /// them all (sessions go to Recently closed, every window is closed).
+    /// Quit and End Everything: stops listening (it always ends in an exit,
+    /// see `exit`), notes every terminal's folder, then ends them all
+    /// (sessions go to Recently closed; the windows are closed when the
+    /// returned effects are applied).
     fn end_everything(&mut self, now: u64) -> Vec<Effect> {
+        self.stop_listening();
         let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
         self.observe_cwds(&ts);
         self.model.quit_all(now)

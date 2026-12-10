@@ -1,7 +1,7 @@
 //! How the router lets go of its listener and its connections.
 //!
-//! Once the router decides to exit (no terminals and no clients, a
-//! shutdown, or a panic no terminal is blamed for), it stops listening
+//! Once the router decides to exit (no terminals and no clients, Quit All,
+//! a shutdown, or a panic no terminal is blamed for), it stops listening
 //! before it closes any window: no window is welcomed by a server that will
 //! not serve it, and a launch can start a new server on the same socket
 //! path. A closing window gets its last message, and a watchdog cuts a
@@ -254,6 +254,75 @@ mod tests {
             gone,
             "still listening while the store's last save was awaited"
         );
+    }
+
+    thread_local! {
+        /// The socket file a test watches, and whether it still existed at
+        /// each window's close (see [`note_listening`]).
+        static WATCHED: std::cell::RefCell<(Option<std::path::PathBuf>, Vec<bool>)> =
+            const { std::cell::RefCell::new((None, Vec::new())) };
+    }
+
+    /// A watchdog seam that starts no watchdog and notes whether the watched
+    /// socket file still existed: it runs as each window is closed, on the
+    /// router's (here the test's) thread.
+    #[allow(clippy::unnecessary_wraps)] // the `SpawnThread` seam's signature
+    fn note_listening(_name: String, _f: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        WATCHED.with(|w| {
+            let mut w = w.borrow_mut();
+            let listening = w.0.as_ref().is_some_and(|p| p.exists());
+            w.1.push(listening);
+        });
+        Ok(())
+    }
+
+    /// Quit All from a window, or from an empty window with another window
+    /// open: the router stops listening before it closes any window.
+    #[test]
+    fn quit_all_stops_listening_before_it_closes_any_window() {
+        for from_empty in [false, true] {
+            let mut r = test_support::router_with(
+                Arc::new(test_support::IdleSpawner),
+                crate::ExitWaits::default(),
+            );
+            r.spawn_watchdog = note_listening;
+            let dir = tempfile::tempdir().expect("dir");
+            let path = dir.path().join("s.sock");
+            let listener = jetty_platform::listen_at(&path).expect("listen");
+            r.listening = Some(
+                crate::listener::Listening::start(
+                    listener,
+                    crossbeam_channel::unbounded().0,
+                    Instant::now(),
+                    crate::QueueBudget::default(),
+                    Arc::new(crate::latency::KeyStamps::new(false)),
+                    jetty_platform::shutdown_listener,
+                )
+                .expect("listening"),
+            );
+            WATCHED.with(|w| *w.borrow_mut() = (Some(path), Vec::new()));
+            let (window, empty) = (WindowId::from(1), WindowId::from(2));
+            let (link_w, _gw) = link(window, AttachTo::Default);
+            r.attach(link_w);
+            let (link_e, _ge) = link(empty, AttachTo::Overview);
+            r.attach(link_e);
+            let from = if from_empty { empty } else { window };
+
+            let mut poll = Instant::now() + LIVENESS;
+            let wake = Wake::Msg(crate::router::RouterMsg::FromClient(
+                from,
+                jetty_protocol::ClientMsg::QuitAll,
+            ));
+            let end = r.turn(wake, &mut None, &mut poll);
+
+            assert!(matches!(end, Turn::Exit), "from_empty {from_empty}");
+            let seen = WATCHED.with(|w| w.borrow().1.clone());
+            assert_eq!(
+                seen,
+                [false],
+                "from_empty {from_empty}: closed one window, while listening?"
+            );
+        }
     }
 
     fn no_thread(_name: String, _f: Box<dyn FnOnce() + Send>) -> io::Result<()> {
