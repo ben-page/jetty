@@ -8,44 +8,89 @@ use crate::context::{ContextFact, ContextKey, TerminalContext};
 use crate::ids::TerminalId;
 use crate::session::SessionRecord;
 
-/// Errors from a [`SessionStore`].
+/// The cause of a failed store operation, kept apart from the rest of the error so
+/// [`std::error::Error::source`] reaches it. Core names no `std::io` type (standards section 1.1), so the
+/// adapter boxes its own.
+pub type StoreCause = Box<dyn std::error::Error + Send + Sync>;
+
+/// Errors from the store ports ([`SessionStore`], [`ClientStateStore`], [`ConsentStore`]).
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// The underlying storage failed.
-    #[error("{0}")]
-    Io(String),
+    /// The underlying storage failed. The one-line message is `<action> <path>: <cause>`.
+    #[error("{action} {path}: {source}")]
+    Io {
+        /// What was being done, such as `"read"`, `"write"`, `"create"` or `"encode"`.
+        action: &'static str,
+        /// The file or folder involved, for display. A name that is not UTF-8 is shown lossily.
+        path: String,
+        /// The failure itself.
+        #[source]
+        source: StoreCause,
+    },
     /// Stored data could not be understood.
     #[error("corrupt store: {0}")]
     Corrupt(String),
+    /// The stored file was written by a newer version than this build supports. It is left
+    /// untouched.
+    #[error("the store file is version {found}; this build supports up to version {supported}")]
+    Newer {
+        /// The version number the file carries.
+        found: u32,
+        /// The newest version this build reads and writes.
+        supported: u32,
+    },
 }
 
 /// Persistence of Recently closed session records.
-pub trait SessionStore {
+///
+/// Contract, for every implementation:
+/// - **Thread.** The server calls `load` once, on the thread that starts it, and `save` on the
+///   `jetty-persist` writer thread, which owns the store. The store is moved there, so it is [`Send`].
+/// - **Blocking.** Either call may block on storage. Neither may be called where blocking is unwelcome.
+/// - **`save`** replaces the whole content. A reader sees the old content or the new, never a mix.
+/// - **`load`** returns what was stored, or nothing when nothing was. It may clean up: remove leftover
+///   temp files of crashed saves, or move an unreadable file aside and report [`StoreError::Corrupt`]; the
+///   next `load` is then empty.
+/// - **A newer file** (written by a later version) is reported as [`StoreError::Newer`] by `load`, refused
+///   by `save`, and never changed or moved aside.
+pub trait SessionStore: Send {
     /// Loads the records, newest first.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if the store cannot be read or is corrupt.
+    /// Returns [`StoreError`] if the store cannot be read, is corrupt, or is newer than this build.
     fn load(&self) -> Result<Vec<SessionRecord>, StoreError>;
 
     /// Replaces the stored records with `items` (newest first).
     ///
     /// # Errors
-    /// Returns [`StoreError`] if the store cannot be written.
+    /// Returns [`StoreError`] if the store cannot be written, or holds a newer file.
     fn save(&self, items: &[SessionRecord]) -> Result<(), StoreError>;
 }
 
-/// Persistence of [`ClientState`]. Called off the UI thread; a missing store loads as the default.
-pub trait ClientStateStore {
+/// Persistence of [`ClientState`]. A missing store loads as the default.
+///
+/// Contract, for every implementation:
+/// - **Thread.** Shared as `Arc<dyn ClientStateStore>`, so it is [`Send`] and [`Sync`]. The client loads once on
+///   its main thread before the window opens; the UI saves on a short-lived thread it spawns for each save, so
+///   saves can overlap.
+/// - **Blocking.** Either call may block on storage.
+/// - **`save`** replaces the whole content. A reader sees the old content or the new, never a mix, and
+///   overlapping saves leave one whole file.
+/// - **`load`** may clean up: remove leftover temp files of crashed saves, or move an unreadable file aside and
+///   report [`StoreError::Corrupt`]; the next `load` is then the default.
+/// - **A newer file** is reported as [`StoreError::Newer`] by `load`, refused by `save`, and never changed or
+///   moved aside.
+pub trait ClientStateStore: Send + Sync {
     /// Loads the state, or the default when nothing is stored.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if the store cannot be read or is corrupt.
+    /// Returns [`StoreError`] if the store cannot be read, is corrupt, or is newer than this build.
     fn load(&self) -> Result<ClientState, StoreError>;
 
     /// Replaces the stored state.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if the store cannot be written.
+    /// Returns [`StoreError`] if the store cannot be written, or holds a newer file.
     fn save(&self, state: &ClientState) -> Result<(), StoreError>;
 }
 
@@ -116,17 +161,27 @@ pub enum ConsentState {
     Never,
 }
 
-/// Persistence of agent integration consent. Called off the UI thread; a missing store loads empty.
-pub trait ConsentStore {
+/// Persistence of agent integration consent. A missing store loads empty.
+///
+/// Contract, for every implementation:
+/// - **Thread.** The agent host owns the store, so it is [`Send`]. `load` runs when the host is built, and `save`
+///   on the agent host's thread whenever an answer changes.
+/// - **Blocking.** Either call may block on storage.
+/// - **`save`** replaces the whole content. A reader sees the old content or the new, never a mix.
+/// - **`load`** may move an unreadable file aside and report [`StoreError::Corrupt`]; the next `load` is then
+///   empty.
+/// - **A newer file** is reported as [`StoreError::Newer`] by `load`, refused by `save`, and never changed or
+///   moved aside.
+pub trait ConsentStore: Send {
     /// Loads the stored answers.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if the store cannot be read or is corrupt.
+    /// Returns [`StoreError`] if the store cannot be read, is corrupt, or is newer than this build.
     fn load(&self) -> Result<Vec<(AdapterId, ConsentState)>, StoreError>;
 
     /// Replaces the stored answers with `items`.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if the store cannot be written.
+    /// Returns [`StoreError`] if the store cannot be written, or holds a newer file.
     fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError>;
 }

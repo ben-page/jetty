@@ -104,8 +104,12 @@ pub(crate) fn remove_stale_temps(path: &Path, now: SystemTime) -> usize {
 }
 
 /// Maps an I/O failure on `path` to a [`StoreError`].
-pub(crate) fn io_err(context: &str, path: &Path, e: &io::Error) -> StoreError {
-    StoreError::Io(format!("{context} {}: {e}", path.display()))
+pub(crate) fn io_err(action: &'static str, path: &Path, e: &io::Error) -> StoreError {
+    StoreError::Io {
+        action,
+        path: path.display().to_string(),
+        source: Box::new(io::Error::new(e.kind(), e.to_string())),
+    }
 }
 
 /// Moves an unreadable file aside so it is never silently lost.
@@ -233,6 +237,54 @@ mod tests {
         for k in keep {
             assert!(k.exists(), "{}", k.display());
         }
+    }
+
+    #[test]
+    fn io_errors_keep_their_cause() {
+        use std::error::Error as _;
+        let cause = io::Error::new(io::ErrorKind::PermissionDenied, "no way in");
+        let err = io_err("read", Path::new("/state/client-state.json"), &cause);
+        assert_eq!(
+            err.to_string(),
+            "read /state/client-state.json: no way in",
+            "one line names the action, the path and the cause"
+        );
+        let StoreError::Io {
+            action,
+            path,
+            source,
+        } = &err
+        else {
+            panic!("not an Io error: {err:?}");
+        };
+        assert_eq!(*action, "read");
+        assert_eq!(path, "/state/client-state.json");
+        assert_eq!(source.to_string(), "no way in");
+        assert_eq!(
+            err.source().map(ToString::to_string).as_deref(),
+            Some("no way in")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_still_names_the_file() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/state/\xff\xfe.json"));
+        let cause = io::Error::from(io::ErrorKind::NotFound);
+        let msg = io_err("write", path, &cause).to_string();
+        assert!(msg.starts_with("write /state/"), "{msg}");
+        assert!(msg.contains(".json: "), "{msg}");
+    }
+
+    #[test]
+    fn boxed_stores_are_send() {
+        fn send<T: Send + ?Sized>() {}
+        fn send_sync<T: Send + Sync + ?Sized>() {}
+        send::<Box<dyn jetty_core::SessionStore>>();
+        send::<Box<dyn jetty_core::ConsentStore>>();
+        send_sync::<dyn jetty_core::ClientStateStore>();
+        send::<Box<dyn jetty_core::ClientStateStore>>();
     }
 
     #[cfg(unix)]

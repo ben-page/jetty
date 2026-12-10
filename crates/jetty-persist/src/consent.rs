@@ -102,8 +102,11 @@ impl ConsentStore for JsonConsentStore {
                 })
                 .collect(),
         };
-        let json =
-            serde_json::to_vec_pretty(&dto).map_err(|e| StoreError::Io(format!("encode: {e}")))?;
+        let json = serde_json::to_vec_pretty(&dto).map_err(|e| StoreError::Io {
+            action: "encode",
+            path: self.path.display().to_string(),
+            source: Box::new(e),
+        })?;
         write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, &e))
     }
 }
