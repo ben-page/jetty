@@ -150,11 +150,23 @@ pub struct ExitWaits {
     /// server returns anyway and logs at `error` that Recently closed may be
     /// stale.
     pub store: Duration,
+    /// How long a server that no client has reached waits for one
+    /// ([`NO_CLIENT_EXIT`]). Then, holding no terminals, it exits as when
+    /// its last client and terminal are gone.
+    pub no_client: Duration,
 }
+
+/// How long a server that no client has reached (a window, the tray helper,
+/// an empty window, or a refused attach) waits for one before it exits: its
+/// launch gave up or died.
+pub const NO_CLIENT_EXIT: Duration = Duration::from_secs(30);
 
 impl Default for ExitWaits {
     fn default() -> Self {
-        Self { store: STORE_WAIT }
+        Self {
+            store: STORE_WAIT,
+            no_client: NO_CLIENT_EXIT,
+        }
     }
 }
 
@@ -209,7 +221,9 @@ pub fn shell_choice(
 }
 
 /// Serves clients on `listener` until the model says the server may exit (no
-/// live terminals and no clients, after at least one client attached).
+/// live terminals and no clients, after at least one client attached), or
+/// until no client has reached it within [`NO_CLIENT_EXIT`] (its launch gave
+/// up or died) while it holds no terminals.
 ///
 /// Once the router decides to exit, and before it closes any window, no
 /// window is welcomed any more, the accept loop is stopped and the listener
@@ -281,7 +295,7 @@ fn run_inner(
         tx.clone(),
         shutdown,
         Arc::clone(&latency),
-        waits.store,
+        waits,
     )?;
     // The router stops it once it decides to exit; dropped with the router
     // if that thread never starts.

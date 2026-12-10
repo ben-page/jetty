@@ -61,7 +61,7 @@ use crate::persist::PersistWriter;
 use crate::view::{
     StatusParts, ViewInputs, session_views, tab_title, terminal_cwd, workspace_view,
 };
-use crate::{LiveSettings, ServerConfig, ServerError};
+use crate::{ExitWaits, LiveSettings, ServerConfig, ServerError};
 use context::ContextToRouter;
 use launch::{launch_of, path_of};
 use observers::{Observer, shown_elsewhere};
@@ -251,6 +251,9 @@ pub(crate) struct Router {
     /// No exit before the first client: the server is started for one. A
     /// refused client counts, so a server started for it does not idle.
     had_client: bool,
+    /// Until when a server no client has reached waits for one (see
+    /// `exit`); `None` for ever.
+    no_client_until: Option<Instant>,
     /// Sessions of clients told `WindowClosed`; joined before the router
     /// returns so the message is written before the server exits.
     closing: Vec<thread::JoinHandle<()>>,
@@ -321,7 +324,7 @@ impl Router {
         tx: Sender<RouterMsg>,
         shutdown: Receiver<()>,
         latency: Arc<KeyStamps>,
-        store_wait: Duration,
+        waits: ExitWaits,
     ) -> Result<Self, ServerError> {
         let damage = Arc::new(DamageMap::default());
         let recent = cfg.store.load().unwrap_or_else(|e| {
@@ -332,7 +335,7 @@ impl Router {
             .context
             .start(Arc::new(ContextToRouter { tx: tx.clone() }));
         let persist =
-            PersistWriter::spawn(cfg.store, store_wait).map_err(|source| ServerError::Thread {
+            PersistWriter::spawn(cfg.store, waits.store).map_err(|source| ServerError::Thread {
                 what: "persist",
                 source,
             })?;
@@ -368,6 +371,7 @@ impl Router {
             pending,
             taken: Vec::new(),
             had_client: false,
+            no_client_until: Instant::now().checked_add(waits.no_client),
             closing: Vec::new(),
             pending_drop: None,
             integration_dir: cfg.integration_dir,
@@ -510,29 +514,36 @@ impl Router {
             tracing::info!("no terminals and no clients left; exiting");
             return Turn::Exit;
         }
+        if self.nobody_came() {
+            tracing::info!("no client came; exiting");
+            return Turn::Exit;
+        }
         Turn::Continue
     }
 
     /// Waits for the next message, the shutdown signal, or (with clients
     /// attached, tabs waiting for placement or terminals alive) the next
-    /// timer.
+    /// timer; with none of those, the end of the wait for a first client.
     fn next(&self, next_poll: Instant) -> Wake {
-        if self.clients.is_empty() && self.pending_tabs.is_empty() && self.terms.is_empty() {
-            select! {
-                recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
-                recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
-                recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
-            }
+        let idle = self.clients.is_empty() && self.pending_tabs.is_empty() && self.terms.is_empty();
+        let until = if idle {
+            self.no_client_wait()
         } else {
-            let left = self
-                .next_wake(next_poll)
-                .saturating_duration_since(Instant::now());
-            select! {
+            Some(self.next_wake(next_poll))
+        };
+        let Some(until) = until else {
+            return select! {
                 recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
                 recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
                 recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
-                default(left) => Wake::Timeout,
-            }
+            };
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        select! {
+            recv(self.rx) -> m => m.map_or(Wake::Disconnected, Wake::Msg),
+            recv(self.shutdown) -> s => s.map_or(Wake::ShutdownGone, |()| Wake::Shutdown),
+            recv(self.live) -> s => s.map_or(Wake::LiveGone, Wake::Live),
+            default(left) => Wake::Timeout,
         }
     }
 

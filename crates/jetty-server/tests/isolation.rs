@@ -215,6 +215,7 @@ fn a_panic_that_ends_everything_stops_listening_first() {
         },
         ExitWaits {
             store: Duration::from_secs(600),
+            ..ExitWaits::default()
         },
     );
     let _release = gate.release_on_drop();

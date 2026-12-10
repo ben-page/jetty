@@ -278,8 +278,13 @@ const HELD: Duration = Duration::from_secs(600);
 /// server, so a failing test lets it exit.
 fn held_in_exit() -> (TestServer, Gate) {
     let (store, gate) = GatedStore::new();
-    let server =
-        TestServer::start_with_waits(|cfg| cfg.store = Box::new(store), ExitWaits { store: HELD });
+    let server = TestServer::start_with_waits(
+        |cfg| cfg.store = Box::new(store),
+        ExitWaits {
+            store: HELD,
+            ..ExitWaits::default()
+        },
+    );
     let (mut c, _) = attach(&server);
     c.send(&ClientMsg::QuitAll);
     c.wait_eof();
@@ -342,7 +347,10 @@ fn a_shutdown_stops_listening_before_it_closes_the_windows() {
     let (store, gate) = GatedStore::new();
     let (server, shutdown) = TestServer::start_with_shutdown_and(
         |cfg| cfg.store = Box::new(store),
-        ExitWaits { store: HELD },
+        ExitWaits {
+            store: HELD,
+            ..ExitWaits::default()
+        },
     );
     let _release = gate.release_on_drop();
     let (mut c, _) = attach(&server);
@@ -357,4 +365,19 @@ fn a_shutdown_stops_listening_before_it_closes_the_windows() {
         server.running(),
         "the server returned with its store closed"
     );
+}
+
+/// Its launch gave up or died: a server no client reaches exits on its own,
+/// as an idle one does, removing its socket file.
+#[test]
+fn a_server_no_client_reaches_exits_on_its_own() {
+    let mut server = TestServer::start_with_waits(
+        |_| {},
+        ExitWaits {
+            no_client: Duration::ZERO,
+            ..ExitWaits::default()
+        },
+    );
+    server.wait_exit();
+    assert!(!server.sock.exists(), "socket file removed on exit");
 }

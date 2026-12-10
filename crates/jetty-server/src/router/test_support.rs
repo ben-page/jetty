@@ -108,16 +108,37 @@ pub(crate) fn config() -> ServerConfig {
     }
 }
 
+/// Starts terminals that do nothing ([`KillCounting`] handles).
+pub(super) struct IdleSpawner;
+
+impl TerminalSpawner for IdleSpawner {
+    fn spawn(
+        &self,
+        _id: TerminalId,
+        _spec: SpawnSpec,
+        _sink: Arc<dyn TerminalSink>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError> {
+        Ok(kill_counting().0)
+    }
+}
+
 pub(super) fn router() -> Router {
+    router_with(Arc::new(NoSpawner), crate::ExitWaits::default())
+}
+
+/// A router starting terminals with `spawner`, with the exit path's `waits`.
+pub(super) fn router_with(spawner: Arc<dyn TerminalSpawner>, waits: crate::ExitWaits) -> Router {
     let (tx, rx) = unbounded();
+    let mut cfg = config();
+    cfg.spawner = spawner;
     Router::new(
-        config(),
+        cfg,
         Instant::now(),
         rx,
         tx,
         never(),
         Arc::new(crate::latency::KeyStamps::new(false)),
-        crate::STORE_WAIT,
+        waits,
     )
     .expect("router")
 }
