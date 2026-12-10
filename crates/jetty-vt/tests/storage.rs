@@ -75,7 +75,7 @@ fn text(rows: &[&str]) -> Vec<Option<String>> {
 
 fn damage(terminal: &mut Terminal) -> (DamageReport, Vec<u16>) {
     let mut rows = Vec::new();
-    let report = terminal.take_damage(&mut rows);
+    let report = terminal.take_damage(Instant::now(), &mut rows);
     (report, rows)
 }
 

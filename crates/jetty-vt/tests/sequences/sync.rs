@@ -2,11 +2,25 @@
 
 use std::time::{Duration, Instant};
 
-use jetty_vt::{DamageReport, DecMode, Size};
+use jetty_vt::{DamageReport, DecMode, Size, Terminal};
 
-use crate::support::{feed, feed_at, take, terminal};
+use crate::support::{feed, feed_at, take, take_at, terminal};
 
 const SECOND: Duration = Duration::from_secs(1);
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// A terminal with one drawn row and its damage taken, holding an update that began at `t0` and drew on row 0.
+fn held_at(t0: Instant) -> Terminal {
+    let mut t = terminal(10, 3);
+    feed_at(&mut t, b"ab", t0);
+    take_at(&mut t, t0);
+    feed_at(&mut t, b"\x1b[?2026hX", t0);
+    assert_eq!(take_at(&mut t, t0), (DamageReport::default(), vec![]));
+    t
+}
 
 fn sync_output(t: &jetty_vt::Terminal) -> bool {
     t.modes().dec(DecMode::SyncOutput)
@@ -120,4 +134,104 @@ fn esu_without_bsu_is_ignored() {
     take(&mut t);
     assert_eq!(feed(&mut t, b"\x1b[?2026lX"), []);
     assert_eq!(take(&mut t).1, [0]);
+}
+
+#[test]
+fn output_after_the_deadline_ends_the_hold() {
+    let t0 = Instant::now();
+    let mut t = held_at(t0);
+    feed_at(&mut t, b"Y", t0 + SECOND);
+    assert_eq!(
+        t.sync_deadline(),
+        None,
+        "a feed at the deadline ends the hold"
+    );
+    assert!(
+        sync_output(&t),
+        "an expiry keeps the mode, as flush_sync does"
+    );
+    let (report, rows) = take_at(&mut t, t0 + SECOND);
+    assert!(!report.full);
+    assert!(report.cursor_or_modes);
+    assert_eq!(rows, [0]);
+}
+
+#[test]
+fn take_damage_after_the_deadline_reports_without_a_feed() {
+    let t0 = Instant::now();
+    let mut t = held_at(t0);
+    assert_eq!(
+        take_at(&mut t, t0 + ms(999)),
+        (DamageReport::default(), vec![]),
+        "still held just before the deadline"
+    );
+    let (report, rows) = take_at(&mut t, t0 + SECOND);
+    assert!(report.cursor_or_modes);
+    assert_eq!(rows, [0]);
+    assert_eq!(t.sync_deadline(), None);
+    assert!(sync_output(&t));
+}
+
+#[test]
+fn rearming_cannot_hold_past_the_cap() {
+    let t0 = Instant::now();
+    let mut t = held_at(t0);
+    feed_at(&mut t, b"\x1b[?2026h", t0 + ms(900));
+    assert_eq!(t.sync_deadline(), Some(t0 + ms(1900)));
+    feed_at(&mut t, b"\x1b[?2026h", t0 + ms(1800));
+    assert_eq!(
+        t.sync_deadline(),
+        Some(t0 + 2 * SECOND),
+        "the deadline never passes the cap"
+    );
+    assert_eq!(take_at(&mut t, t0 + ms(1999)).1, Vec::<u16>::new());
+    assert_eq!(take_at(&mut t, t0 + 2 * SECOND).1, [0]);
+}
+
+#[test]
+fn an_expired_hold_shows_a_frame_before_a_new_update_holds() {
+    let t0 = Instant::now();
+    let mut t = held_at(t0);
+    let late = t0 + SECOND + ms(500);
+    feed_at(&mut t, b"\x1b[?2026hZ", late);
+    assert_eq!(
+        t.sync_deadline(),
+        Some(late + SECOND),
+        "the new update holds"
+    );
+    let (report, rows) = take_at(&mut t, late);
+    assert!(report.cursor_or_modes);
+    assert_eq!(rows, [0], "the expired hold owes one frame");
+    feed_at(&mut t, b"Q", late);
+    assert_eq!(
+        take_at(&mut t, late),
+        (DamageReport::default(), vec![]),
+        "after that frame the new update holds"
+    );
+}
+
+#[test]
+fn end_then_begin_in_every_feed_cannot_hold_past_the_cap() {
+    let t0 = Instant::now();
+    let mut t = held_at(t0);
+    let mut shown_at = None;
+    for step in 1..=40 {
+        let now = t0 + ms(100) * step;
+        feed_at(&mut t, b"\x1b[?2026lY\x1b[?2026h", now);
+        if !take_at(&mut t, now).1.is_empty() {
+            shown_at = Some(now);
+            break;
+        }
+    }
+    assert_eq!(shown_at, Some(t0 + 2 * SECOND));
+}
+
+#[test]
+fn a_time_before_the_begin_keeps_the_hold() {
+    let t0 = Instant::now();
+    let begin = t0 + SECOND;
+    let mut t = held_at(begin);
+    feed_at(&mut t, b"Y", t0);
+    assert_eq!(take_at(&mut t, t0), (DamageReport::default(), vec![]));
+    assert_eq!(t.sync_deadline(), Some(begin + SECOND));
 }

@@ -83,20 +83,25 @@ impl TermState {
         }
     }
 
-    /// Parses `bytes` from the PTY and appends resulting [`TermEvent`]s to `events`, in the byte
-    /// order of what caused them (a query's reply stays between the sequences around it).
-    pub fn feed(&mut self, bytes: &[u8], events: &mut Vec<TermEvent>) {
+    /// Parses `bytes` from the PTY, read at `now`, and appends resulting [`TermEvent`]s to
+    /// `events`, in the byte order of what caused them (a query's reply stays between the
+    /// sequences around it). A synchronized update whose deadline is at or before `now` ends
+    /// first.
+    pub fn feed(&mut self, bytes: &[u8], now: Instant, events: &mut Vec<TermEvent>) {
         let mut sink = Events::new(events, &mut self.osc99);
-        self.term.feed(bytes, Instant::now(), &mut sink);
+        self.term.feed(bytes, now, &mut sink);
     }
 
-    /// When a synchronized update (mode 2026) started by the program must be given up, if one is
-    /// pending. While it is pending, [`feed`](Self::feed) still applies output to the screen, but
-    /// [`take_damage`](Self::take_damage) reports nothing, so clients keep the previous frame.
+    /// When a synchronized update (mode 2026) started by the program is given up, if one is
+    /// pending: 1 s after its latest begin, and at most 2 s after the first begin since a frame
+    /// was last presentable. While it is pending, [`feed`](Self::feed) still applies output to
+    /// the screen, but [`take_damage`](Self::take_damage) reports nothing, so clients keep the
+    /// previous frame. A deadline at or before the caller's time is no longer pending: the next
+    /// `feed` or `take_damage` ends it.
     ///
-    /// Contract: the PTY reader waits for readability only until this deadline, then calls
-    /// [`flush_sync`](Self::flush_sync). Otherwise a program that begins an update and dies
-    /// mid-frame would freeze the screen.
+    /// The PTY reader waits for readability only until this deadline, then calls
+    /// [`flush_sync`](Self::flush_sync) and signals damage, so a program that begins an update
+    /// and goes quiet mid-frame is still shown.
     #[must_use]
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.term.sync_deadline()
@@ -165,11 +170,12 @@ impl TermState {
     /// All rows are returned for [`DamageKind::Full`].
     ///
     /// While a synchronized update is pending it reports [`DamageKind::None`] and keeps the
-    /// damage, viewport scrolls and resizes included, for the report after the update ends. A
-    /// change to no cell (cursor shape or visibility, a mode) is a [`DamageKind::Partial`] with no
-    /// rows.
-    pub fn take_damage(&mut self, rows: &mut Vec<u16>) -> DamageKind {
-        let report = self.term.take_damage(rows);
+    /// damage, viewport scrolls and resizes included, for the report after the update ends. An
+    /// update whose deadline is at or before `now` ends here; one that ended that way owes one
+    /// report, made even if a new update has begun since. A change to no cell (cursor shape or
+    /// visibility, a mode) is a [`DamageKind::Partial`] with no rows.
+    pub fn take_damage(&mut self, now: Instant, rows: &mut Vec<u16>) -> DamageKind {
+        let report = self.term.take_damage(now, rows);
         if report.full {
             DamageKind::Full
         } else if report.cursor_or_modes || !rows.is_empty() {

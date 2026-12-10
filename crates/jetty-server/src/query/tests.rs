@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::ops::Deref;
+use std::time::Instant;
 
 use jetty_protocol::{Pos, PosRange};
 use jetty_term::{Chunk, QueryError, TermState};
@@ -41,7 +42,11 @@ fn with_history(lines: usize) -> TermState {
     let mut state = TermState::new(20, 5, 1000);
     let mut events = Vec::new();
     for n in 0..lines {
-        state.feed(format!("line {n}\r\n").as_bytes(), &mut events);
+        state.feed(
+            format!("line {n}\r\n").as_bytes(),
+            Instant::now(),
+            &mut events,
+        );
     }
     state
 }

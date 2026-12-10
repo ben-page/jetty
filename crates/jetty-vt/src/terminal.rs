@@ -77,8 +77,9 @@ impl Terminal {
     }
 
     /// Consumes `bytes` of program output. Replies and events go to `sink` in the order of the bytes that caused
-    /// them; `now` is the time of this call.
+    /// them; `now` is the time of this call. A synchronized update whose deadline is at or before `now` ends first.
     pub fn feed<S: Sink>(&mut self, bytes: &[u8], now: Instant, sink: &mut S) {
+        self.state.sync.settle(now);
         let mut dispatcher = Dispatcher {
             ctx: Ctx {
                 state: &mut self.state,
@@ -138,14 +139,18 @@ impl Terminal {
     }
 
     /// Replaces `rows` with the screen rows that changed since the last call, ascending, and says whether that is
-    /// every row and whether the cursor or a mode changed. Nothing is reported while a synchronized update holds
-    /// the display.
+    /// every row and whether the cursor or a mode changed. `now` is the time of this call.
+    ///
+    /// Nothing is reported while a synchronized update holds the display. A hold whose deadline is at or before
+    /// `now` ends here, and a hold that ended that way owes one report, made even if a new update has begun since.
     #[must_use]
-    pub fn take_damage(&mut self, rows: &mut Vec<u16>) -> DamageReport {
+    pub fn take_damage(&mut self, now: Instant, rows: &mut Vec<u16>) -> DamageReport {
         rows.clear();
+        self.state.sync.settle(now);
         if self.state.sync.holds() {
             return DamageReport::default();
         }
+        self.state.sync.presented();
         let seen = Seen::of(&self.state);
         let cursor_or_modes = seen != self.seen;
         self.seen = seen;
@@ -157,13 +162,15 @@ impl Terminal {
         }
     }
 
-    /// When the current synchronized update ends by itself, if one is held.
+    /// When the current synchronized update ends by itself, if one is held: its latest begin's deadline, never
+    /// later than the cap on the total hold. A deadline at or before the caller's time is no longer a hold; the
+    /// next [`feed`](Self::feed) or [`take_damage`](Self::take_damage) ends it.
     #[must_use]
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.state.sync.deadline()
     }
 
-    /// Ends a synchronized update now.
+    /// Ends a synchronized update now; mode `?2026` stays set, as it does when the deadline ends one.
     pub fn flush_sync(&mut self) {
         self.state.sync.flush();
     }

@@ -114,7 +114,7 @@ impl Engine for JettyVt {
 
     fn take_damage(&mut self) -> Option<DamageSnap> {
         let mut rows = Vec::new();
-        let report = self.term.take_damage(&mut rows);
+        let report = self.term.take_damage(self.now, &mut rows);
         Some(DamageSnap {
             rows: rows.into_iter().map(usize::from).collect(),
             full: report.full,

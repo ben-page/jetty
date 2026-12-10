@@ -118,7 +118,7 @@ impl Feeder {
             };
             out.bytes += n;
             let mut s = self.state.lock();
-            s.feed(&buf[..n], events);
+            s.feed(&buf[..n], Instant::now(), events);
             out.deadline = s.sync_deadline();
         }
         if out.bytes > 0 {

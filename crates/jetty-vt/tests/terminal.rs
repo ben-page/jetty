@@ -34,7 +34,7 @@ fn screen_text(terminal: &Terminal) -> Vec<String> {
 
 fn take(terminal: &mut Terminal) -> (DamageReport, Vec<u16>) {
     let mut rows = vec![99];
-    let report = terminal.take_damage(&mut rows);
+    let report = terminal.take_damage(Instant::now(), &mut rows);
     (report, rows)
 }
 

@@ -17,7 +17,7 @@ fn term(cols: u16, rows: u16, scrollback: usize, input: &str) -> TermState {
 }
 
 fn feed(t: &mut TermState, input: &str) {
-    t.feed(input.as_bytes(), &mut Vec::new());
+    t.feed(input.as_bytes(), std::time::Instant::now(), &mut Vec::new());
 }
 
 fn row_starts(t: &TermState) -> Vec<Pos> {

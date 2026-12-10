@@ -1,5 +1,7 @@
 //! Behavioural tests for the emulation wrapper.
 
+use std::time::Instant;
+
 use jetty_protocol::{RowBuilder, decode_row};
 
 use crate::{RawRows, TermEvent, TermState, encode_rows};
@@ -10,7 +12,7 @@ pub(super) fn term() -> TermState {
 
 pub(super) fn feed(t: &mut TermState, s: &str) -> Vec<TermEvent> {
     let mut ev = Vec::new();
-    t.feed(s.as_bytes(), &mut ev);
+    t.feed(s.as_bytes(), Instant::now(), &mut ev);
     ev
 }
 
@@ -38,7 +40,7 @@ pub(super) fn screen_text(t: &TermState, cols: u16, rows: u16) -> String {
 
 pub(super) fn feed_bytes(t: &mut TermState, b: &[u8]) -> Vec<TermEvent> {
     let mut ev = Vec::new();
-    t.feed(b, &mut ev);
+    t.feed(b, Instant::now(), &mut ev);
     ev
 }
 

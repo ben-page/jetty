@@ -461,11 +461,13 @@ fn snapshot(
 ) -> Option<TermUpdate> {
     let mut u = TermUpdate::default();
     let (cols, rows) = st.size();
+    let now = Instant::now();
     let kind = if primary {
-        st.take_damage(&mut s.rows)
-    } else if st.sync_deadline().is_some() {
+        st.take_damage(now, &mut s.rows)
+    } else if st.sync_deadline().is_some_and(|deadline| deadline > now) {
         // Mid synchronized update: keep the previous frame, as
-        // `take_damage` does; its end marks the terminal again.
+        // `take_damage` does; its end marks the terminal again. An
+        // overdue deadline is no longer a hold.
         DamageKind::None
     } else {
         // Another session may take the damage: every row, damage untouched.
@@ -526,7 +528,7 @@ mod tests {
         let mut full = false;
         // Whatever a new terminal starts with is taken.
         let _ = snapshot(state.lock(), t, (&mut full, true), 1, &mut s);
-        state.lock().feed(b"hi", &mut Vec::new());
+        state.lock().feed(b"hi", Instant::now(), &mut Vec::new());
 
         // A session that is not the consumer: every row, damage left alone.
         let u = snapshot(state.lock(), t, (&mut full, false), 2, &mut s).expect("an update");

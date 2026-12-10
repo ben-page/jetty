@@ -145,8 +145,12 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
 - **OSC payloads are reported raw** and the host validates them (design §3.1). The engine parses two: OSC 9;4
   progress and OSC 50 cursor shape. It bounds one: titles (`MAX_TITLE_BYTES`, `TITLE_STACK_DEPTH`).
 - **Synchronized updates.** The `?2026` flag records the program's request; `SyncState` holds presentation until the
-  program ends the update, the deadline passes or the host calls `flush_sync`. The deadline is computed from the
-  caller's `now`, and `ops::resize` never touches it.
+  program ends the update, the host calls `flush_sync`, or a `feed` or `take_damage` whose `now` is at or past the
+  deadline ends it. Each begin re-arms the deadline 1 s from its `now`, never past a cap 2 s after the first begin
+  since a frame was last presentable (no hold pending at the start of a `feed` or `take_damage`), so an end and a
+  begin in the same output cannot extend it. A hold that expired owes one frame: the next `take_damage` reports even
+  if the same output began a new update. `sync_deadline` never passes the cap; expiry, like `flush_sync`, keeps
+  `?2026` set; and `ops::resize` never touches the deadline.
 - **One blink state.** DECSCUSR and `?12` both read and write `DecMode::CursorBlink`.
 - **Resets.** RIS rebuilds `State` from the configuration at the current size and keeps the titles and xterm's
   resource-backed modes. DECSTR acts on the active screen only; modes are terminal-wide.

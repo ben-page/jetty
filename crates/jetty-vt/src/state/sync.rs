@@ -2,32 +2,61 @@
 
 use std::time::{Duration, Instant};
 
-/// How long a synchronized update may hold the display before the host releases it.
+/// How long a synchronized update may hold the display after its latest begin.
 pub(crate) const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Whether output is held, and until when.
+/// How long begins may keep re-arming the hold after the first begin since a frame was last presentable.
+pub(crate) const SYNC_CAP: Duration = Duration::from_secs(2);
+
+/// Whether output is held, until when, and whether an expired hold still owes the host a frame.
+///
+/// Invariant: when `deadline` is set, so is `cap`, and `deadline <= cap`.
 #[derive(Debug, Default)]
 pub(crate) struct SyncState {
     deadline: Option<Instant>,
+    /// When the hold ends however often it is re-armed; set by the first begin since a frame was last presentable.
+    cap: Option<Instant>,
+    /// A hold expired, so the next damage report is due even if a new update has begun since.
+    owed: bool,
 }
 
 impl SyncState {
-    /// Starts holding damage; every begin re-arms the deadline from `now`.
+    /// Starts holding damage; every begin re-arms the deadline from `now`, never past the cap.
     pub(crate) fn begin(&mut self, now: Instant) {
-        self.deadline = Some(now.checked_add(SYNC_TIMEOUT).unwrap_or(now));
+        let cap = *self.cap.get_or_insert(after(now, SYNC_CAP));
+        self.deadline = Some(after(now, SYNC_TIMEOUT).min(cap));
     }
 
-    /// Stops holding damage.
+    /// Stops holding damage. The cap stays until a frame is presentable at a call boundary ([`Self::settle`]), so
+    /// an end followed by a begin in the same output cannot extend the hold.
     pub(crate) fn end(&mut self) {
         self.deadline = None;
     }
 
-    /// Whether damage is being held back.
-    pub(crate) fn holds(&self) -> bool {
-        self.deadline.is_some()
+    /// Ends an overdue hold (`now` at or past the deadline), owing the host one frame, and forgets the cap once
+    /// nothing is held. Called at the start of every feed and every damage take.
+    pub(crate) fn settle(&mut self, now: Instant) {
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.deadline = None;
+            self.owed = true;
+        }
+        if self.deadline.is_none() {
+            self.cap = None;
+        }
     }
 
-    /// When the hold ends by itself.
+    /// Whether damage is being held back: a hold is pending and no expired hold owes a frame. Call after
+    /// [`Self::settle`].
+    pub(crate) fn holds(&self) -> bool {
+        self.deadline.is_some() && !self.owed
+    }
+
+    /// Records that the host was given a frame.
+    pub(crate) fn presented(&mut self) {
+        self.owed = false;
+    }
+
+    /// When the hold ends by itself; never later than the cap.
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
@@ -36,4 +65,9 @@ impl SyncState {
     pub(crate) fn flush(&mut self) {
         self.end();
     }
+}
+
+/// `now + by`, or `now` if that is not representable.
+fn after(now: Instant, by: Duration) -> Instant {
+    now.checked_add(by).unwrap_or(now)
 }

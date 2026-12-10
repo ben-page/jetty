@@ -94,12 +94,12 @@ fn erase_pending_wrap() {
 fn erase_damages_only_erased_rows() {
     let mut terminal = run(10, 3, b"a\r\nb\r\nc");
     let mut damaged = Vec::new();
-    let _ = terminal.take_damage(&mut damaged);
+    let _ = terminal.take_damage(std::time::Instant::now(), &mut damaged);
     feed(&mut terminal, b"\x1b[2;1H\x1b[K");
-    let _ = terminal.take_damage(&mut damaged);
+    let _ = terminal.take_damage(std::time::Instant::now(), &mut damaged);
     assert_eq!(damaged, [1]);
     feed(&mut terminal, b"\x1b[J");
-    let _ = terminal.take_damage(&mut damaged);
+    let _ = terminal.take_damage(std::time::Instant::now(), &mut damaged);
     assert_eq!(damaged, [1, 2]);
 }
 

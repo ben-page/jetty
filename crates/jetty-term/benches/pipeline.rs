@@ -113,7 +113,7 @@ fn parse(c: &mut Criterion) {
         group.bench_function(format!("{name}/term_state"), |b| {
             b.iter(|| {
                 events.clear();
-                state.feed(black_box(&bytes), &mut events);
+                state.feed(black_box(&bytes), now, &mut events);
             });
         });
     }
@@ -124,8 +124,9 @@ fn parse(c: &mut Criterion) {
 fn filled_state(cols: u16, rows: u16) -> TermState {
     let mut state = TermState::new(cols, rows, SCROLLBACK);
     let mut events = Vec::new();
-    state.feed(&b"\r\n".repeat(100), &mut events);
-    state.feed(&payload(Case::DenseCells, cols, rows), &mut events);
+    let now = Instant::now();
+    state.feed(&b"\r\n".repeat(100), now, &mut events);
+    state.feed(&payload(Case::DenseCells, cols, rows), now, &mut events);
     state
 }
 
@@ -147,7 +148,7 @@ fn update(c: &mut Criterion) {
                     state.scroll(if up { 1 } else { -1 });
                     up = !up;
                     let start = Instant::now();
-                    let kind = state.take_damage(&mut damage);
+                    let kind = state.take_damage(start, &mut damage);
                     state.snapshot_rows(&damage, &mut raw);
                     encoded.clear();
                     encode_rows(&raw, &mut builder, &mut encoded);
@@ -169,7 +170,7 @@ fn frame(c: &mut Criterion) {
     let mut raw = RawRows::new();
     let mut builder = RowBuilder::new();
     let mut encoded = Vec::new();
-    state.take_damage(&mut damage);
+    state.take_damage(Instant::now(), &mut damage);
     state.snapshot_rows(&damage, &mut raw);
     encode_rows(&raw, &mut builder, &mut encoded);
     let mut update = TermUpdate::default();
@@ -191,7 +192,7 @@ fn select(c: &mut Criterion) {
     let mut events = Vec::new();
     let mut line: Vec<u8> = (0..199u8).map(|i| b'a' + i % 26).collect();
     line.extend_from_slice(b"\r\n");
-    state.feed(&line.repeat(SCROLLBACK + 100), &mut events);
+    state.feed(&line.repeat(SCROLLBACK + 100), Instant::now(), &mut events);
     assert!(state.history() as usize >= SCROLLBACK);
     let mut starts = Vec::new();
     state.row_starts(&mut starts);
