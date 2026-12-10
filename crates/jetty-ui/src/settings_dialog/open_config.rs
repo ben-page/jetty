@@ -46,45 +46,39 @@ mod tests {
     const SH: &str = "/bin/sh";
 
     /// Runs the launch's command under `sh` with a clean environment plus
-    /// `env`; None (with a message) when there is no `/bin/sh`.
-    fn run(path: &str, env: &[(&str, &str)]) -> Option<std::process::Output> {
-        if !Path::new(SH).exists() {
-            eprintln!("skipped: no {SH}");
-            return None;
-        }
+    /// `env`; fails the test, naming it, when there is no `/bin/sh`.
+    fn run(path: &str, env: &[(&str, &str)]) -> std::process::Output {
+        assert!(
+            Path::new(SH).exists(),
+            "this test needs {SH}, which does not exist"
+        );
         let spec = open_config_launch(Path::new(path));
         let mut cmd = Command::new(SH);
         cmd.args(&spec.command[1..]).env_clear();
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.envs(env.iter().copied());
-        Some(cmd.output().expect("sh runs"))
+        cmd.output().expect("sh runs")
     }
 
     #[test]
     fn the_path_is_one_argument_whatever_it_contains() {
         let path = r#"/tmp/a b/"q" $x'y"#;
-        let Some(out) = run(path, &[("VISUAL", "printf <%s>\\n")]) else {
-            return;
-        };
+        let out = run(path, &[("VISUAL", "printf <%s>\\n")]);
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("<{path}>\n"));
     }
 
     #[test]
     fn editor_arguments_split_into_words() {
-        let Some(out) = run(
+        let out = run(
             "/tmp/c.toml",
             &[("VISUAL", ""), ("EDITOR", "printf %s|%s\\n -u")],
-        ) else {
-            return;
-        };
+        );
         assert_eq!(String::from_utf8_lossy(&out.stdout), "-u|/tmp/c.toml\n");
     }
 
     #[test]
     fn no_editor_prints_the_path_and_starts_the_shell() {
-        let Some(out) = run("/tmp/c.toml", &[("SHELL", "/bin/true")]) else {
-            return;
-        };
+        let out = run("/tmp/c.toml", &[("SHELL", "/bin/true")]);
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
             text.contains("No editor is set ($VISUAL or $EDITOR). The config file is:\n"),

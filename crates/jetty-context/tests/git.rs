@@ -129,6 +129,17 @@ fn unborn_branch_is_named() {
     assert_eq!(ctx(&mut p, tmp.path()).branch, named("main"));
 }
 
+/// Fails the test, naming the version, unless the installed git has the reftable format (2.45).
+fn require_reftable_git() {
+    let v = git_version();
+    assert!(
+        v >= (2, 45),
+        "this test needs git 2.45 or newer for the reftable format; found {}.{}",
+        v.0,
+        v.1
+    );
+}
+
 /// The installed git's (major, minor) version.
 fn git_version() -> (u32, u32) {
     let out = Command::new("git").arg("--version").output().unwrap();
@@ -140,11 +151,7 @@ fn git_version() -> (u32, u32) {
 
 #[test]
 fn reftable_branch_is_read() {
-    let v = git_version();
-    if v < (2, 45) {
-        println!("skipped: git {v:?} is older than 2.45, which has no reftable format");
-        return;
-    }
+    require_reftable_git();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("rt");
     std::fs::create_dir_all(&root).unwrap();
@@ -224,10 +231,7 @@ fn watch_names_head() {
 
 #[test]
 fn watch_names_the_reftable_list() {
-    if git_version() < (2, 45) {
-        println!("skipped: git older than 2.45 has no reftable format");
-        return;
-    }
+    require_reftable_git();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("rt");
     std::fs::create_dir_all(&root).unwrap();
@@ -246,10 +250,7 @@ fn watch_names_the_reftable_list() {
 
 #[test]
 fn reftable_worktree_switch_is_watched() {
-    if git_version() < (2, 45) {
-        println!("skipped: git older than 2.45 has no reftable format");
-        return;
-    }
+    require_reftable_git();
     let tmp = tempfile::tempdir().unwrap();
     let main = tmp.path().join("main");
     std::fs::create_dir_all(&main).unwrap();

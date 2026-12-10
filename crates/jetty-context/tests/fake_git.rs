@@ -107,15 +107,15 @@ fn only_rev_parse_is_ever_run() {
         .status()
         .unwrap()
         .success();
-    if reftable {
-        assert_eq!(branch(&mut p, &canon(&rt)), Branch::Unknown);
-        git(&rt, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        assert_eq!(branch(&mut p, &canon(&rt)), Branch::Named("main".into()));
-        git(&rt, &["checkout", "-q", "--detach"]);
-        assert!(matches!(branch(&mut p, &canon(&rt)), Branch::Detached(_)));
-    } else {
-        println!("reftable scenario skipped: this git has no reftable format");
-    }
+    assert!(
+        reftable,
+        "this test needs git 2.45 or newer for the reftable format"
+    );
+    assert_eq!(branch(&mut p, &canon(&rt)), Branch::Unknown);
+    git(&rt, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    assert_eq!(branch(&mut p, &canon(&rt)), Branch::Named("main".into()));
+    git(&rt, &["checkout", "-q", "--detach"]);
+    assert!(matches!(branch(&mut p, &canon(&rt)), Branch::Detached(_)));
 
     let text = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = text.lines().collect();

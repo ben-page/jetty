@@ -73,14 +73,11 @@ fn bash_server(tweak: impl FnOnce(&mut ServerConfig)) -> (TempDir, TempDir, Test
     shell_server("bash", &[], tweak)
 }
 
-/// Whether `shell` is on `PATH`; prints the reason when it is not.
-fn have_shell(shell: &str) -> bool {
+/// Fails the test, naming `shell`, unless it is on `PATH`.
+fn require_shell(shell: &str) {
     let found = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(shell).is_file()));
-    if !found {
-        eprintln!("skipped: {shell} is not installed");
-    }
-    found
+    assert!(found, "this test needs {shell}, which is not installed");
 }
 
 /// Opens a second tab and returns its terminal.
@@ -568,9 +565,7 @@ const FISH: ShellCase = ShellCase {
 };
 
 fn rerun_long(case: &ShellCase) {
-    if !have_shell(case.name) {
-        return;
-    }
+    require_shell(case.name);
     let x = "x".repeat(5000);
     let (_scripts, _home, _server, mut c, t) =
         rerun_preloaded_in(case.name, &(case.long)(&x), case.rc);
@@ -583,9 +578,7 @@ fn rerun_long(case: &ShellCase) {
 }
 
 fn rerun_multi_line(case: &ShellCase) {
-    if !have_shell(case.name) {
-        return;
-    }
+    require_shell(case.name);
     let (_scripts, _home, _server, mut c, t) =
         rerun_preloaded_in(case.name, case.multi_line, case.rc);
     c.wait_screen(t, "ML-20");
@@ -599,9 +592,7 @@ fn rerun_multi_line(case: &ShellCase) {
 }
 
 fn rerun_after_reopen(case: &ShellCase) {
-    if !have_shell(case.name) {
-        return;
-    }
+    require_shell(case.name);
     let (_scripts, _home, server) = shell_server(case.name, case.rc, |_| {});
     let (mut c, _) = attach(&server);
     let rec = record_command(&mut c, case.sleeper);
