@@ -115,15 +115,23 @@ fn live_settings(s: &jetty_config::Settings) -> LiveSettings {
     }
 }
 
-/// The watcher's callback: a good reload goes to the router; a file that fails to load changes nothing.
+/// Logs each error in the settings file at `warn`, with the key it cost
+/// (the error's text carries its line and column).
+fn warn_settings_errors(errors: &[jetty_config::ConfigError]) {
+    for e in errors {
+        tracing::warn!(key = e.key().unwrap_or("(whole file)"), error = %e, "settings file error");
+    }
+}
+
+/// The watcher's callback: every reload goes to the router. A key that
+/// failed holds its running value in it; a file that is not TOML holds the
+/// running settings whole.
 fn forward_reloads(
     tx: crossbeam_channel::Sender<LiveSettings>,
-) -> impl Fn(Result<jetty_config::Settings, jetty_config::ConfigError>) + Send + 'static {
-    move |r| match r {
-        Ok(s) => {
-            let _ = tx.send(live_settings(&s));
-        }
-        Err(e) => tracing::warn!(error = %e, "the settings file did not reload; nothing changed"),
+) -> impl Fn(jetty_config::Loaded) + Send + 'static {
+    move |loaded| {
+        warn_settings_errors(&loaded.errors);
+        let _ = tx.send(live_settings(&loaded.settings));
     }
 }
 
@@ -827,12 +835,11 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
     if let Err(e) = spawn_signal_thread(shutdown_tx) {
         tracing::warn!(error = %e, "SIGTERM will end the server without recording sessions");
     }
-    let settings = jetty_config::load(&config_path()).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "could not load settings; using defaults");
-        jetty_config::Settings::default()
-    });
+    let loaded = jetty_config::load(&config_path(), &jetty_config::Settings::default());
+    warn_settings_errors(&loaded.errors);
+    let settings = loaded.settings;
     let (shell, fallback_shells) = shell_choice(
-        settings.shell,
+        settings.shell.clone(),
         jetty_platform::login_shell(),
         std::env::var("SHELL").ok(),
     );
@@ -876,7 +883,7 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
     // After the lock and the listener: a second server has exited before it watches. Kept until the
     // server returns; without it the server runs on the settings it started with.
     let (live_tx, live) = crossbeam_channel::unbounded();
-    let _watcher = jetty_config::watch(&config_path(), forward_reloads(live_tx))
+    let _watcher = jetty_config::watch(&config_path(), settings.clone(), forward_reloads(live_tx))
         .inspect_err(|e| tracing::warn!(error = %e, "settings will not follow the file"))
         .ok();
     tracing::info!(shell = ?shell, pid = std::process::id(), "server starting");
@@ -975,20 +982,29 @@ mod tests {
     }
 
     #[test]
-    fn bad_file_changes_nothing() {
+    fn a_bad_key_keeps_the_running_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let mut running = jetty_config::Settings::default();
+        running.shell = Some(vec!["/bin/zsh".into()]);
         let (tx, rx) = crossbeam_channel::unbounded();
         let on_change = forward_reloads(tx);
-        on_change(Err(jetty_config::ConfigError::Parse {
-            path: "config.toml".into(),
-            line: 1,
-            col: 1,
-            message: "bad".into(),
-        }));
-        assert!(rx.try_recv().is_err(), "an error sends nothing");
-        let mut s = jetty_config::Settings::default();
-        s.scrollback_lines = 99;
-        on_change(Ok(s));
-        assert_eq!(rx.try_recv().expect("a good reload").scrollback, 99);
+        // A bad `shell` costs only itself: the rest applies.
+        std::fs::write(&path, "shell = []\nscrollback_lines = 99\n").expect("write");
+        on_change(jetty_config::load(&path, &running));
+        let live = rx.try_recv().expect("a reload with an error still applies");
+        assert_eq!(live.scrollback, 99, "the good key applies");
+        assert_eq!(
+            live.shell,
+            vec!["/bin/zsh".to_owned()],
+            "the running shell stays"
+        );
+        // A file that is not TOML changes nothing.
+        std::fs::write(&path, "scrollback_lines = \n").expect("write");
+        on_change(jetty_config::load(&path, &running));
+        let live = rx.try_recv().expect("a reload");
+        assert_eq!(live.scrollback, running.scrollback_lines);
+        assert_eq!(live.shell, vec!["/bin/zsh".to_owned()]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::settings::{ConfigError, TabPosition, TabStyle, line_col, parse};
+use crate::settings::{ConfigError, Settings, TabPosition, TabStyle, line_col, parse};
 
 /// One setting the client saves.
 #[non_exhaustive]
@@ -113,8 +113,9 @@ pub fn write_setting(path: &Path, change: &SettingChange) -> Result<(), ConfigEr
 ///
 /// # Errors
 /// [`ConfigError::Parse`] if the file does not parse (it is left untouched),
-/// [`ConfigError::Invalid`] if an edit cannot be applied or the result would
-/// not load, [`ConfigError::Io`] if reading or writing fails.
+/// [`ConfigError::Edit`] if an edit cannot be applied, [`ConfigError::Invalid`]
+/// if the file or the result has a value the loader rejects,
+/// [`ConfigError::Io`] if reading or writing fails.
 pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigError> {
     let io_err = |source| ConfigError::Io {
         path: path.to_owned(),
@@ -125,28 +126,41 @@ pub fn write_settings(path: &Path, edits: &[SettingEdit]) -> Result<(), ConfigEr
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err(e)),
     };
-    parse(path, &text)?;
+    refuse_any_error(path, &text)?;
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
         let (line, col) = e.span().map_or((1, 1), |s| line_col(&text, s.start));
         ConfigError::Parse {
             path: path.to_owned(),
             line,
             col,
+            key: None,
             message: e.message().to_owned(),
         }
     })?;
     for edit in edits {
-        apply(&mut doc, edit).map_err(|message| ConfigError::Invalid {
+        apply(&mut doc, edit).map_err(|message| ConfigError::Edit {
             path: path.to_owned(),
             message,
         })?;
     }
     let out = doc.to_string();
-    parse(path, &out)?;
+    refuse_any_error(path, &out)?;
     if out == text {
         return Ok(());
     }
     replace_file(path, out.as_bytes()).map_err(io_err)
+}
+
+/// The writer's rule: a file with any error is refused, with its first error.
+fn refuse_any_error(path: &Path, text: &str) -> Result<(), ConfigError> {
+    match parse(path, text, &Settings::default())
+        .errors
+        .into_iter()
+        .next()
+    {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Sets or removes the edit's key, keeping a replaced value's decor (its
@@ -275,7 +289,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::settings::{PanelSide, load};
+    use crate::settings::{PanelSide, load_strict};
 
     fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
         let p = dir.path().join("config.toml");
@@ -417,7 +431,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, "[activity_panel]\nside = \"left\"\n");
         write_setting(&p, &SettingChange::ActivityPanelWidth(420.5)).unwrap();
-        let s = load(&p).unwrap();
+        let s = load_strict(&p).unwrap();
         assert!((s.activity_panel.width_px - 420.5).abs() < f32::EPSILON);
         assert_eq!(s.activity_panel.side, PanelSide::Left);
     }
@@ -437,7 +451,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, "[tabs]\nstyle = \"scroll\"\n");
         write_setting(&p, &SettingChange::TabPosition(TabPosition::Bottom)).unwrap();
-        let s = load(&p).unwrap();
+        let s = load_strict(&p).unwrap();
         assert_eq!(s.tabs.position, TabPosition::Bottom);
         assert_eq!(s.tabs.style, TabStyle::Scroll);
     }
@@ -448,7 +462,7 @@ mod tests {
         let p = file(&dir, "");
         write_setting(&p, &scroll()).unwrap();
         write_setting(&p, &SettingChange::FontSize(18.5)).unwrap();
-        let s = load(&p).unwrap();
+        let s = load_strict(&p).unwrap();
         assert_eq!(s.tabs.style, TabStyle::Scroll);
         assert!((s.font.size_px - 18.5).abs() < f32::EPSILON);
     }
@@ -471,7 +485,7 @@ mod tests {
             fs::read_to_string(&p).unwrap(),
             "# c\nscrollback_lines = 500\n\n[tray]\nenabled = false\n"
         );
-        assert!(!load(&p).unwrap().tray.enabled);
+        assert!(!load_strict(&p).unwrap().tray.enabled);
     }
 
     fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
@@ -529,7 +543,7 @@ mod tests {
         let text = fs::read_to_string(&p).unwrap();
         let key = text.find("emoji_font").unwrap();
         assert!(key < text.find("[font]").unwrap(), "{text}");
-        assert_eq!(load(&p).unwrap().emoji_font, "Twemoji");
+        assert_eq!(load_strict(&p).unwrap().emoji_font, "Twemoji");
     }
 
     #[test]
@@ -541,7 +555,7 @@ mod tests {
             fs::read_to_string(&p).unwrap(),
             "# mine\nscrollback_lines = 5000 # lines\n\n[font]\n"
         );
-        load(&p).unwrap();
+        load_strict(&p).unwrap();
     }
 
     #[test]
@@ -600,7 +614,7 @@ mod tests {
         let p = file(&dir, COMMENTED);
         for key in ["", "a.b.c", ".x", "x."] {
             let err = write_settings(&p, &[edit(key, None)]).unwrap_err();
-            assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
+            assert!(matches!(err, ConfigError::Edit { .. }), "{err:?}");
         }
         assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
     }
@@ -611,7 +625,7 @@ mod tests {
         let p = file(&dir, COMMENTED);
         for value in [None, Some(SettingValue::Str("x".into()))] {
             let err = write_settings(&p, &[edit("font", value)]).unwrap_err();
-            assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
+            assert!(matches!(err, ConfigError::Edit { .. }), "{err:?}");
             assert_eq!(fs::read_to_string(&p).unwrap(), COMMENTED);
         }
     }
@@ -627,7 +641,7 @@ mod tests {
             for value in [None, Some(SettingValue::Str("x".into()))] {
                 let err = write_settings(&p, &[edit(key, value.clone())]).unwrap_err();
                 assert!(
-                    matches!(err, ConfigError::Invalid { .. }),
+                    matches!(err, ConfigError::Edit { .. }),
                     "{key} {value:?}: {err:?}"
                 );
                 assert_eq!(fs::read_to_string(&p).unwrap(), text, "{key} {value:?}");

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use crate::settings::{ConfigError, Settings, load};
+use crate::settings::{ConfigError, Loaded, Settings, load};
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
@@ -17,8 +17,12 @@ pub struct Watcher {
     _inner: Arc<Mutex<RecommendedWatcher>>,
 }
 
-/// Watches `path` and calls `on_change` with the reloaded settings (or the
-/// error) after each burst of changes, debounced by 200 ms.
+/// Watches `path` and calls `on_change` with each reload after each burst of
+/// changes, debounced by 200 ms.
+///
+/// The first reload loads over `base` (what the caller runs on); each later
+/// one over the previous reload's settings, so a key that fails keeps the
+/// value in use, and a file that is not TOML changes nothing.
 ///
 /// The parent directory is watched (editors save via rename) and events are
 /// filtered by file name, so the file may be created after this call. A
@@ -33,7 +37,8 @@ pub struct Watcher {
 /// [`ConfigError::Watch`] if the watch cannot be established.
 pub fn watch(
     path: &Path,
-    on_change: impl Fn(Result<Settings, ConfigError>) + Send + 'static,
+    base: Settings,
+    on_change: impl Fn(Loaded) + Send + 'static,
 ) -> Result<Watcher, ConfigError> {
     let werr = |source| ConfigError::Watch {
         path: path.to_owned(),
@@ -78,6 +83,7 @@ pub fn watch(
     std::thread::Builder::new()
         .name("jetty-config-watch".to_owned())
         .spawn(move || {
+            let mut last = base;
             // Ends when the watcher (and with it the sender) is dropped.
             while rx.recv().is_ok() {
                 loop {
@@ -93,7 +99,9 @@ pub fn watch(
                     target.follow(&mut *w, &path, &dir, &target_name);
                 }
                 drop(inner);
-                on_change(load(&path));
+                let loaded = load(&path, &last);
+                last.clone_from(&loaded.settings);
+                on_change(loaded);
             }
         })
         .map_err(|e| werr(notify::Error::io(e)))?;
@@ -156,13 +164,25 @@ mod tests {
         std::fs::rename(&tmp, path).unwrap();
     }
 
-    fn start(path: &Path) -> (Watcher, mpsc::Receiver<Result<Settings, ConfigError>>) {
+    fn start(path: &Path) -> (Watcher, mpsc::Receiver<Loaded>) {
+        start_over(path, Settings::default())
+    }
+
+    /// Watches `path`, the first reload loading over `base`.
+    fn start_over(path: &Path, base: Settings) -> (Watcher, mpsc::Receiver<Loaded>) {
         let (tx, rx) = mpsc::channel();
-        let w = watch(path, move |r| {
+        let w = watch(path, base, move |r| {
             let _ = tx.send(r);
         })
         .unwrap();
         (w, rx)
+    }
+
+    /// The next reload's settings, which must have no error.
+    fn next_good(rx: &mpsc::Receiver<Loaded>) -> Settings {
+        let l = rx.recv_timeout(WAIT).unwrap();
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        l.settings
     }
 
     #[test]
@@ -172,17 +192,40 @@ mod tests {
         let (_w, rx) = start(&path);
 
         save(&path, "scrollback_lines = 123\n");
-        let s = rx.recv_timeout(WAIT).unwrap().unwrap();
-        assert_eq!(s.scrollback_lines, 123);
+        assert_eq!(next_good(&rx).scrollback_lines, 123);
 
         // A bad edit is reported as an error...
         save(&path, "scrollback_lines = \n");
-        assert!(rx.recv_timeout(WAIT).unwrap().is_err());
+        assert!(!rx.recv_timeout(WAIT).unwrap().errors.is_empty());
 
         // ...and a later good edit recovers.
         save(&path, "scrollback_lines = 7\n");
-        let s = rx.recv_timeout(WAIT).unwrap().unwrap();
-        assert_eq!(s.scrollback_lines, 7);
+        assert_eq!(next_good(&rx).scrollback_lines, 7);
+    }
+
+    #[test]
+    fn a_bad_save_after_a_good_one_keeps_the_good_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut base = Settings::default();
+        base.font.size_px = 30.0;
+        let (_w, rx) = start_over(&path, base);
+
+        save(&path, "scrollback_lines = 123\n[font]\nsize_px = 20.0\n");
+        assert_eq!(next_good(&rx).font.size_px, 20.0);
+
+        // The bad key keeps the last result's value, not the base given at start.
+        save(&path, "scrollback_lines = 456\n[font]\nsize_px = 999.0\n");
+        let l = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(l.settings.scrollback_lines, 456);
+        assert_eq!(l.settings.font.size_px, 20.0);
+        let costs: Vec<_> = l.errors.iter().map(ConfigError::key).collect();
+        assert_eq!(costs, [Some("font")]);
+
+        // A later good save reports no errors.
+        save(&path, "scrollback_lines = 7\n");
+        let s = next_good(&rx);
+        assert_eq!((s.scrollback_lines, s.font.size_px), (7, 14.0));
     }
 
     #[test]
@@ -192,7 +235,7 @@ mod tests {
         std::fs::write(&path, "scrollback_lines = 1\n").unwrap();
         let (_w, rx) = start(&path);
         save(&path, "scrollback_lines = 42\n");
-        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 42);
+        assert_eq!(next_good(&rx).scrollback_lines, 42);
     }
 
     #[test]
@@ -203,7 +246,7 @@ mod tests {
         let (_w, rx) = start(&path);
         assert!(path.parent().unwrap().is_dir());
         save(&path, "scrollback_lines = 9\n");
-        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 9);
+        assert_eq!(next_good(&rx).scrollback_lines, 9);
     }
 
     #[test]
@@ -230,7 +273,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let (_w, rx) = start(&link);
         save(&real, "scrollback_lines = 11\n");
-        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 11);
+        assert_eq!(next_good(&rx).scrollback_lines, 11);
     }
 
     #[cfg(unix)]
@@ -255,10 +298,10 @@ mod tests {
         let tmp = a.join("config.toml.new");
         std::os::unix::fs::symlink(&other, &tmp).unwrap();
         std::fs::rename(&tmp, &link).unwrap();
-        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 2);
+        assert_eq!(next_good(&rx).scrollback_lines, 2);
 
         save(&other, "scrollback_lines = 12\n");
-        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap().scrollback_lines, 12);
+        assert_eq!(next_good(&rx).scrollback_lines, 12);
         // The old target's directory is no longer watched.
         std::fs::write(&real, "scrollback_lines = 99\n").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());

@@ -276,13 +276,20 @@ fn exit_code(ended: Ended, read: Option<ReadEnd>) -> ExitCode {
     }
 }
 
+/// Logs each error in the settings file at `warn`, with the key it cost
+/// (the error's text carries its line and column).
+fn warn_settings_errors(errors: &[jetty_config::ConfigError]) {
+    for e in errors {
+        tracing::warn!(key = e.key().unwrap_or("(whole file)"), error = %e, "settings file error");
+    }
+}
+
 fn main() -> anyhow::Result<ExitCode> {
     init_tracing();
     let config_path = jetty_platform::config_path();
-    let settings = jetty_config::load(&config_path).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "could not load settings; using defaults");
-        Settings::default()
-    });
+    let loaded = jetty_config::load(&config_path, &Settings::default());
+    warn_settings_errors(&loaded.errors);
+    let settings = loaded.settings;
     let stream = match jetty_platform::connect() {
         Ok(s) => s,
         Err(e) => {
@@ -323,12 +330,12 @@ fn main() -> anyhow::Result<ExitCode> {
 
     let (settings_tx, settings_rx) = unbounded::<NotificationSettings>();
     let (enabled_tx, enabled_rx) = unbounded::<(bool, bool)>();
-    let _watcher = jetty_config::watch(&config_path, move |r| match r {
-        Ok(s) => {
-            let _ = enabled_tx.send((s.notifications.enabled, s.tray.enabled));
-            let _ = settings_tx.send(s.notifications);
-        }
-        Err(e) => tracing::warn!(error = %e, "the settings file did not reload"),
+    // Every reload applies: a key that failed holds its running value.
+    let _watcher = jetty_config::watch(&config_path, settings.clone(), move |loaded| {
+        warn_settings_errors(&loaded.errors);
+        let s = loaded.settings;
+        let _ = enabled_tx.send((s.notifications.enabled, s.tray.enabled));
+        let _ = settings_tx.send(s.notifications);
     })
     .inspect_err(|e| tracing::warn!(error = %e, "settings will not follow the file"))
     .ok();

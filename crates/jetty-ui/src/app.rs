@@ -102,7 +102,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
 use egui::Event;
-use jetty_config::{Action, Chord, ConfigError, Settings, TabPosition, TabStyle, Watcher};
+use jetty_config::{Action, Chord, Loaded, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView,
@@ -181,9 +181,10 @@ pub struct AppOptions {
     pub settings_path: PathBuf,
     /// The settings loaded at start.
     pub settings: Settings,
-    /// Why the settings file did not load at start (the `ConfigError`'s text),
-    /// shown as a notice while the window runs on defaults; `None`: it loaded.
-    pub settings_error: Option<String>,
+    /// Every error in the settings file at start (each `ConfigError`'s
+    /// text, in file order): each cost its key, which runs on its default.
+    /// Empty: the file loaded whole.
+    pub settings_errors: Vec<String>,
     /// Starts the server when none is running.
     pub start_server: StartServer,
     /// Take a screenshot and close (debugging and GUI checks).
@@ -569,10 +570,10 @@ pub struct ClientApp {
     /// The window holds it, not the dialog, so a Save applies whatever
     /// became of the dialog meanwhile (`settings_view::poll_save`).
     pending_save: Option<settings_view::PendingSave>,
-    settings_rx: Receiver<Result<Settings, ConfigError>>,
-    /// The last load's error (at start or on a reload), until a good reload;
-    /// the settings dialog shows it above its pages.
-    config_error: Option<String>,
+    settings_rx: Receiver<Loaded>,
+    /// The last load's errors (at start or on a reload), until a reload has
+    /// none; the settings dialog lists them above its pages.
+    config_errors: Vec<String>,
     /// The config file, which the settings dialog's Open config.toml opens.
     settings_path: PathBuf,
     tab_style: TabStyle,
@@ -748,7 +749,7 @@ impl ClientApp {
         let profiles = ProfileState::load(s);
         let bindings = load_bindings(s);
         let new_shortcuts = NewShortcuts::new(&bindings);
-        let (watcher, settings_rx) = watch_settings(&opts.settings_path, &ctx);
+        let (watcher, settings_rx) = watch_settings(&opts.settings_path, s.clone(), &ctx);
 
         let settings_writer =
             persist::SettingsWriter::start(opts.settings_path.clone(), ctx.clone())
@@ -795,7 +796,7 @@ impl ClientApp {
             settings_writer,
             pending_save: None,
             settings_rx,
-            config_error: None,
+            config_errors: Vec::new(),
             settings_path: opts.settings_path,
             ppp,
             cell_px,
@@ -874,17 +875,17 @@ impl ClientApp {
             recorded: test_support::Recorded::default(),
             ctx,
         };
-        app.take_startup_error(opts.settings_error);
+        app.take_startup_errors(opts.settings_errors);
         Ok(app)
     }
 
-    /// Takes in why the settings file did not load at start
-    /// (`AppOptions::settings_error`): the window opens with a notice, and
-    /// the settings dialog shows the error until a good reload, as after a
-    /// failed reload.
-    fn take_startup_error(&mut self, error: Option<String>) {
-        self.notice = notice::startup_notice(error.clone());
-        self.config_error = error;
+    /// Takes in the settings file's errors at start
+    /// (`AppOptions::settings_errors`): the window opens with a notice, and
+    /// the settings dialog lists them until a reload has none, as after a
+    /// reload with errors.
+    fn take_startup_errors(&mut self, errors: Vec<String>) {
+        self.notice = notice::startup_notice(&errors);
+        self.config_errors = errors;
     }
 
     /// The connection state; `None` while connecting or after a failure.
@@ -978,22 +979,22 @@ impl ClientApp {
         for e in failed {
             self.show_notice(format!("Settings not saved: {e}"));
         }
-        while let Ok(r) = self.settings_rx.try_recv() {
-            self.apply_reload(r);
+        while let Ok(loaded) = self.settings_rx.try_recv() {
+            self.apply_reload(loaded);
         }
         self.poll_save();
     }
 
-    /// One read of the config file, by the watcher or after a Save: good
-    /// settings apply ([`Self::on_settings_loaded`]); an error is shown and
-    /// kept for the settings dialog's banner.
-    fn apply_reload(&mut self, r: Result<Settings, ConfigError>) {
-        match r {
-            Ok(new) => self.on_settings_loaded(new),
-            Err(e) => {
-                self.show_notice(notice::settings_not_applied(&e));
-                self.config_error = Some(e.to_string());
-            }
+    /// One read of the config file, by the watcher or after a Save. Every
+    /// read applies ([`Self::on_settings_loaded`]): a key that failed holds
+    /// the value in use. Its errors are shown and kept for the settings
+    /// dialog's banner; applying clears the banner, so they are set after it.
+    fn apply_reload(&mut self, loaded: Loaded) {
+        self.on_settings_loaded(loaded.settings);
+        if !loaded.errors.is_empty() {
+            let errors: Vec<String> = loaded.errors.iter().map(ToString::to_string).collect();
+            self.show_notice(notice::settings_errors(&errors));
+            self.config_errors = errors;
         }
     }
 
@@ -1146,18 +1147,17 @@ fn window_has_focus(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.raw.focused)
 }
 
-/// Watches the settings file, waking `ctx` on a change; the watcher is
+/// Watches the settings file, waking `ctx` on a change; the first reload
+/// loads over `base`, the settings the window started on. The watcher is
 /// `None` (logged) when it cannot start.
 fn watch_settings(
     path: &std::path::Path,
+    base: Settings,
     ctx: &egui::Context,
-) -> (
-    Option<jetty_config::Watcher>,
-    Receiver<Result<Settings, ConfigError>>,
-) {
+) -> (Option<jetty_config::Watcher>, Receiver<Loaded>) {
     let (tx, rx) = unbounded();
     let wake = ctx.clone();
-    let watcher = jetty_config::watch(path, move |r| {
+    let watcher = jetty_config::watch(path, base, move |r| {
         let _ = tx.send(r);
         wake.request_repaint();
     })

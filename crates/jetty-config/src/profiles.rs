@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 
 use crate::keys::{self, Action, Chord};
-use crate::settings::ConfigError;
+use crate::settings::{ConfigError, Problem};
 
 /// Where a profile's terminal starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,10 +83,7 @@ pub fn profile_bindings(profiles: &[Profile]) -> Result<Vec<(Chord, usize)>, Con
     let mut out: Vec<(Chord, usize)> = Vec::new();
     for (i, p) in profiles.iter().enumerate() {
         let Some(text) = &p.shortcut else { continue };
-        let what = format!("profile {:?} shortcut = {text:?}", p.name);
-        let chord =
-            keys::parse_chord(text).map_err(|e| ConfigError::Binding(format!("{what}: {e}")))?;
-        keys::check_reserved(&chord, &what)?;
+        let chord = shortcut_chord(p, text)?;
         if let Some((_, j)) = out.iter().find(|(c, _)| *c == chord) {
             return Err(ConfigError::Binding(format!(
                 "profiles {:?} and {:?} have the same shortcut",
@@ -96,6 +93,16 @@ pub fn profile_bindings(profiles: &[Profile]) -> Result<Vec<(Chord, usize)>, Con
         out.push((chord, i));
     }
     Ok(out)
+}
+
+/// `p`'s shortcut `text` as a chord, unless it does not parse or is a bare
+/// Ctrl+letter.
+fn shortcut_chord(p: &Profile, text: &str) -> Result<Chord, ConfigError> {
+    let what = format!("profile {:?} shortcut = {text:?}", p.name);
+    let chord =
+        keys::parse_chord(text).map_err(|e| ConfigError::Binding(format!("{what}: {e}")))?;
+    keys::check_reserved(&chord, &what)?;
+    Ok(chord)
 }
 
 /// Most arguments in a profile's `command`: the wire's cap on a launch
@@ -115,113 +122,154 @@ fn valid_agent_id(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// Checks what a profile sends in a launch against the wire's caps: the
-/// counts and byte lengths, and no NUL in any text.
-fn check_launch_caps(p: &Profile) -> Result<(), String> {
+/// What a profile sends in a launch that breaks the wire's caps: the counts
+/// and byte lengths, and a NUL in any text. Each problem is placed below the
+/// profile.
+fn launch_cap_problems(p: &Profile) -> Vec<Problem> {
+    let mut out = Vec::new();
     let text = |field: &str, s: &str| {
         if s.len() > MAX_PROFILE_TEXT {
-            Err(format!(
+            Some(format!(
                 "{field} is {} bytes, over the limit of {MAX_PROFILE_TEXT}",
                 s.len()
             ))
         } else if s.contains('\0') {
-            Err(format!("{field} holds a NUL character"))
+            Some(format!("{field} holds a NUL character"))
         } else {
-            Ok(())
+            None
         }
     };
     let args = p.command.as_deref().unwrap_or_default();
     if args.len() > MAX_PROFILE_ARGS {
-        return Err(format!(
-            "command has {} arguments, over the limit of {MAX_PROFILE_ARGS}",
-            args.len()
-        ));
+        out.push(
+            Problem::new(format!(
+                "command has {} arguments, over the limit of {MAX_PROFILE_ARGS}",
+                args.len()
+            ))
+            .at("command"),
+        );
     }
-    for arg in args {
-        text("a command argument", arg)?;
+    for (j, arg) in args.iter().enumerate() {
+        if let Some(why) = text("a command argument", arg) {
+            out.push(Problem::new(why).at("command").at(j));
+        }
     }
-    if let ProfileCwd::Fixed(cwd) = &p.cwd {
-        text("cwd", cwd)?;
+    if let ProfileCwd::Fixed(cwd) = &p.cwd
+        && let Some(why) = text("cwd", cwd)
+    {
+        out.push(Problem::new(why).at("cwd"));
     }
     if p.env.len() > MAX_PROFILE_ENV {
-        return Err(format!(
-            "env has {} variables, over the limit of {MAX_PROFILE_ENV}",
-            p.env.len()
-        ));
+        out.push(
+            Problem::new(format!(
+                "env has {} variables, over the limit of {MAX_PROFILE_ENV}",
+                p.env.len()
+            ))
+            .at("env"),
+        );
     }
     for (key, value) in &p.env {
-        text("an env name", key)?;
-        text(&format!("env {key:.64?}"), value)?;
+        let why = text("an env name", key).or_else(|| text(&format!("env {key:.64?}"), value));
+        if let Some(why) = why {
+            out.push(Problem::new(why).at("env").at(key.as_str()));
+        }
     }
     if p.icon.as_deref().is_some_and(|i| i.contains('\0')) {
-        return Err("icon holds a NUL character".to_owned());
+        out.push(Problem::new("icon holds a NUL character").at("icon"));
     }
-    Ok(())
+    out
 }
 
-/// Checks the profile list: names, commands, env, icon, agent, shortcuts
-/// (against each other and against `action_bindings`) and `default_profile`.
-pub(crate) fn validate(
-    profiles: &[Profile],
-    action_bindings: &[(Chord, Action)],
-    default_profile: Option<&str>,
-) -> Result<(), String> {
+/// Every rule the profile list breaks by itself: it is empty, or a profile's
+/// name, command, env, icon, agent or shortcut is bad, or two profiles share
+/// a name or a shortcut. Each problem is placed at its profile's field.
+pub(crate) fn problems(profiles: &[Profile]) -> Vec<Problem> {
     if profiles.is_empty() {
-        return Err("profiles must contain at least one profile".to_owned());
+        return vec![Problem::new("profiles must contain at least one profile")];
     }
+    let mut out = Vec::new();
+    let mut chords: Vec<(Chord, usize)> = Vec::new();
     for (i, p) in profiles.iter().enumerate() {
+        let what = format!("profile {:?}", p.name);
+        let mut bad = |field: &str, why: String| out.push(Problem::new(why).under(i).at(field));
         let n = p.name.chars().count();
         if !(1..=64).contains(&n) {
-            return Err(format!(
-                "profile {:?}: name must be 1 to 64 characters, not {n}",
-                p.name
-            ));
+            bad(
+                "name",
+                format!("{what}: name must be 1 to 64 characters, not {n}"),
+            );
         }
         if profiles[..i].iter().any(|o| o.name == p.name) {
-            return Err(format!("duplicate profile name {:?}", p.name));
+            bad("name", format!("duplicate profile name {:?}", p.name));
         }
-        let what = format!("profile {:?}", p.name);
         if p.name.contains('\0') {
-            return Err(format!("{what}: name holds a NUL character"));
+            bad("name", format!("{what}: name holds a NUL character"));
         }
         if let Some(cmd) = &p.command
             && cmd.first().is_none_or(String::is_empty)
         {
-            return Err(format!("{what}: command must name a program"));
+            bad("command", format!("{what}: command must name a program"));
         }
         if let Some(key) = p.env.keys().find(|k| k.is_empty() || k.contains('=')) {
-            return Err(format!(
-                "{what}: env name {key:?} must be non-empty and contain no '='"
-            ));
+            bad(
+                "env",
+                format!("{what}: env name {key:?} must be non-empty and contain no '='"),
+            );
         }
-        check_launch_caps(p).map_err(|e| format!("{what}: {e}"))?;
         if let Some(icon) = &p.icon
             && icon.chars().count() > 4
         {
-            return Err(format!("{what}: icon {icon:?} is longer than 4 characters"));
+            bad(
+                "icon",
+                format!("{what}: icon {icon:?} is longer than 4 characters"),
+            );
         }
         if let Some(agent) = &p.agent
             && !valid_agent_id(agent)
         {
-            return Err(format!(
-                "{what}: agent {agent:?} must match [a-z0-9_-]{{1,64}}"
-            ));
+            bad(
+                "agent",
+                format!("{what}: agent {agent:?} must match [a-z0-9_-]{{1,64}}"),
+            );
         }
+        if let Some(text) = &p.shortcut {
+            match shortcut_chord(p, text) {
+                Err(e) => bad("shortcut", e.to_string()),
+                Ok(chord) => match chords.iter().find(|(c, _)| *c == chord) {
+                    Some((_, j)) => bad(
+                        "shortcut",
+                        format!(
+                            "profiles {:?} and {:?} have the same shortcut",
+                            profiles[*j].name, p.name
+                        ),
+                    ),
+                    None => chords.push((chord, i)),
+                },
+            }
+        }
+        out.extend(
+            launch_cap_problems(p)
+                .into_iter()
+                .map(|c| c.about(&what).under(i)),
+        );
     }
-    let chords = profile_bindings(profiles).map_err(|e| e.to_string())?;
-    for (chord, i) in &chords {
-        if let Some((_, action)) = action_bindings.iter().find(|(c, _)| c == chord) {
-            return Err(format!(
+    out
+}
+
+/// The first profile whose shortcut is the chord of an action in
+/// `action_bindings` (a whole-file rule: `[keys]` and `[[profiles]]`).
+pub(crate) fn clash(profiles: &[Profile], action_bindings: &[(Chord, Action)]) -> Option<Problem> {
+    profiles.iter().enumerate().find_map(|(i, p)| {
+        let chord = shortcut_chord(p, p.shortcut.as_deref()?).ok()?;
+        let (_, action) = action_bindings.iter().find(|(c, _)| *c == chord)?;
+        Some(
+            Problem::new(format!(
                 "profile {:?}: shortcut clashes with the {} action",
-                profiles[*i].name,
+                p.name,
                 action.name()
-            ));
-        }
-    }
-    if let Some(name) = default_profile
-        && !profiles.iter().any(|p| p.name == name)
-    {
-        return Err(format!("default_profile {name:?} names no profile"));
-    }
-    Ok(())
+            ))
+            .under(i)
+            .at("shortcut"),
+        )
+    })
 }

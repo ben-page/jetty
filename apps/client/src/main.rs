@@ -424,13 +424,12 @@ fn main() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let settings_path = jetty_platform::config_path();
-    let (settings, settings_error) = match jetty_config::load(&settings_path) {
-        Ok(settings) => (settings, None),
-        Err(e) => {
-            tracing::warn!(error = %e, "could not load settings; using defaults");
-            (jetty_config::Settings::default(), Some(e.to_string()))
-        }
-    };
+    let loaded = jetty_config::load(&settings_path, &jetty_config::Settings::default());
+    for e in &loaded.errors {
+        tracing::warn!(key = e.key().unwrap_or("(whole file)"), error = %e, "settings file error");
+    }
+    let settings_errors = loaded.errors.iter().map(ToString::to_string).collect();
+    let settings = loaded.settings;
     let env = client_env(|name| std::env::var(name).ok());
     let Start::Window(connection) = hand_off(&args, &settings, &env, latency_trace) else {
         return Ok(ExitCode::SUCCESS);
@@ -454,7 +453,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let options = AppOptions {
         settings_path,
         settings,
-        settings_error,
+        settings_errors,
         start_server,
         screenshot,
         debug_actions: args.debug_actions,

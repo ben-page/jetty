@@ -1,6 +1,6 @@
 //! The settings dialog: applying settings, and drawing the dialog.
 
-use jetty_config::{SettingValue, TabStyle, entry};
+use jetty_config::{Loaded, SettingValue, TabStyle, entry};
 use jetty_protocol::ClientMsg;
 
 use super::*;
@@ -12,6 +12,13 @@ fn open(app: &mut ClientApp) {
         app.font_px,
     )));
     assert!(app.open_dialog(d), "the settings dialog opens");
+}
+
+/// The config file at `path` as a window loads it; it must have no error.
+fn read_back(path: &Path) -> Settings {
+    let loaded = jetty_config::load(path, &Settings::default());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    loaded.settings
 }
 
 fn set(app: &mut ClientApp, key: &str, v: SettingValue) {
@@ -718,7 +725,7 @@ fn save_applies_the_written_settings_without_a_watcher() {
     let delay = settings_frame(&mut app);
     assert!(!app.dialog.is_open(), "closes on the writer's reply");
     assert_eq!(delay, Duration::ZERO, "a repaint at once");
-    let file = jetty_config::load(&path).expect("the file reads");
+    let file = read_back(&path);
     assert_eq!(
         new_terminal.read(&app.settings),
         SettingValue::Str("window".into())
@@ -773,7 +780,7 @@ fn an_older_reload_around_a_save_ends_on_the_saved_settings() {
     app.reload_file(before.clone());
     settings_frame(&mut app);
     assert!(!app.dialog.is_open());
-    let file = jetty_config::load(&path).expect("the file reads");
+    let file = read_back(&path);
     assert_eq!(app.settings, file);
     // Arriving in a later frame it is applied, as any reload is; the
     // watcher's reload of the Save's own write follows it and wins.
@@ -804,7 +811,7 @@ fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     assert!(the_dialog(&mut app).error.is_none());
     let mut saved = app.settings.clone();
     saved.tabs.style = TabStyle::Scroll;
-    tx.send(Ok(Ok(saved))).expect("send");
+    tx.send(Ok(Loaded::new(saved, Vec::new()))).expect("send");
     app.show_dialog(big(), 1, Vec::new());
     assert!(!app.dialog.is_open(), "closes on Ok");
     assert_eq!(
@@ -830,34 +837,31 @@ fn a_save_reply_asks_for_the_next_frame_at_once() {
     assert!(delay(&out) > Duration::ZERO, "{:?}", delay(&out));
     let mut saved = app.settings.clone();
     saved.tabs.style = TabStyle::Scroll;
-    tx.send(Ok(Ok(saved))).expect("send");
+    tx.send(Ok(Loaded::new(saved, Vec::new()))).expect("send");
     let out = app.show_dialog(big(), 1, Vec::new());
     assert!(!app.dialog.is_open());
     assert_eq!(delay(&out), Duration::ZERO);
 }
 
 #[test]
-fn a_saved_file_that_does_not_read_back_shows_the_error() {
+fn a_saved_file_that_reads_back_with_errors_shows_them() {
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     let tx = pending_save(&mut app);
-    let error = jetty_config::ConfigError::Invalid {
-        path: PathBuf::from("/x/config.toml"),
-        message: "changed under us".into(),
-    };
+    let mut saved = app.settings.clone();
+    saved.tabs.style = TabStyle::Scroll;
+    let error = load_error(3, "font", "font.size_px 999 is out of range");
     let text = error.to_string();
-    tx.send(Ok(Err(error))).expect("send");
+    tx.send(Ok(Loaded::new(saved, vec![error]))).expect("send");
     app.show_dialog(big(), 1, Vec::new());
-    // The write succeeded, so the dialog closes; the read back failed as a
-    // reload would, so it is shown as one.
+    // The write succeeded, so the dialog closes and the file applies; the
+    // read back has an error as a reload can, so it is shown as one.
     assert!(!app.dialog.is_open());
-    assert_eq!(app.config_error.as_deref(), Some(text.as_str()));
+    assert_eq!(app.tab_style, TabStyle::Scroll, "the rest applies");
+    assert_eq!(app.config_errors, std::slice::from_ref(&text));
     let notice = app.notice.as_ref().map(|(n, _)| n.clone());
-    assert_eq!(
-        notice,
-        Some(super::super::notice::settings_not_applied(&text))
-    );
+    assert_eq!(notice, Some(super::super::notice::settings_errors(&[text])));
 }
 
 #[test]
@@ -991,7 +995,7 @@ fn enter_commits_nothing() {
 #[test]
 fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     let mut app = ClientApp::for_test();
-    app.config_error = Some("config.toml:3:1: expected a value".into());
+    app.config_errors = vec!["config.toml:3:1: expected a value".into()];
     open(&mut app);
     set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
     let out = app.show_dialog(big(), 4, Vec::new());
@@ -1012,7 +1016,7 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     // A good reload clears both.
     let new = app.settings.clone();
     app.on_settings_loaded(new);
-    assert!(app.config_error.is_none());
+    assert_eq!(app.config_errors, Vec::<String>::new());
     assert!(the_dialog(&mut app).error.is_none());
     let out = app.show_dialog(big(), 2, Vec::new());
     assert!(
@@ -1024,11 +1028,69 @@ fn an_invalid_file_shows_a_banner_and_keeps_the_draft() {
     );
 }
 
+/// A load error at `line` in `config.toml`, costing `key`.
+fn load_error(line: usize, key: &str, message: &str) -> jetty_config::ConfigError {
+    jetty_config::ConfigError::Invalid {
+        path: "config.toml".into(),
+        line,
+        col: 1,
+        key: Some(key.to_owned()),
+        message: message.to_owned(),
+    }
+}
+
+#[test]
+fn a_reload_with_errors_applies_the_rest_and_keeps_the_banner() {
+    let mut app = ClientApp::for_test();
+    let feed = app.feed_settings();
+    let mut new = app.settings.clone();
+    new.tabs.style = TabStyle::Scroll;
+    let errors = vec![
+        load_error(3, "font", "font.size_px 999 is out of range"),
+        load_error(9, "window", "window.opacity 7 is out of range"),
+    ];
+    feed.send(jetty_config::Loaded::new(new, errors))
+        .expect("the app holds the receiver");
+    app.reload_settings();
+    // The rest applies; applying clears the banner, so the errors come after.
+    assert_eq!(app.settings.tabs.style, TabStyle::Scroll);
+    assert_eq!(app.tab_style, TabStyle::Scroll);
+    assert_eq!(
+        app.config_errors,
+        [
+            "config.toml:3:1: font.size_px 999 is out of range",
+            "config.toml:9:1: window.opacity 7 is out of range",
+        ]
+    );
+    let (notice, _) = app.notice.clone().expect("a notice");
+    assert_eq!(
+        notice,
+        "The settings file has 2 errors; the first: config.toml:3:1: font.size_px 999 is out of range"
+    );
+    // The banner lists both.
+    open(&mut app);
+    let out = app.show_dialog(big(), 4, Vec::new());
+    text(
+        &out,
+        "config.toml has 2 errors; Save will fail until they are fixed:",
+    );
+    text(&out, "config.toml:3:1: font.size_px 999 is out of range");
+    text(&out, "config.toml:9:1: window.opacity 7 is out of range");
+    // A reload with none clears it.
+    let same = app.settings.clone();
+    feed.send(jetty_config::Loaded::new(same, Vec::new()))
+        .expect("the app holds the receiver");
+    app.reload_settings();
+    assert_eq!(app.config_errors, Vec::<String>::new());
+    let out = app.show_dialog(big(), 2, Vec::new());
+    assert!(!texts(&out).iter().any(|(t, _)| t.contains("out of range")));
+}
+
 #[test]
 fn a_save_error_equal_to_the_banner_is_not_shown_twice() {
     let mut app = ClientApp::for_test();
     let e = "config.toml:3:1: expected a value";
-    app.config_error = Some(e.into());
+    app.config_errors = vec![e.into()];
     open(&mut app);
     the_dialog(&mut app).error = Some(e.into());
     let out = app.show_dialog(big(), 4, Vec::new());
@@ -1062,7 +1124,7 @@ fn the_sidebar_stops_a_gap_short_of_the_page() {
 #[test]
 fn a_file_invalid_at_start_shows_the_banner() {
     let mut app = ClientApp::for_test();
-    app.take_startup_error(Some("config.toml:3:1: expected a value".into()));
+    app.take_startup_errors(vec!["config.toml:3:1: expected a value".into()]);
     open(&mut app);
     let out = app.show_dialog(big(), 4, Vec::new());
     text(

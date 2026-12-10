@@ -15,16 +15,21 @@ const RESIZE_HINT: &str = "Resize panes: arrows (Shift: 5 cells); Enter or Esc t
 /// Space between the overlay and the area's bottom-left corner, in points.
 const MARGIN: f32 = 8.0;
 
-/// The notice for a settings file that did not apply: `error` is the
-/// `ConfigError`'s text (it carries the line and column of a parse error).
-pub(super) fn settings_not_applied(error: impl std::fmt::Display) -> String {
-    format!("Settings not applied: {error}")
+/// The notice for a settings file with errors: how many, and the first.
+/// Each error is a `ConfigError`'s text (it carries the line and column).
+/// `errors` is not empty.
+pub(super) fn settings_errors(errors: &[String]) -> String {
+    let first = errors.first().map_or("", String::as_str);
+    match errors.len() {
+        1 => format!("The settings file has 1 error: {first}"),
+        n => format!("The settings file has {n} errors; the first: {first}"),
+    }
 }
 
-/// The notice a window opens with when the settings file failed to load at
-/// start (`AppOptions::settings_error`); `None` when it loaded.
-pub(super) fn startup_notice(error: Option<String>) -> Option<(String, Instant)> {
-    error.map(|e| (settings_not_applied(e), Instant::now()))
+/// The notice a window opens with when the settings file had errors at
+/// start (`AppOptions::settings_errors`); `None` when it had none.
+pub(super) fn startup_notice(errors: &[String]) -> Option<(String, Instant)> {
+    (!errors.is_empty()).then(|| (settings_errors(errors), Instant::now()))
 }
 
 impl ClientApp {
@@ -132,11 +137,20 @@ mod tests {
 
     #[test]
     fn a_startup_settings_error_shows_as_a_notice() {
-        assert_eq!(startup_notice(None), None, "no error, no notice");
-        let (text, _) = startup_notice(Some("bad key at line 3".into())).expect("a notice");
-        assert_eq!(text, "Settings not applied: bad key at line 3");
+        assert_eq!(startup_notice(&[]), None, "no error, no notice");
+        let (text, _) = startup_notice(&["bad key at line 3".into()]).expect("a notice");
+        assert_eq!(text, "The settings file has 1 error: bad key at line 3");
+        let two = [
+            "bad key at line 3".to_owned(),
+            "bad value at line 9".to_owned(),
+        ];
+        let (text, _) = startup_notice(&two).expect("a notice");
+        assert_eq!(
+            text,
+            "The settings file has 2 errors; the first: bad key at line 3"
+        );
         let mut a = app();
-        a.notice = startup_notice(Some("bad key at line 3".into()));
+        a.notice = startup_notice(&two);
         let mut drawn = None;
         a.frame_in(AREA, 1.0, Vec::new(), |app, ui| drawn = app.draw_notice(ui));
         assert!(drawn.is_some(), "the first frame draws it");

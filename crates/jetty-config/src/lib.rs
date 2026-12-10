@@ -25,7 +25,7 @@ pub use profiles::{
 pub use schemes::{SCHEME_NAMES, scheme};
 pub use settings::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, ColorScheme,
-    ConfigError, CursorSettings, CursorStyle, FontSettings, KeyOverrides, KeyboardSettings,
+    ConfigError, CursorSettings, CursorStyle, FontSettings, KeyOverrides, KeyboardSettings, Loaded,
     MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MenuSettings, NewTerminal, OverviewSettings,
     PanelSide, Rgb, RowLayout, Settings, ShellIntegrationSettings, StatusSettings, TabPosition,
     TabSettings, TabStyle, WindowMode, WindowSettings, WorkspaceSettings, load,

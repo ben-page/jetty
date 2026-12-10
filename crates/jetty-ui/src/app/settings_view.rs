@@ -49,7 +49,8 @@ pub(super) struct PendingSave {
     /// The writer's answer.
     reply: Receiver<SaveReply>,
     /// The saving dialog's base, the settings from before the Save, which
-    /// a failed write puts back once that dialog is gone.
+    /// a failed write puts back once that dialog is gone; a good write
+    /// reads the file back over it (a key that fails keeps its value here).
     base: Settings,
     /// The window's font size when the saving dialog opened (it may have
     /// been zoomed), put back with `base`.
@@ -149,7 +150,7 @@ impl ClientApp {
             save_pending,
             &self.settings.profiles,
             &self.chrome,
-            self.config_error.as_deref(),
+            &self.config_errors,
         );
         match outcome {
             SettingsOutcome::Changed => self.preview_settings(),
@@ -197,9 +198,10 @@ impl ClientApp {
         d.error = None;
         match &self.settings_writer {
             Some(w) => {
+                let base = d.draft.base().clone();
                 self.pending_save = Some(PendingSave {
-                    reply: w.save_batch(edits),
-                    base: d.draft.base().clone(),
+                    reply: w.save_batch(edits, base.clone()),
+                    base,
                     opened_font_px: d.opened_font_px,
                 });
                 d.saving = true;
@@ -284,9 +286,9 @@ impl ClientApp {
             d.error = Some(error);
             return;
         }
-        let banner = self.config_error.take();
+        let banner = std::mem::take(&mut self.config_errors);
         self.on_settings_loaded(pending.base);
-        self.config_error = banner;
+        self.config_errors = banner;
         // After the put back, whose own notice (opacity) it replaces.
         self.show_notice(notice);
         if !matches!(self.dialog.as_ref(), Some(Dialog::Settings(_)))
@@ -401,7 +403,7 @@ impl ClientApp {
         if position {
             self.tab_position = place;
         }
-        self.config_error = None;
+        self.config_errors.clear();
         tracing::info!("settings reloaded");
     }
 

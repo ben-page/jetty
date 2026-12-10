@@ -55,7 +55,7 @@ use egui::output::IMEOutput;
 use egui::{
     Event, FullOutput, Galley, LayerId, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, pos2,
 };
-use jetty_config::{ConfigError, SettingChange, Settings};
+use jetty_config::{Loaded, SettingChange, Settings};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LayoutNode, Pos, ScratchView, ScreenView, SplitDir, TabView,
@@ -88,7 +88,7 @@ pub(super) struct Recorded {
     /// connection.
     pub(super) conn_state: Option<crate::ConnState>,
     /// The watcher's end of `settings_rx` ([`ClientApp::reload_file`]).
-    settings_tx: Option<Sender<Result<Settings, ConfigError>>>,
+    settings_tx: Option<Sender<Loaded>>,
     /// How many dialogs closed unanswered (`close_dialog`), whether or not
     /// their kind has a duty to run.
     pub(super) unanswered_closes: usize,
@@ -242,6 +242,14 @@ fn settled_ctx() -> egui::Context {
 }
 
 impl ClientApp {
+    /// Swaps in a fresh settings channel and returns its sender: what is sent
+    /// arrives as the watcher's reloads do, at the next `reload_settings`.
+    pub(super) fn feed_settings(&mut self) -> crossbeam_channel::Sender<jetty_config::Loaded> {
+        let (tx, rx) = unbounded();
+        self.settings_rx = rx;
+        tx
+    }
+
     /// An app with no workspace yet; see the module docs for what it lacks.
     // One field per line, as `ClientApp::new` sets them; splitting it would
     // only scatter the fields.
@@ -270,7 +278,7 @@ impl ClientApp {
             settings_writer: None,
             pending_save: None,
             settings_rx,
-            config_error: None,
+            config_errors: Vec::new(),
             settings_path: std::path::PathBuf::new(),
             tab_style: settings.tabs.style,
             tab_position: settings.tabs.position,
@@ -675,7 +683,8 @@ impl ClientApp {
             .settings_tx
             .as_ref()
             .expect("the test app keeps the sender");
-        tx.send(Ok(settings)).expect("the app holds the receiver");
+        tx.send(Loaded::new(settings, Vec::new()))
+            .expect("the app holds the receiver");
     }
 
     /// Makes `conn_state` report `state` from now on, whatever the link

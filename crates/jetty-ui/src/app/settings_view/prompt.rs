@@ -13,12 +13,12 @@ const ERROR_ON_LIGHT: Color32 = Color32::from_rgb(0xb0, 0x1e, 0x1e);
 /// The space under the notices, in points.
 const GAP: f32 = 8.0;
 
-/// The error banner (the config file's last reload error) and the last
-/// Save's error, each a line of framing over its text, above the pages. Draws nothing when
-/// there are none.
+/// The error banner (every error in the config file at the last load) and
+/// the last Save's error, each a line of framing over its text, above the
+/// pages. Draws nothing when there are none.
 pub(super) fn notices(
     ui: &mut Ui,
-    reload_error: Option<&str>,
+    reload_errors: &[String],
     save_error: Option<&str>,
     chrome: &ChromeColors,
 ) {
@@ -27,16 +27,19 @@ pub(super) fn notices(
     } else {
         ERROR_ON_LIGHT
     };
-    if let Some(text) = reload_error {
-        notice(
-            ui,
-            "config.toml has an error; Save will fail until it is fixed:",
-            text,
-            color,
-        );
+    if !reload_errors.is_empty() {
+        let frame = match reload_errors.len() {
+            1 => "config.toml has an error; Save will fail until it is fixed:".to_owned(),
+            n => format!("config.toml has {n} errors; Save will fail until they are fixed:"),
+        };
+        ui.label(RichText::new(frame).color(color));
+        for text in reload_errors {
+            ui.label(RichText::new(text).color(color));
+        }
+        ui.add_space(GAP);
     }
-    // A Save that failed on the very error the banner shows says nothing new.
-    if let Some(text) = save_error.filter(|t| Some(*t) != reload_error) {
+    // A Save that failed on an error the banner shows says nothing new.
+    if let Some(text) = save_error.filter(|t| !reload_errors.iter().any(|e| e == t)) {
         notice(ui, "Not saved:", text, color);
     }
 }

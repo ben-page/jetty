@@ -78,15 +78,15 @@ const FIRST_PROFILE: &str = "First profile";
 /// Escape is Cancel, unless it closes an open drop-down; on the "Discard
 /// changes?" prompt it is Keep editing. `save_pending` disables Save (any
 /// Save of the window's, this dialog's or an earlier one's); the pages are
-/// read-only while this dialog's own Save is pending. `reload_error` is the
-/// config file's last reload error, shown above the pages.
+/// read-only while this dialog's own Save is pending. `reload_errors` are the
+/// config file's errors at the last load, listed above the pages.
 pub(in crate::app) fn show_settings(
     ctx: &Context,
     d: &mut SettingsDialog,
     save_pending: bool,
     profiles: &[Profile],
     chrome: &ChromeColors,
-    reload_error: Option<&str>,
+    reload_errors: &[String],
 ) -> SettingsOutcome {
     // Escape that closes a drop-down is the drop-down's.
     let popup_open = Popup::is_any_open(ctx);
@@ -97,7 +97,7 @@ pub(in crate::app) fn show_settings(
         if asking {
             prompt::discard_question(ui, chrome);
         } else {
-            changed = body(ui, d, profiles, chrome, reload_error);
+            changed = body(ui, d, profiles, chrome, reload_errors);
         }
     };
     let left = |ui: &mut Ui| {
@@ -145,7 +145,7 @@ fn body(
     d: &mut SettingsDialog,
     profiles: &[Profile],
     chrome: &ChromeColors,
-    reload_error: Option<&str>,
+    reload_errors: &[String],
 ) -> bool {
     let height = ui.available_height();
     let mut changed = false;
@@ -161,7 +161,7 @@ fn body(
         let rest = vec2(ui.available_width(), height);
         ui.allocate_ui_with_layout(rest, Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(rest);
-            prompt::notices(ui, reload_error, d.error.as_deref(), chrome);
+            prompt::notices(ui, reload_errors, d.error.as_deref(), chrome);
             // The pages are read-only while a Save is pending.
             ui.add_enabled_ui(!d.saving, |ui| {
                 changed = pane(ui, d, profiles, chrome);

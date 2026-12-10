@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use jetty_config::{
-    ConfigError, SettingChange, SettingEdit, Settings, load, write_setting, write_settings,
+    ConfigError, Loaded, SettingChange, SettingEdit, Settings, load, write_setting, write_settings,
 };
 
 /// How long after the last change the file is written.
@@ -64,15 +64,17 @@ pub(super) fn held_during_drag(s: PendingSetting, queued: bool, dragging: bool) 
 }
 
 /// The answer to a Save: the write's outcome and, after a good write, the
-/// file read back, which can fail on its own like any reload.
-pub(super) type SaveReply = Result<Result<Settings, ConfigError>, ConfigError>;
+/// file read back over the Save's base, with its errors like any reload's.
+pub(super) type SaveReply = Result<Loaded, ConfigError>;
 
 /// What the writer thread is asked to do.
 enum Job {
     /// A menu choice, written after [`SAVE_DELAY`] with the others.
     Change(SettingChange),
-    /// The settings dialog's Save: written at once, read back, then answered.
-    Batch(Vec<SettingEdit>, mpsc::Sender<SaveReply>),
+    /// The settings dialog's Save: written at once, read back over the
+    /// settings (its base: a key that fails keeps its value there), then
+    /// answered.
+    Batch(Vec<SettingEdit>, Box<Settings>, mpsc::Sender<SaveReply>),
 }
 
 /// Writes setting changes to the config file on its own thread.
@@ -103,14 +105,16 @@ impl SettingsWriter {
                     let mut closed = false;
                     match first {
                         Job::Change(c) => changes.push(c),
-                        Job::Batch(edits, reply) => batch = Some((edits, reply)),
+                        Job::Batch(edits, base, reply) => batch = Some((edits, base, reply)),
                     }
                     // A batch ends the wait: its changes queued before it are
                     // written first, and nothing waits for the delay.
                     while batch.is_none() {
                         match rx.recv_timeout(SAVE_DELAY) {
                             Ok(Job::Change(c)) => changes.push(c),
-                            Ok(Job::Batch(edits, reply)) => batch = Some((edits, reply)),
+                            Ok(Job::Batch(edits, base, reply)) => {
+                                batch = Some((edits, base, reply));
+                            }
                             Err(RecvTimeoutError::Timeout) => break,
                             Err(RecvTimeoutError::Disconnected) => {
                                 closed = true;
@@ -133,16 +137,17 @@ impl SettingsWriter {
                     for change in &queued {
                         done.counter(change).fetch_sub(1, Ordering::AcqRel);
                     }
-                    if let Some((edits, reply)) = batch {
+                    if let Some((edits, base, reply)) = batch {
                         // Read back here, not on the UI thread, so the
                         // window applies what was written without a watcher.
-                        let result = write_settings(&path, &edits).map(|()| load(&path));
+                        let result = write_settings(&path, &edits).map(|()| load(&path, &base));
                         match &result {
                             Err(e) => tracing::warn!(error = %e, "settings not saved"),
-                            Ok(Err(e)) => {
-                                tracing::warn!(error = %e, "settings saved but not read back");
+                            Ok(loaded) => {
+                                for e in &loaded.errors {
+                                    tracing::warn!(error = %e, "settings saved; the file read back has an error");
+                                }
                             }
-                            Ok(Ok(_)) => {}
                         }
                         // The window may have closed; nobody then wants the
                         // answer.
@@ -174,13 +179,17 @@ impl SettingsWriter {
 
     /// Queues `edits` as one write, after the changes already queued and
     /// without the save delay. The receiver gets the outcome once, with the
-    /// file read back after a good write; if the writer thread is gone it
-    /// gets a disconnect instead.
-    pub(super) fn save_batch(&self, edits: Vec<SettingEdit>) -> mpsc::Receiver<SaveReply> {
+    /// file read back over `base` after a good write; if the writer thread is
+    /// gone it gets a disconnect instead.
+    pub(super) fn save_batch(
+        &self,
+        edits: Vec<SettingEdit>,
+        base: Settings,
+    ) -> mpsc::Receiver<SaveReply> {
         let (reply, rx) = mpsc::channel();
         if let Some(tx) = &self.tx {
             // A failed send drops the reply sender, which is the disconnect.
-            let _ = tx.send(Job::Batch(edits, reply));
+            let _ = tx.send(Job::Batch(edits, Box::new(base), reply));
         }
         rx
     }
@@ -364,21 +373,28 @@ mod tests {
         let path = dir.path().join("config.toml");
         let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
         std::fs::write(&path, "[tabs]\nstyle = \"scroll\"\n").expect("seed");
-        let rx = w.save_batch(vec![font_edit()]);
+        let rx = w.save_batch(vec![font_edit()], Settings::default());
         let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
         let text = std::fs::read_to_string(&path).expect("written");
         assert!(text.contains("size_px = 16"), "{text}");
         // The reply carries the whole file as read back after the write.
-        let Ok(Ok(settings)) = reply else {
+        let Ok(Loaded {
+            settings, errors, ..
+        }) = reply
+        else {
             panic!("the file read back: {reply:?}");
         };
+        assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(settings.font.size_px.to_bits(), 16.0f32.to_bits());
         assert_eq!(
             settings.tabs.style,
             TabStyle::Scroll,
             "the rest of the file"
         );
-        assert_eq!(settings, jetty_config::load(&path).expect("the file reads"));
+        assert_eq!(
+            settings,
+            jetty_config::load(&path, &Settings::default()).settings
+        );
     }
 
     #[test]
@@ -388,7 +404,7 @@ mod tests {
         let bad = "[font\nsize_px = \n";
         std::fs::write(&path, bad).expect("seed");
         let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
-        let rx = w.save_batch(vec![font_edit()]);
+        let rx = w.save_batch(vec![font_edit()], Settings::default());
         let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
         assert!(matches!(reply, Err(ConfigError::Parse { .. })), "{reply:?}");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), bad);

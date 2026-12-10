@@ -36,7 +36,7 @@ fn notice_text(app: &ClientApp) -> Option<String> {
 
 /// A write error, as the writer would report one.
 fn write_error() -> ConfigError {
-    ConfigError::Invalid {
+    ConfigError::Edit {
         path: PathBuf::from("/x/config.toml"),
         message: "no space left".into(),
     }
@@ -112,7 +112,7 @@ fn a_save_reply_after_the_dialog_closed_still_applies() {
         release(&held);
         settings_frame(&mut app);
         settings_frame(&mut app);
-        let file = jetty_config::load(&path).expect("the file reads");
+        let file = read_back(&path);
         assert_eq!(
             new_terminal.read(&app.settings),
             SettingValue::Str("window".into()),
@@ -159,7 +159,7 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     // keeps the file's error banner.
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, _) = saving_app(dir.path(), Some("[font\n"));
-    app.config_error = Some("the file's error".into());
+    app.config_errors = vec!["the file's error".into()];
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
     set(
         &mut app,
@@ -181,7 +181,7 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     );
     assert!(app.pending_save.is_none());
     assert_eq!(app.settings, Settings::default(), "the base is put back");
-    assert_eq!(app.config_error.as_deref(), Some("the file's error"));
+    assert_eq!(app.config_errors, ["the file's error"]);
 
     // A writer that stopped before it answered, in a zoomed window: the
     // base and the zoom the dialog opened over come back.
@@ -201,18 +201,22 @@ fn a_failed_save_after_the_dialog_closed_is_not_silent() {
     assert_eq!(app.font_px.to_bits(), 20.0f32.to_bits(), "the zoom");
     assert_eq!(app.settings, Settings::default(), "the base is put back");
 
-    // Written, but the file read back does not parse: shown as a reload's
-    // error is, notice and banner.
+    // Written, but the file read back has an error: the rest applies, and
+    // the error is shown as a reload's is, notice and banner.
     let mut app = ClientApp::for_test();
     open(&mut app);
     set(&mut app, "new_terminal", SettingValue::Str("window".into()));
     let tx = pending_save(&mut app);
     cancel_saving(&mut app);
-    let text = write_error().to_string();
-    tx.send(Ok(Err(write_error()))).expect("send");
+    let mut saved = Settings::default();
+    saved.tabs.style = TabStyle::Scroll;
+    let error = load_error(3, "font", "font.size_px 999 is out of range");
+    let text = error.to_string();
+    tx.send(Ok(Loaded::new(saved, vec![error]))).expect("send");
     settings_frame(&mut app);
-    assert_eq!(app.config_error.as_deref(), Some(text.as_str()));
-    assert_eq!(notice_text(&app), Some(notice::settings_not_applied(&text)));
+    assert_eq!(app.tab_style, TabStyle::Scroll, "the rest applies");
+    assert_eq!(app.config_errors, std::slice::from_ref(&text));
+    assert_eq!(notice_text(&app), Some(notice::settings_errors(&[text])));
 
     // With a newer dialog open, the failure is the window's notice: the
     // newer dialog did not save, so it shows no error of its own, and it is

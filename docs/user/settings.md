@@ -2,12 +2,16 @@
 
 Jetty reads `~/.config/jetty/config.toml` (or `$XDG_CONFIG_HOME/jetty/config.toml`) and reloads it when it changes.
 Every setting follows the file while Jetty runs, with no restart. A few apply only to terminals started after the
-change, and opacity has a limit; each says so below. A file with an error changes nothing, and every window shows
-"Settings not applied" with the error. A window opened while the file has an error shows the same notice and runs on
-the defaults.
+change, and opacity has a limit; each says so below.
 
-Every setting is optional: a missing one takes its default. A missing file means all defaults. An unknown key, a
-wrong type or an out-of-range value is an error, and the whole file is rejected.
+Every setting is optional: a missing one takes its default. A missing file means all defaults. A wrong type or an
+out-of-range value is an error that costs only its top-level key: a top-level setting, or a whole table such as
+`[font]` or `[[profiles]]`. That key keeps the value in use (its default when Jetty starts), and every other key
+loads. An unknown key is an error too, and changes nothing. A file that is not TOML changes nothing at all.
+
+Every error is reported with its line and column. Within one table, a value that does not parse shows only the
+first such error; values that parse but are out of range all show. Each window shows a notice with the number of
+errors and the first one, and the settings dialog lists them all. The server and the tray log each error.
 
 ## The Settings dialog
 
@@ -19,7 +23,7 @@ asks "Discard changes?" first.
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
 
 The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
-When the file has an error, a banner at the top of the dialog shows it.
+When the file has errors, a banner at the top of the dialog lists every one until a reload has none.
 
 Open config.toml opens the file in a new tab that runs `$VISUAL`, else `$EDITOR`, through your login shell. With
 neither set, the tab prints the path and stays at a shell. Limits: a non-interactive login shell reads `.zprofile` but

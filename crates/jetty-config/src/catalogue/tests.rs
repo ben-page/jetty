@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::*;
-use crate::settings::{ConfigError, load};
+use crate::settings::{ConfigError, load_strict};
 use crate::write::{COMMENTED, write_settings};
 
 fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
@@ -18,7 +18,7 @@ fn load_with(entry: &Entry, v: &SettingValue) -> Result<Settings, ConfigError> {
     let dir = tempfile::tempdir().unwrap();
     let p = file(&dir, "");
     write_settings(&p, &[entry.edit(v)])?;
-    load(&p)
+    load_strict(&p)
 }
 
 fn str_value(s: &str) -> SettingValue {
@@ -255,11 +255,11 @@ fn edits_keep_the_rest_of_the_file() {
     for e in entries() {
         let dir = tempfile::tempdir().unwrap();
         let p = file(&dir, COMMENTED);
-        let v = other_value(e, &load(&p).unwrap());
+        let v = other_value(e, &load_strict(&p).unwrap());
         write_settings(&p, &[e.edit(&v)]).unwrap_or_else(|err| panic!("{}: {err}", e.key));
         let text = fs::read_to_string(&p).unwrap();
         assert_keeps_the_fixture(e.key, &text);
-        assert_eq!(e.read(&load(&p).unwrap()), v, "{}", e.key);
+        assert_eq!(e.read(&load_strict(&p).unwrap()), v, "{}", e.key);
     }
 }
 
