@@ -296,6 +296,13 @@ impl NotifyPolicy {
         ids.into_iter().map(NotifyAction::Close).collect()
     }
 
+    /// Forgets every show still in flight: the service that would have reported them is gone. What was on
+    /// screen is the caller's to close ([`NotifyPolicy::clear_all`]).
+    pub fn abandon_in_flight(&mut self) {
+        self.in_flight.clear();
+        self.doomed.clear();
+    }
+
     /// Pauses notifications until `until`; `None` resumes. Events during a pause are dropped, not queued.
     pub fn pause_until(&mut self, until: Option<Instant>) {
         self.paused_until = until;
@@ -958,5 +965,41 @@ mod tests {
             p.shown(tid(1), 9),
             "nothing was in flight at the withdrawal"
         );
+    }
+
+    #[test]
+    fn a_show_failed_after_clear_all_dooms_nothing_later() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        assert!(p.clear_all().is_empty());
+        p.show_failed(tid(1));
+        p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 2),
+        );
+        assert!(p.shown(tid(1), 9), "the cleared show was settled");
+    }
+
+    #[test]
+    fn abandoned_shows_doom_nothing_later() {
+        let (mut p, t0) = primed(StatusView::Working);
+        p.on_view(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &settings(),
+            at(t0, 1),
+        );
+        assert!(p.clear_all().is_empty());
+        p.abandon_in_flight();
+        p.on_view(
+            &one(vec![term(1, StatusView::Failed)]),
+            &settings(),
+            at(t0, 2),
+        );
+        assert!(p.shown(tid(1), 9));
     }
 }

@@ -2,6 +2,7 @@
 //! the service loop: it only queues work here and reads results back over a channel.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ pub(super) struct NoteWorker {
     jobs: Sender<NoteJob>,
     /// Results, in the order the calls finished.
     pub(super) done: Receiver<NoteDone>,
+    /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself.
+    retired: Arc<AtomicBool>,
 }
 
 impl NoteWorker {
@@ -52,10 +55,26 @@ impl NoteWorker {
     pub(super) fn start<N: Notifier + 'static>(n: N) -> std::io::Result<Self> {
         let (jobs, rx) = bounded(NOTIFY_QUEUE);
         let (tx, done) = unbounded();
+        let retired = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&retired);
         thread::Builder::new()
             .name("jetty-tray-notify".into())
-            .spawn(move || serve_notes(&n, &rx, &tx))?;
-        Ok(Self { jobs, done })
+            .spawn(move || serve_notes(&n, &rx, &tx, &flag))?;
+        Ok(Self {
+            jobs,
+            done,
+            retired,
+        })
+    }
+
+    /// Starts retiring the worker, which the caller then drops without waiting for it. Every result it has
+    /// reported so far is returned, in order; a notification still being shown is closed by the worker as soon
+    /// as the server answers, and a show still queued is never made. The calls queued before (the closes) still
+    /// go out.
+    pub(super) fn retire(&self) -> Vec<NoteDone> {
+        // The flag first: a result sent before the drain is in the list, one sent after sees the flag.
+        self.retired.store(true, Ordering::SeqCst);
+        self.done.try_iter().collect()
     }
 
     /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it
@@ -98,25 +117,33 @@ fn report_markup<N: Notifier>(n: &N, done: &Sender<NoteDone>) -> bool {
     }
 }
 
-fn serve_notes<N: Notifier>(n: &N, jobs: &Receiver<NoteJob>, done: &Sender<NoteDone>) {
+fn serve_notes<N: Notifier>(
+    n: &N,
+    jobs: &Receiver<NoteJob>,
+    done: &Sender<NoteDone>,
+    retired: &AtomicBool,
+) {
     let mut known = report_markup(n, done);
     for job in jobs {
         match job {
             NoteJob::Show { term, note } => {
+                if retired.load(Ordering::SeqCst) {
+                    continue;
+                }
                 if !known {
                     known = report_markup(n, done);
                 }
                 match n.notify(&note) {
                     Ok(id) => {
-                        if done.send(NoteDone::Shown { term, id }).is_err() {
-                            return;
+                        // Sent first, then the flag is read: see `NoteWorker::retire`.
+                        let _ = done.send(NoteDone::Shown { term, id });
+                        if retired.load(Ordering::SeqCst) {
+                            let _ = n.close(id);
                         }
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "a notification could not be shown");
-                        if done.send(NoteDone::Failed { term }).is_err() {
-                            return;
-                        }
+                        let _ = done.send(NoteDone::Failed { term });
                     }
                 }
             }

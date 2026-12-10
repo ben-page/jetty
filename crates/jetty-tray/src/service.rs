@@ -370,18 +370,14 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     fn server(&mut self, msg: ServerMsg, now: Instant) -> Next {
         match msg {
             ServerMsg::Overview(view) => {
-                if self.notes.is_some() {
-                    let actions = self.policy.on_view(&view, &self.settings, now);
-                    self.apply(actions);
-                }
+                let actions = self.policy.on_view(&view, &self.settings, now);
+                self.apply(actions);
                 self.view = view;
                 self.refresh_tray(now);
             }
             ServerMsg::TerminalNotification(n) => {
-                if self.notes.is_some() {
-                    let actions = self.policy.on_program(&n, &self.view, &self.settings, now);
-                    self.apply(actions);
-                }
+                let actions = self.policy.on_program(&n, &self.view, &self.settings, now);
+                self.apply(actions);
             }
             ServerMsg::OpenWindow { workspace } => {
                 let token = self.take_token(now);
@@ -518,6 +514,12 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
 
     fn apply(&mut self, actions: Vec<NotifyAction>) {
         let Some(notes) = &self.notes else {
+            // No client: a show decided now is settled as failed, never left in flight.
+            for a in actions {
+                if let NotifyAction::Show { term, .. } = a {
+                    self.policy.show_failed(term);
+                }
+            }
             return;
         };
         for a in actions {
