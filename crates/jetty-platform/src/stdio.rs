@@ -50,8 +50,9 @@ mod tests {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert!(out.status.success(), "child failed: {out:?}");
+        // Read first: a child that panics after the redirect leaves its message in the file.
         let written = std::fs::read_to_string(&path).unwrap();
+        assert!(out.status.success(), "child failed: {written:?} / {out:?}");
         assert!(written.contains("to stdout\n"), "{written:?} / {out:?}");
         assert!(written.contains("to stderr\n"), "{written:?} / {out:?}");
         let leaked = String::from_utf8_lossy(&out.stderr);

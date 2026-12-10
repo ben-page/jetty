@@ -461,8 +461,8 @@ fn run_log(log: &ForegroundLog<'_>) -> Option<RotatingLog> {
 /// past `max` bytes, renames it to `<path>.1` (replacing an older one) and starts a new private
 /// log, then hands that log to `follow`, which in a daemonized run points the process's stdout
 /// and stderr at it (they held the handle `daemonize` opened), so panic output follows the
-/// rotation. A `follow` that fails is reported as the new log's first line; stdout and stderr
-/// then stay on the old log, `<path>.1` and after the next rotation an unlinked file, until a
+/// rotation. A `follow` that fails is reported as the new log's first line; stderr (and stdout,
+/// when its move failed first) then stays on the old log, `<path>.1` and after the next rotation an unlinked file, until a
 /// later rotation succeeds. A tray helper already running keeps the stderr it inherited.
 ///
 /// A rotation that fails keeps appending to the current file, and tries again after another
@@ -523,8 +523,7 @@ impl RotatingLog {
             // Inside the tracing writer: a failure is reported in the new log directly, as a
             // line of its own.
             if let Err(e) = (self.follow)(&state.file) {
-                let line =
-                    format!("jetty-server: stdout and stderr still go to the old log: {e}\n");
+                let line = format!("jetty-server: stderr still goes to the old log: {e}\n");
                 if state.file.write_all(line.as_bytes()).is_ok() {
                     state.written = u64::try_from(line.len()).unwrap_or(u64::MAX);
                 }
@@ -1509,7 +1508,7 @@ mod tests {
         let new = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             new,
-            "jetty-server: stdout and stderr still go to the old log: no dup2\nbbbbbbbbbbbbbbbbbbbb"
+            "jetty-server: stderr still goes to the old log: no dup2\nbbbbbbbbbbbbbbbbbbbb"
         );
     }
 
