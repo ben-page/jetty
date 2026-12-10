@@ -362,6 +362,16 @@ impl HostThread {
                     self.feed(terminal, AgentInput::Foreground(cx.foreground));
                 }
             }
+            // The same adapter now claims the terminal by status app alone, as when its process
+            // exits to a shell: the monitor and its activity stay. A status record never earns
+            // read rights, so the reverse change (to a trusted kind) restarts below.
+            (Some((cur_adapter, _)), Some((adapter, Detection::ByStatusApp)))
+                if cur_adapter == adapter =>
+            {
+                if foreground_changed {
+                    self.feed(terminal, AgentInput::Foreground(cx.foreground));
+                }
+            }
             (cur, Some((adapter, detection))) => {
                 self.start_monitor(terminal, adapter, detection, cur.is_some());
             }

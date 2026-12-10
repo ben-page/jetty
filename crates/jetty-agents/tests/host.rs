@@ -1383,3 +1383,103 @@ fn a_healthy_monitor_keeps_streaming_when_another_terminal_adapter_panics() {
     append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
     h.expect("Activity", is_activity);
 }
+
+fn reset_or_detected(e: &AgentEvent) -> bool {
+    matches!(
+        e,
+        AgentEvent::ActivityReset { .. } | AgentEvent::Detected { .. } | AgentEvent::Ended { .. }
+    )
+}
+
+/// Claude with activity shown, a status record naming it, then the process exits to a shell:
+/// the status app alone still claims the terminal, so its monitor and activity stay.
+fn exited_to_status_app() -> (Fixture, FakeProcs, Host) {
+    let fx = fixture();
+    let p = procs("claude");
+    let mut h = fx.start(&MemStore::default(), None, p.clone());
+    append(&fx.transcript, &(bash_line(2) + &bash_line(3)));
+    h.claude_in(1);
+    h.expect("toolu_pass started", |e| started(e, "toolu_pass"));
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: "claude-code".into(),
+    });
+    p.exec("bash");
+    h.send(AgentCmd::Foreground {
+        terminal: t(1),
+        pid: Some(std::process::id()),
+    });
+    let seen = h.barrier();
+    assert!(
+        !seen.iter().any(reset_or_detected),
+        "the exit changed the monitor: {seen:?}"
+    );
+    (fx, p, h)
+}
+
+#[test]
+fn agent_exit_with_a_status_app_keeps_the_activity() {
+    let (_fx, _p, mut h) = exited_to_status_app();
+    let later = h.barrier();
+    assert!(!later.iter().any(reset_or_detected), "{later:?}");
+}
+
+#[test]
+fn agent_started_again_after_a_status_app_exit_keeps_the_activity() {
+    let (fx, p, mut h) = exited_to_status_app();
+    p.exec("claude");
+    h.send(AgentCmd::Foreground {
+        terminal: t(1),
+        pid: Some(std::process::id()),
+    });
+    // Its pidfile is followed again (it now names another session); nothing restarted.
+    let pid = std::process::id();
+    fs::write(
+        fx.config.join(format!("sessions/{pid}.json")),
+        format!(r#"{{"pid":{pid},"sessionId":"s-2","cwd":"/w/p"}}"#),
+    )
+    .unwrap();
+    fs::write(fx.config.join("projects/-w-p/s-2.jsonl"), bash_line(4)).unwrap();
+    h.expect("Session s-2", |e| session(e, "s-2"));
+    h.expect("toolu_fail started", |e| started(e, "toolu_fail"));
+    let seen = h.barrier();
+    assert!(!seen.iter().any(reset_or_detected), "{seen:?}");
+}
+
+#[test]
+fn clearing_the_status_app_after_an_exit_ends_the_agent() {
+    let (_fx, _p, mut h) = exited_to_status_app();
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: String::new(),
+    });
+    let seen = h.barrier();
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, AgentEvent::Ended { terminal } if *terminal == t(1))),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_spoofed_app_then_a_real_process_restarts_and_reads() {
+    let fx = fixture();
+    fs::write(&fx.transcript, bash_line(2) + &bash_line(3)).unwrap();
+    let p = procs("bash");
+    let h = fx.start(&MemStore::default(), None, p.clone());
+    h.claude_in(1);
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: "claude-code".into(),
+    });
+    h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    p.exec("claude");
+    h.send(AgentCmd::Foreground {
+        terminal: t(1),
+        pid: Some(std::process::id()),
+    });
+    h.expect("ActivityReset", |e| {
+        matches!(e, AgentEvent::ActivityReset { .. })
+    });
+    h.expect("toolu_pass started", |e| started(e, "toolu_pass"));
+}
