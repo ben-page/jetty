@@ -733,6 +733,8 @@ impl ClientApp {
             &s.emoji_font,
             &s.colors,
             ppp,
+            // Once, at window start, set `font.family` or not: a later clear needs the answer.
+            jetty_platform::system_monospace_family,
         );
         shared.set_cursor_style(s.cursor.style);
         let transparent = s.window.opacity < 1.0;

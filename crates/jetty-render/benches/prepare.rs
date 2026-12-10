@@ -57,6 +57,8 @@ fn prepare(c: &mut Criterion) {
         "Noto Color Emoji",
         &ColorScheme::default(),
         1.0,
+        // The bench measures drawing, not which font the system names.
+        || None,
     );
     let (cw, ch) = shared.cell_size();
     let vp = [cw * f32::from(COLS), ch * f32::from(ROWS)];

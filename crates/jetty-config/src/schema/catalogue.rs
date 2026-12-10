@@ -278,7 +278,7 @@ static ENTRIES: &[Entry] = &[
         key: "font.family",
         category: Category::Appearance,
         label: "Font",
-        hint: Some("Empty asks for Noto Sans Mono, else an installed monospace font"),
+        hint: Some("Empty asks for the system's monospace font, else Noto Sans Mono"),
         kind: Kind::Font { monospace: true },
         applies: Applies::Now,
         previews: true,

@@ -121,6 +121,11 @@ impl RenderShared {
     /// Builds the pipeline for `format` and an atlas on the system's fonts for
     /// `fonts`/`emoji_font` at `scale` (pixels per point), with ligatures on when
     /// `fonts.ligatures` says so.
+    ///
+    /// `system_monospace` is called once, here, whether or not `fonts.family` is set, for the
+    /// family the system names for `monospace` (`None`: no answer); the answer is kept for
+    /// this value's life. An unset family, here or after [`RenderShared::set_font`] clears it,
+    /// asks for that family when it is installed, else for "Noto Sans Mono".
     #[must_use]
     pub fn new(
         device: &wgpu::Device,
@@ -129,8 +134,9 @@ impl RenderShared {
         emoji_font: &str,
         colors: &ColorScheme,
         scale: f32,
+        system_monospace: impl FnOnce() -> Option<String>,
     ) -> Self {
-        let atlas = Atlas::new(fonts, emoji_font, scale);
+        let atlas = Atlas::new(fonts, emoji_font, scale, system_monospace);
         Self::with_atlas(device, format, atlas, fonts.ligatures, colors)
     }
 

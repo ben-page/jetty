@@ -69,10 +69,15 @@ Scrollback keeps what scrolls off the top of the screen. Text scrolled inside a 
 
 | Setting | Default | Range |
 |---|---|---|
-| `family` | none (asks for "Noto Sans Mono"; if it is not installed, an installed monospaced font nearest regular weight is used; a proportional font only if no monospaced font is installed) | a font family name, at most 128 bytes with no NUL; empty is the same as none |
+| `family` | none (asks for the system's monospace font, else "Noto Sans Mono"; if it is not installed, an installed monospaced font nearest regular weight is used; a proportional font only if no monospaced font is installed) | a font family name, at most 128 bytes with no NUL; empty is the same as none |
 | `size_px` | `14.0` | 4.0 to 200.0 |
 | `fallbacks` | `[]` | up to 16 family names, each 1 to 128 bytes with no NUL |
 | `ligatures` | `false` | `true` or `false` |
+
+With no `family`, a window uses the system's monospace font: on Linux, the font `fc-match monospace` names
+(fontconfig). Each window asks once, when it opens, whether or not `family` is set, so clearing `family` while it is
+open gives the same font. With no answer (`fc-match` missing, failing or taking over 2 seconds, or a font Jetty cannot
+read), it asks for "Noto Sans Mono".
 
 `fallbacks` are tried in order for a character the main family cannot draw, before the platform's own fallback. A
 family that is not installed is skipped, with a warning in the log.
