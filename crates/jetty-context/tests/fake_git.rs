@@ -659,3 +659,40 @@ fn a_fifo_at_head_never_blocks() {
         "{got:?}"
     );
 }
+
+/// A `HEAD` that is not a regular file is refused before it is opened: a
+/// writer blocked on the FIFO stays blocked, since no reader ever attached.
+#[test]
+fn a_non_regular_head_is_not_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, git_dir) = fake_repo(tmp.path(), "r", "x");
+    let head = format!("{git_dir}/HEAD");
+    std::fs::remove_file(&head).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&head)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let writer_path = head.clone();
+    let writer = std::thread::spawn(move || {
+        // Blocks until some reader opens the FIFO.
+        std::fs::OpenOptions::new().write(true).open(writer_path)
+    });
+    // Let the writer reach its open; a regression is caught either way
+    // only if it did, so this is the one place a short pause is needed.
+    std::thread::sleep(Duration::from_millis(100));
+    let program = tmp.path().join("fake-git");
+    install_script(&program, &discovery(&root, &git_dir));
+    let p = GitProvider::with_config(config(&program, &FakeClock::new()));
+    let _ = resolve_within(p, &root);
+    // A reader that opened would release the writer within moments.
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while !writer.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let opened = writer.is_finished();
+    // Release the writer so the test ends.
+    let _reader = jetty_platform::open_read_nonblocking(Path::new(&head)).unwrap();
+    writer.join().unwrap().unwrap();
+    assert!(!opened, "HEAD was opened although it is a FIFO");
+}

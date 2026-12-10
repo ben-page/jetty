@@ -308,8 +308,11 @@ impl ContextProvider for GitProvider {
 /// over-long file is seen as such); `None` if it is not a readable file.
 fn read_head(git_dir: &str) -> Option<Vec<u8>> {
     let path = Path::new(git_dir).join("HEAD");
-    // One non-blocking open (a FIFO never waits), then every check is of
-    // the open file, not of whatever the path names later.
+    // Before the open: a FIFO or device is never opened (its open can have effects).
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    // One non-blocking open (never waits), then a check of the open file, which closes the race.
     let file = jetty_platform::open_read_nonblocking(&path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
