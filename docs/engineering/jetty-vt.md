@@ -207,7 +207,9 @@ into scrollback; ED 3 clears it.
 
 **Resize** takes columns first, then rows, on both screens. The primary screen reflows; the alternate one truncates.
 Shrinking rows pushes only the top rows needed to keep the cursor on screen and drops rows below it; growing pulls
-rows back from history. A saved cursor moves with its rows. Margins reset, tab stops follow the
+rows back from history. A saved cursor moves with its rows. A column change places its column by
+`Cursor::follow_column_resize`: the column, plus one if a wrap was pending, is a plain column when it fits the new
+width, else the last column with the wrap still pending; it is not only clamped. Margins reset, tab stops follow the
 width, DECOM resets.
 
 **Reflow** (`grid/reflow`): locate the cursor by line and offset; take the held rows and the used screen rows; re-split
