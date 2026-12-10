@@ -317,7 +317,11 @@ pub trait AgentAdapter: Send + Sync {
     fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
         None
     }
-    /// The global change the adapter offers to make with the user's consent, if any.
+    /// The global change the adapter offers to make with the user's consent, if any. `Some`
+    /// does not mean a change is available now: its
+    /// [`global_integration`](AgentIntegration::global_integration) may answer `None` (for one,
+    /// with an empty hook command) while [`reduce_hook`](AgentIntegration::reduce_hook) still
+    /// works.
     fn integration(&self) -> Option<&dyn AgentIntegration> {
         None
     }
