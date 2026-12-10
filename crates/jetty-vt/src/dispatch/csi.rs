@@ -19,26 +19,28 @@ pub(super) fn is_repeat(seq: &Sequence<'_>) -> bool {
 pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     match (seq.marker, seq.intermediates, seq.final_byte) {
         (None, [], b'@') => edit::insert_chars(ctx, seq),
-        (None, [], b'A') => cursor::up(ctx, seq),
-        (None, [], b'B') => cursor::down(ctx, seq),
-        (None, [], b'e') => cursor::row_relative(ctx, seq),
-        (None, [], b'C' | b'a') => cursor::forward(ctx, seq),
-        (None, [], b'D') => cursor::backward(ctx, seq),
-        (None, [], b'E') => cursor::next_line(ctx, seq),
-        (None, [], b'F') => cursor::previous_line(ctx, seq),
-        (None, [], b'G' | b'`') => cursor::column(ctx, seq),
-        (None, [], b'd') => cursor::row(ctx, seq),
-        (None, [], b'H' | b'f') => cursor::position(ctx, seq),
-        (None, [], b'I') => tabs::forward_tab(ctx, seq),
-        (None, [], b'Z') => tabs::backward_tab(ctx, seq),
+        (None, [], b'A') => cursor::up(ctx, count(seq, 0)),
+        (None, [], b'B') => cursor::down(ctx, count(seq, 0)),
+        (None, [], b'e') => cursor::row_relative(ctx, count(seq, 0)),
+        (None, [], b'C' | b'a') => cursor::forward(ctx, count(seq, 0)),
+        (None, [], b'D') => cursor::backward(ctx, count(seq, 0)),
+        (None, [], b'E') => cursor::next_line(ctx, count(seq, 0)),
+        (None, [], b'F') => cursor::previous_line(ctx, count(seq, 0)),
+        (None, [], b'G' | b'`') => cursor::column(ctx, coordinate(seq, 0)),
+        (None, [], b'd') => cursor::row(ctx, coordinate(seq, 0)),
+        (None, [], b'H' | b'f') => {
+            cursor::position(ctx, coordinate(seq, 0), coordinate(seq, 1));
+        }
+        (None, [], b'I') => tabs::forward_tab(ctx, count(seq, 0)),
+        (None, [], b'Z') => tabs::backward_tab(ctx, count(seq, 0)),
         (None, [], b'J') => erase_display(ctx, seq),
         (None, [], b'K') => erase::erase_line(ctx, seq),
         (None, [], b'L') => edit::insert_lines(ctx, seq),
         (None, [], b'M') => edit::delete_lines(ctx, seq),
         (None, [], b'P') => edit::delete_chars(ctx, seq),
-        (None, [], b'S') => scroll::up(ctx, seq),
+        (None, [], b'S') => scroll::up(ctx, count(seq, 0)),
         // Five parameters make XTHIMOUSE, which is consumed.
-        (None, [], b'T') if seq.params.len() <= 1 => scroll::down(ctx, seq),
+        (None, [], b'T') if seq.params.len() <= 1 => scroll::down(ctx, count(seq, 0)),
         (None, [], b'X') => erase::erase_chars(ctx, seq),
         (None, [], b'b') => edit::repeat(ctx, seq),
         (None, [], b'g') => tabs::clear_tab_stops(ctx, seq),
@@ -55,9 +57,11 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (Some(b'?'), [b'$'], b'p') => reply::request_dec_mode(ctx, seq),
         (None, [b'!'], b'p') => reset::soft_reset(ctx),
         (None, [b' '], b'q') => ops::modes::set_cursor_style(ctx, seq),
-        (None, [], b'r') => scroll::set_margins(ctx, seq),
-        (None, [], b's') => cursor::save_cursor_sco(ctx, seq),
-        (None, [], b'u') => cursor::restore_cursor_sco(ctx, seq),
+        (None, [], b'r') => set_margins(ctx, seq),
+        // SCOSC and SCORC, the same slot as DECSC and DECRC. Any parameter makes them do nothing, as in xterm
+        // (`CSI Pl;Pr s` is DECSLRM there, which the engine does not support).
+        (None, [], b's') if seq.params.is_empty() => cursor::save_cursor(ctx),
+        (None, [], b'u') if seq.params.is_empty() => cursor::restore_cursor(ctx),
         (Some(b'?'), [], b'u') => keyboard::kitty_query(ctx),
         (Some(b'='), [], b'u') => keyboard::kitty_set(ctx, seq),
         (Some(b'>'), [], b'u') => keyboard::kitty_push(ctx, seq),
@@ -65,6 +69,28 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b't') => window_op(ctx, seq),
         _ => {}
     }
+}
+
+/// Parameter `i` read as a count: 0 or missing means 1.
+fn count(seq: &Sequence<'_>, i: usize) -> u16 {
+    seq.params.value_or(i, 1)
+}
+
+/// Parameter `i` read as a 1-based row or column, where 0 or missing means 1, returned 0-based.
+fn coordinate(seq: &Sequence<'_>, i: usize) -> u16 {
+    count(seq, i) - 1
+}
+
+/// DECSTBM, `CSI Pt ; Pb r`: the 1-based margins, returned 0-based. A missing or 0 top is the first row; a missing
+/// or 0 bottom is `None`, the last row.
+fn set_margins(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+    let top = coordinate(seq, 0);
+    let bottom = if seq.params.len() >= 2 {
+        seq.params.value(1).checked_sub(1)
+    } else {
+        None
+    };
+    scroll::set_margins(ctx, top, bottom);
 }
 
 /// `CSI 0 J` to `CSI 3 J`; every other parameter (the selective forms are v3) is consumed.

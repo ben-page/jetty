@@ -1,7 +1,6 @@
 //! Index, reverse index, scrolling and margins.
 
 use crate::ops::{Ctx, cursor};
-use crate::parser::Sequence;
 use crate::state::DecMode;
 
 /// Moves down, scrolling at the bottom margin (IND).
@@ -28,39 +27,35 @@ pub(crate) fn reverse_index(ctx: &mut Ctx<'_>) {
     }
 }
 
-/// Scrolls the region up (SU). The cursor and the pending wrap stay.
-pub(crate) fn up(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Scrolls the region up `n` rows (SU). The cursor and the pending wrap stay.
+pub(crate) fn up(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
     let blank = screen.blank();
-    screen
-        .grid
-        .scroll_up(screen.margins.region(), seq.params.value_or(0, 1), blank);
+    screen.grid.scroll_up(screen.margins.region(), n, blank);
 }
 
-/// Scrolls the region down (SD). The cursor and the pending wrap stay.
-pub(crate) fn down(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Scrolls the region down `n` rows (SD). The cursor and the pending wrap stay.
+pub(crate) fn down(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
     let blank = screen.blank();
-    screen
-        .grid
-        .scroll_down(screen.margins.region(), seq.params.value_or(0, 1), blank);
+    screen.grid.scroll_down(screen.margins.region(), n, blank);
 }
 
-/// Sets the top and bottom margins (DECSTBM) and homes the cursor.
+/// Sets the top and bottom margins (DECSTBM) to rows `top` and `bottom` (0-based, inclusive) and homes the
+/// cursor.
 ///
-/// A missing or out-of-range bottom means the last row; a region of fewer than two rows is ignored.
-pub(crate) fn set_margins(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// A `bottom` of `None` or past the last row means the last row; a region of fewer than two rows is ignored.
+pub(crate) fn set_margins(ctx: &mut Ctx<'_>, top: u16, bottom: Option<u16>) {
     let origin = ctx.state.modes.dec(DecMode::Origin);
     let screen = ctx.screen();
-    let rows = screen.grid.size().rows();
-    let top = seq.params.value_or(0, 1);
-    let bottom = match seq.params.value(1) {
-        bottom if seq.params.len() >= 2 && (1..=rows).contains(&bottom) => bottom,
-        _ => rows,
+    let last = screen.grid.size().rows() - 1;
+    let bottom = match bottom {
+        Some(bottom) if bottom <= last => bottom,
+        _ => last,
     };
     if bottom > top {
-        screen.margins.top = top - 1;
-        screen.margins.bottom = bottom - 1;
+        screen.margins.top = top;
+        screen.margins.bottom = bottom;
         cursor::go_to(screen, origin, 0, 0);
     }
 }

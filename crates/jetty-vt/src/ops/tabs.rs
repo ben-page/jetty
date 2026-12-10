@@ -36,10 +36,10 @@ pub(crate) fn set_tab_stop(ctx: &mut Ctx<'_>) {
     screen.tabs.set(screen.cursor.col);
 }
 
-/// Moves forward by `Ps` tab stops (CHT), stopping early at the last column.
-pub(crate) fn forward_tab(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves forward by `n` tab stops (CHT), stopping early at the last column.
+pub(crate) fn forward_tab(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    for _ in 0..seq.params.value_or(0, 1) {
+    for _ in 0..n {
         let before = screen.cursor.col;
         tab_forward(screen);
         if screen.cursor.col == before {
@@ -48,11 +48,11 @@ pub(crate) fn forward_tab(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     }
 }
 
-/// Moves back by `Ps` tab stops (CBT), stopping early at column 0. Clears the pending wrap, which xterm's
+/// Moves back by `n` tab stops (CBT), stopping early at column 0. Clears the pending wrap, which xterm's
 /// `TabToPrevStop` leaves (principle 3: a wrap pending off the last column would wrap from mid-line).
-pub(crate) fn backward_tab(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+pub(crate) fn backward_tab(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    for _ in 0..seq.params.value_or(0, 1) {
+    for _ in 0..n {
         let before = screen.cursor.col;
         screen.cursor.col = screen.tabs.previous(before);
         if screen.cursor.col == before {

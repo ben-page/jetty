@@ -1,7 +1,6 @@
 //! Cursor motion, save and restore.
 
 use crate::ops::Ctx;
-use crate::parser::Sequence;
 use crate::state::{DecMode, SavedCursor, Screen};
 
 /// Moves the cursor to `row` and `col` (0-based) and clears the pending wrap.
@@ -21,11 +20,6 @@ pub(crate) fn go_to(screen: &mut Screen, origin: bool, row: u16, col: u16) {
 
 fn origin(ctx: &Ctx<'_>) -> bool {
     ctx.state.modes.dec(DecMode::Origin)
-}
-
-/// The repeat count of a motion: parameter 0, where 0 or missing means 1.
-fn count(seq: &Sequence<'_>) -> u16 {
-    seq.params.value_or(0, 1)
 }
 
 /// Moves up `n` rows, stopping at the top margin when the cursor is at or below it.
@@ -81,18 +75,18 @@ pub(crate) fn restore_cursor(ctx: &mut Ctx<'_>) {
     screen.cursor.erase = saved.cursor.erase;
 }
 
-/// Moves the cursor up (CUU).
-pub(crate) fn up(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    move_up(ctx.screen(), count(seq));
+/// Moves the cursor up `n` rows (CUU), stopping at the top margin when the cursor is at or below it.
+pub(crate) fn up(ctx: &mut Ctx<'_>, n: u16) {
+    move_up(ctx.screen(), n);
 }
 
-/// Moves the cursor down (CUD).
-pub(crate) fn down(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    move_down(ctx.screen(), count(seq));
+/// Moves the cursor down `n` rows (CUD), stopping at the bottom margin when the cursor is at or above it.
+pub(crate) fn down(ctx: &mut Ctx<'_>, n: u16) {
+    move_down(ctx.screen(), n);
 }
 
-/// Moves the cursor down by rows (VPR), past the bottom margin.
-pub(crate) fn row_relative(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves the cursor down `n` rows (VPR), past the bottom margin, keeping the column.
+pub(crate) fn row_relative(ctx: &mut Ctx<'_>, n: u16) {
     let origin = origin(ctx);
     let screen = ctx.screen();
     let relative = if origin {
@@ -101,7 +95,7 @@ pub(crate) fn row_relative(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         screen.cursor.row
     };
     let col = screen.cursor.col;
-    go_to(screen, origin, relative.saturating_add(count(seq)), col);
+    go_to(screen, origin, relative.saturating_add(n), col);
 }
 
 /// Places the cursor in `col`, clamped to the last column, and clears the pending wrap.
@@ -110,69 +104,53 @@ fn set_col(screen: &mut Screen, col: u16) {
     screen.cursor.pending_wrap = false;
 }
 
-/// Moves the cursor right (CUF, HPR).
-pub(crate) fn forward(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves the cursor right `n` columns (CUF, HPR), stopping at the last column.
+pub(crate) fn forward(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    let col = screen.cursor.col.saturating_add(count(seq));
+    let col = screen.cursor.col.saturating_add(n);
     set_col(screen, col);
 }
 
-/// Moves the cursor left (CUB).
-pub(crate) fn backward(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves the cursor left `n` columns (CUB), stopping at column 0.
+pub(crate) fn backward(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    let col = screen.cursor.col.saturating_sub(count(seq));
+    let col = screen.cursor.col.saturating_sub(n);
     set_col(screen, col);
 }
 
-/// Moves down and to column 0 (CNL).
-pub(crate) fn next_line(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves down `n` rows as [`down`] does, then to column 0 (CNL).
+pub(crate) fn next_line(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    move_down(screen, count(seq));
+    move_down(screen, n);
     screen.cursor.col = 0;
 }
 
-/// Moves up and to column 0 (CPL).
-pub(crate) fn previous_line(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves up `n` rows as [`up`] does, then to column 0 (CPL).
+pub(crate) fn previous_line(ctx: &mut Ctx<'_>, n: u16) {
     let screen = ctx.screen();
-    move_up(screen, count(seq));
+    move_up(screen, n);
     screen.cursor.col = 0;
 }
 
-/// Moves to a column (CHA, HPA).
-pub(crate) fn column(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    let screen = ctx.screen();
-    set_col(screen, count(seq) - 1);
+/// Moves to column `col` (0-based), clamped to the last column (CHA, HPA).
+pub(crate) fn column(ctx: &mut Ctx<'_>, col: u16) {
+    set_col(ctx.screen(), col);
 }
 
-/// Moves to a row (VPA).
-pub(crate) fn row(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves to row `row` (0-based, from the top margin in origin mode), keeping the column (VPA). The row is clamped
+/// as [`go_to`] does.
+pub(crate) fn row(ctx: &mut Ctx<'_>, row: u16) {
     let origin = origin(ctx);
     let screen = ctx.screen();
     let col = screen.cursor.col;
-    go_to(screen, origin, count(seq) - 1, col);
+    go_to(screen, origin, row, col);
 }
 
-/// Moves to a row and column (CUP, HVP).
-pub(crate) fn position(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+/// Moves to `row` and `col` (0-based, the row from the top margin in origin mode), clamped as [`go_to`] does
+/// (CUP, HVP).
+pub(crate) fn position(ctx: &mut Ctx<'_>, row: u16, col: u16) {
     let origin = origin(ctx);
-    let row = count(seq) - 1;
-    let col = seq.params.value_or(1, 1) - 1;
     go_to(ctx.screen(), origin, row, col);
-}
-
-/// Saves the cursor (SCOSC, `CSI s`): the same slot as DECSC. Any parameter makes it do nothing, as in xterm
-/// (`CSI Pl;Pr s` is DECSLRM there, which the engine does not support).
-pub(crate) fn save_cursor_sco(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    if seq.params.is_empty() {
-        save_cursor(ctx);
-    }
-}
-
-/// Restores the saved cursor (SCORC, `CSI u`): the same slot as DECRC. Any parameter makes it do nothing.
-pub(crate) fn restore_cursor_sco(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
-    if seq.params.is_empty() {
-        restore_cursor(ctx);
-    }
 }
 
 /// Sets or resets origin mode (DECOM) and homes the cursor.
