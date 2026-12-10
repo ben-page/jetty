@@ -31,9 +31,10 @@ pub(super) fn launch_of(spec: &LaunchSpec) -> Launch {
         agent: spec.agent.as_deref().and_then(|a| {
             AdapterId::new(a)
                 .inspect_err(|_| {
-                    // No terminal exists yet and the window is not in hand: the profile names the launch.
+                    // No terminal exists yet and the window is not in hand: the profile names the
+                    // launch. It is client text, so it is capped (as a title is) before it is logged.
                     tracing::debug!(
-                        profile = spec.profile.as_str(),
+                        profile = crate::view::wire_name(&spec.profile),
                         "launch names an invalid agent id; no launch plan"
                     );
                 })
