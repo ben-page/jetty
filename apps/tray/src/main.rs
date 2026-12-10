@@ -26,8 +26,8 @@ use jetty_dbus::{AppIdentity, Connection, Notifications};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
     ConfigWriter, Ended, FileHints, FileShown, Hints, Inputs, Launch, Launcher, MaybeRecording,
-    MenuState, NotificationClient, ReadEnd, ServiceCheck, SettingsError, ShownRecord, SniTray,
-    Starter, TrayError, TrayEvent, TrayService, check_services, connect_tray, tray_model,
+    MenuState, NotificationClient, ProcessKey, ReadEnd, ServiceCheck, SettingsError, ShownRecord,
+    SniTray, Starter, TrayError, TrayEvent, TrayService, check_services, connect_tray, tray_model,
 };
 
 /// The window program: a sibling of this executable.
@@ -225,18 +225,35 @@ fn notification_client(
 }
 
 /// The record of the notifications on screen, kept in the runtime folder: it ends with the login session, as the
-/// bus names and ids it holds do (a unique bus name is reused in the next session). `None` (logged once) when the
-/// folder is unavailable: the helper then runs without a record.
+/// bus names and ids it holds do (a unique bus name is reused in the next session). One file per helper process,
+/// named by its pid and start time. `None` (logged once) when the folder or this process's identity is
+/// unavailable: the helper then runs without a record.
 fn shown_record() -> Option<ShownRecord> {
-    match jetty_platform::runtime_dir() {
-        Ok(dir) => Some(ShownRecord::new(Box::new(FileShown::new(
-            dir.join("tray-notifications"),
-        )))),
-        Err(e) => {
+    let dir = jetty_platform::runtime_dir()
+        .inspect_err(|e| {
             tracing::warn!(error = %e, "no runtime folder: notifications left on screen by a crash will not be closed");
-            None
-        }
-    }
+        })
+        .ok()?;
+    let Some(me) = process_key(std::process::id()) else {
+        tracing::warn!(
+            "this process's identity is unreadable: notifications left on screen by a crash will not be closed"
+        );
+        return None;
+    };
+    let alive = |k: ProcessKey| process_key(k.pid) == Some(k);
+    Some(ShownRecord::new(Box::new(FileShown::new(
+        dir.join("tray-notifications.d"),
+        me,
+        alive,
+    ))))
+}
+
+/// The running process `pid`, with when it started; `None` when it is gone.
+fn process_key(pid: u32) -> Option<ProcessKey> {
+    jetty_platform::proc_identity(pid).map(|p| ProcessKey {
+        pid,
+        started: p.start_ticks,
+    })
 }
 
 /// Starts a notification client on the session bus when the settings file turns notifications on.
@@ -426,6 +443,23 @@ fn main() -> anyhow::Result<ExitCode> {
 mod tests {
     use super::*;
     use jetty_protocol::WorkspaceId;
+
+    #[test]
+    fn a_process_key_names_a_running_process_only() {
+        let me = process_key(std::process::id()).expect("this process is running");
+        assert_eq!(process_key(me.pid), Some(me), "the same process each time");
+        // A child that has ended and been reaped is gone.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert_eq!(process_key(pid), None);
+        // A key whose start does not match is another process: the pid was reused.
+        let reused = ProcessKey {
+            started: me.started + 1,
+            ..me
+        };
+        assert_ne!(process_key(reused.pid), Some(reused));
+    }
 
     fn args(cmd: &Command) -> Vec<String> {
         cmd.get_args()

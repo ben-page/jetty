@@ -105,13 +105,14 @@ pub trait HintStore: Send {
 ///
 /// Contract: `load` is called where the record is made, `save` on the thread of the notifier call (the notification
 /// worker's) or the [`ShownRecord::forget`](crate::ShownRecord::forget) that changed it, one call at a time (under
-/// the record's lock); each reads or replaces a small local file and returns.
+/// the record's lock); each reads or replaces a few small local files and returns. Helpers may overlap (a server
+/// handover): a store never erases what another live helper recorded.
 pub trait ShownStore: Send {
-    /// The notifications recorded, each its id and the server that gave it, oldest first; empty when there is no
-    /// record or it cannot be read.
+    /// The notifications that helpers no longer running left recorded, each its id and the server that gave it,
+    /// oldest first, now this helper's own record; empty when there are none or they cannot be read.
     fn load(&self) -> Vec<(u32, String)>;
 
-    /// Records `shown` (oldest first) as the notifications on screen.
+    /// Records `shown` (oldest first) as this helper's notifications on screen.
     ///
     /// # Errors
     /// The record could not be written.

@@ -40,7 +40,7 @@ pub use ports::{ConfigWriter, HintStore, NotificationClient, ShownStore, Starter
 pub use service::{Ended, Inputs, TrayService};
 pub use services_check::{ServiceCheck, check_services};
 pub use settings_notice::SettingsError;
-pub use shown::{FileShown, MaybeRecording, RecordingNotifier, ShownRecord};
+pub use shown::{FileShown, MaybeRecording, ProcessKey, RecordingNotifier, ShownRecord};
 
 /// Everything that can go wrong in the helper.
 #[derive(Debug, thiserror::Error)]
