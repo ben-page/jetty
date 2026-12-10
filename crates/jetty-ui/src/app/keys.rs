@@ -59,12 +59,20 @@ impl ClientApp {
             self.keys.flush_pending(ev, &mut routed);
             self.keys.owed_release(ev, &mut routed);
             self.dispatch(&mut routed);
-            // The open search bar takes every event (R-B4).
+            // The open search bar takes every event (R-B4). The press that
+            // closed it (its chord, say) types nothing: its `Text`, which
+            // follows, reaches the router with the bar gone.
             if self.search_event(ev) {
+                if self.search.bar().is_none() {
+                    self.keys.swallow_text_of(ev);
+                }
                 continue;
             }
-            // So does select mode (R-B4).
+            // So does select mode (R-B4), and so with the press that left it.
             if self.select_event(ev) {
+                if self.select.is_none() {
+                    self.keys.swallow_text_of(ev);
+                }
                 continue;
             }
             // Menu mode sees every event first; its keys reach nothing else.

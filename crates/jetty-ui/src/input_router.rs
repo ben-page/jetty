@@ -40,9 +40,12 @@ struct WaitingPress {
 ///
 /// egui reports a key press both as a `Key` event and, for keys that type
 /// something, as a following `Text` event. The router sends one key event for
-/// the pair. It also owns two rules the server cannot know: a key used by a
+/// the pair. It also owns the rules the server cannot know: a key used by a
 /// shortcut never reaches the terminal (its `Text` and its release are
-/// dropped), and only the releases of presses it sent are sent.
+/// dropped); a press of a text key without Ctrl or Alt that got no `Text` (a
+/// dead key, a Compose step) is dropped, since the engine would type the
+/// key's own character for it; and only the releases of presses it sent are
+/// sent.
 ///
 /// Call order for each event: [`flush_pending`](Self::flush_pending),
 /// [`owed_release`](Self::owed_release), [`route`](Self::route); after the
@@ -57,8 +60,8 @@ pub struct KeyRouter {
 }
 
 impl KeyRouter {
-    /// Sends the press waiting for its text, without text, unless `ev` is the
-    /// text itself.
+    /// Ends the wait of the press waiting for its text (see
+    /// [`finish_frame`](Self::finish_frame)), unless `ev` is the text itself.
     pub fn flush_pending(&mut self, ev: &Event, out: &mut Vec<Routed>) {
         if !matches!(ev, Event::Text(_)) {
             self.send_waiting(out);
@@ -131,7 +134,18 @@ impl KeyRouter {
         }
     }
 
-    /// Sends the press still waiting for its text, at the end of the frame.
+    /// Drops a `Text` that follows `ev` in this frame when `ev` is a key
+    /// press a mode took before the router (one that closed the search bar
+    /// or left select mode): the press was the mode's, so its text is too.
+    pub fn swallow_text_of(&mut self, ev: &Event) {
+        if matches!(ev, Event::Key { pressed: true, .. }) {
+            self.suppress_text = true;
+        }
+    }
+
+    /// Ends the wait of the press still waiting for its text, at the end of
+    /// the frame: with Alt held it is sent without text (for the engine's
+    /// chord); otherwise it got no text, so it types nothing and is dropped.
     pub fn finish_frame(&mut self, out: &mut Vec<Routed>) {
         self.send_waiting(out);
         self.suppress_text = false;
@@ -174,7 +188,7 @@ impl KeyRouter {
             if text.len() <= MAX_KEY_TEXT {
                 self.send_press(press, text, out);
             } else {
-                self.send_press(press, "", out);
+                // Too long for a key event: the text alone, so it types once.
                 out.push(Routed::Text(text.to_owned()));
             }
         } else if !std::mem::take(&mut self.suppress_text) {
@@ -182,8 +196,10 @@ impl KeyRouter {
         }
     }
 
+    /// Ends the wait: a press with Alt held goes without text; any other
+    /// (a text key that got no `Text`) is dropped, with its release.
     fn send_waiting(&mut self, out: &mut Vec<Routed>) {
-        if let Some(press) = self.waiting.take() {
+        if let Some(press) = self.waiting.take().filter(|p| p.mods.alt) {
             self.send_press(press, "", out);
         }
     }
@@ -394,6 +410,7 @@ pub fn middle_paste_target(reporting: bool, shift: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::key_event;
     use jetty_config::default_bindings;
     use jetty_protocol::{KeyCode, KeyName};
 
@@ -473,8 +490,93 @@ mod tests {
 
     #[test]
     fn a_press_without_text_goes_at_frame_end() {
-        let got = run(&[key(Key::A, Modifiers::NONE)]);
-        assert_eq!(got, vec![sent(KeyCode::Char('a'), 0, KeyKind::Press, "")]);
+        // A text key that got no text types nothing (#220): no press, and so
+        // no release.
+        let got = run(&[
+            key(Key::A, Modifiers::NONE),
+            release(Key::A, Modifiers::NONE),
+        ]);
+        assert_eq!(got, []);
+        // With Alt held the press goes, for the engine's chord.
+        let got = run(&[key(Key::A, Modifiers::ALT)]);
+        assert_eq!(got, vec![sent(KeyCode::Char('a'), 2, KeyKind::Press, "")]);
+    }
+
+    /// The key event the router sends for `key` typing `text` (its code and
+    /// base layout follow the text, as for a composed character).
+    fn typed(key: Key, mods: Modifiers, kind: KeyKind, text: &str) -> Routed {
+        Routed::Key(key_event(key, Some(key), mods, kind, text).expect("a key event"))
+    }
+
+    #[test]
+    fn a_dead_key_press_types_nothing() {
+        // egui-winit 0.38 reports a dead key by its physical key, with no
+        // `Text`; the composed character arrives as the next key's text.
+        let none = Modifiers::NONE;
+        let e_acute = typed(Key::E, none, KeyKind::Press, "é");
+        let got = run(&[key(Key::Quote, none), key(Key::E, none), text("é")]);
+        assert_eq!(got, vec![e_acute.clone()]);
+
+        // The dead key alone in its frame, the vowel in the next.
+        let mut r = KeyRouter::default();
+        assert_eq!(run_with(&mut r, &[key(Key::Quote, none)]), []);
+        assert_eq!(
+            run_with(&mut r, &[key(Key::E, none), text("é")]),
+            vec![e_acute.clone()]
+        );
+
+        // A modifier press between the dead key and the vowel.
+        let shift = Modifiers::SHIFT;
+        let got = run(&[
+            key(Key::Quote, none),
+            key(Key::ShiftLeft, shift),
+            key(Key::E, shift),
+            text("É"),
+        ]);
+        let mut shift_press = KeyEvent::new(named(KeyName::LeftShift), KeyKind::Press);
+        shift_press.mods = 1;
+        assert_eq!(
+            got,
+            vec![
+                Routed::Key(shift_press),
+                typed(Key::E, shift, KeyKind::Press, "É")
+            ]
+        );
+
+        // A three-key Compose sequence (Compose on the Menu key, then ', then
+        // e): only the last key types, its text the composed one.
+        let menu = key_event(Key::Menu, Some(Key::Menu), none, KeyKind::Press, "").map(Routed::Key);
+        let got = run(&[
+            key(Key::Menu, none),
+            key(Key::Quote, none),
+            key(Key::E, none),
+            text("é"),
+        ]);
+        assert_eq!(
+            got,
+            menu.into_iter()
+                .chain([e_acute.clone()])
+                .collect::<Vec<_>>()
+        );
+
+        // Shift held (a dead diaeresis on Shift+').
+        let got = run(&[key(Key::Quote, shift), key(Key::E, shift), text("Ë")]);
+        assert_eq!(got, vec![typed(Key::E, shift, KeyKind::Press, "Ë")]);
+
+        // The dead key's release is not sent: its press was not.
+        let mut r = KeyRouter::default();
+        assert_eq!(run_with(&mut r, &[key(Key::Quote, none)]), []);
+        assert_eq!(run_with(&mut r, &[release(Key::Quote, none)]), []);
+
+        // A repeat of the dead key types nothing either.
+        let repeat = Event::Key {
+            key: Key::Quote,
+            physical_key: Some(Key::Quote),
+            pressed: true,
+            repeat: true,
+            modifiers: none,
+        };
+        assert_eq!(run(&[repeat]), []);
     }
 
     #[test]
@@ -502,15 +604,15 @@ mod tests {
 
     #[test]
     fn text_too_long_for_a_key_event_is_sent_as_text() {
+        // Sent once, as text: no press without text before it (#220), and so
+        // no release after it.
         let long = "é".repeat(MAX_KEY_TEXT);
-        let got = run(&[key(Key::E, Modifiers::NONE), text(&long)]);
-        assert_eq!(
-            got,
-            vec![
-                sent(KeyCode::Char('e'), 0, KeyKind::Press, ""),
-                Routed::Text(long)
-            ]
-        );
+        let got = run(&[
+            key(Key::E, Modifiers::NONE),
+            text(&long),
+            release(Key::E, Modifiers::NONE),
+        ]);
+        assert_eq!(got, vec![Routed::Text(long)]);
     }
 
     #[test]
@@ -579,14 +681,16 @@ mod tests {
 
     #[test]
     fn a_shortcut_flushes_the_waiting_press_first() {
-        let got = run(&[
-            key(Key::A, Modifiers::NONE),
-            key(Key::T, Modifiers::CTRL | Modifiers::SHIFT),
-        ]);
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        // The waiting press got no text, so it types nothing (#220).
+        let got = run(&[key(Key::A, Modifiers::NONE), key(Key::T, ctrl_shift)]);
+        assert_eq!(got, vec![Routed::Action(Action::NewTab)]);
+        // An Alt press without text goes before the shortcut.
+        let got = run(&[key(Key::A, Modifiers::ALT), key(Key::T, ctrl_shift)]);
         assert_eq!(
             got,
             vec![
-                sent(KeyCode::Char('a'), 0, KeyKind::Press, ""),
+                sent(KeyCode::Char('a'), 2, KeyKind::Press, ""),
                 Routed::Action(Action::NewTab)
             ]
         );

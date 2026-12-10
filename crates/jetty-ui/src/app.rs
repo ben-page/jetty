@@ -56,6 +56,8 @@ mod help;
 mod ime;
 #[cfg(test)]
 mod ime_tests;
+#[cfg(test)]
+mod key_text_tests;
 mod keys;
 mod menu_mode;
 mod modes;
