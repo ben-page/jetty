@@ -4,7 +4,7 @@
 //! (design section 7), and the reference engines' known failures on the conformance corpus.
 //!
 //! The tool is outside the root workspace, with its own lockfile, and is checked by hand with
-//! `scripts/check-vt-reference.sh` (ADR-0030). The corpus, the runner and the ratchet are `vt-diff`'s; this crate
+//! `scripts/check-vt-reference.sh` (ADR-0031). The corpus, the runner and the ratchet are `vt-diff`'s; this crate
 //! supplies the reference engines through [`vt_diff::conformance::EngineUnderTest`].
 //!
 //! This library holds the logic and returns data; `main.rs` is the only place that prints.

@@ -1,10 +1,9 @@
-# 0030. The reference engines live outside the workspace, in `tools/vt-reference`
+# 0031. The reference engines live outside the workspace, in `tools/vt-reference`
 
 - Status: Accepted
 - Date: 2026-12-10
 - Deciders: owner, Claude session
 - Amends: [0020](0020-own-vt-engine.md) decision 6
-- Number: the next free number when written (0029 was the last on `main`); renumber at land time if another branch claims it.
 
 ## Context
 ADR-0020 decision 6 kept rio-vt and alacritty_terminal as comparison engines in `vt-diff` after the switch to

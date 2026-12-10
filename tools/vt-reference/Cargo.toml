@@ -1,5 +1,5 @@
 # The reference engines (rio-vt and alacritty_terminal) beside jetty-vt: the differential commands, the speed and
-# memory gate against rio, `verdicts.toml` and the reference engines' known failures (ADR-0030). Outside the root
+# memory gate against rio, `verdicts.toml` and the reference engines' known failures (ADR-0031). Outside the root
 # workspace (its `exclude`), with its own Cargo.lock, so the gate and a fresh clone never resolve these engines or the
 # fork. Run by hand: `scripts/check-vt-reference.sh`, or `cargo run --manifest-path tools/vt-reference/Cargo.toml`.
 
@@ -49,6 +49,6 @@ must_use_candidate = "allow"      # too noisy for small accessors
 debug = 1
 
 # rio-vt 0.5.32 plus the origin-mode and blank-line fixes (raphamorim/rio#2153, #2154), from the owner's fork: the
-# comparison engine and speed baseline here (ADR-0020, ADR-0030). Only this tool resolves it.
+# comparison engine and speed baseline here (ADR-0020, ADR-0031). Only this tool resolves it.
 [patch.crates-io]
 rio-vt = { git = "https://github.com/ben-page/rio", rev = "b054f409286011e5775baf2f0970e4c6bf4d99e5" }

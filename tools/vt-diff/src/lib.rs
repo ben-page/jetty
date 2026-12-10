@@ -3,7 +3,7 @@
 //! inventory rows and a ratchet over jetty-vt's known failures), and the speed, memory and fingerprint measurements of
 //! the engine. Engines reach the runner and the measurements through [`conformance::EngineUnderTest`]; the reference
 //! engines (rio-vt, alacritty) and the differential commands live in `tools/vt-reference`, outside the workspace
-//! (ADR-0030).
+//! (ADR-0031).
 //!
 //! `fuzz` feeds jetty-vt random and malformed streams and checks the properties that need no second engine; the
 //! differential against the reference engines is `tools/vt-reference`'s.

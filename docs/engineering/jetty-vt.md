@@ -358,7 +358,7 @@ verdict: the gate never changes the machine to obtain one.
 lines in a fresh process, and the gate compares the medians of five runs per engine, alternating, against rio-vt and
 the server's byte budget.
 
-**Commands.** The gate needs rio-vt, so it runs from `tools/vt-reference`, outside the workspace (ADR-0030):
+**Commands.** The gate needs rio-vt, so it runs from `tools/vt-reference`, outside the workspace (ADR-0031):
 `cargo run --release --manifest-path tools/vt-reference/Cargo.toml -- gate` decides it, `bench` there prints a quick
 throughput table over all three engines, and `mem <engine>` is one memory run. On jetty-vt alone, in the workspace:
 `cargo run --release -p vt-diff -- fingerprint` prints a hash of the engine's whole final snapshot per payload, taken

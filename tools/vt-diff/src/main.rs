@@ -9,7 +9,7 @@
 //!   shrunk stream, and fails if there is one
 //!
 //! The reference engines (rio-vt, alacritty), the differential commands and the speed gate are
-//! `tools/vt-reference`'s (ADR-0030).
+//! `tools/vt-reference`'s (ADR-0031).
 
 use std::path::Path;
 

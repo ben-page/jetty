@@ -165,7 +165,7 @@ PY
   [ -z "$out" ] && ok "$name" || bad "$name" "$out"
 }
 
-# tools/vt-reference is outside the workspace (ADR-0030), so it copies the workspace's lint tables; they stay equal.
+# tools/vt-reference is outside the workspace (ADR-0031), so it copies the workspace's lint tables; they stay equal.
 t_vt_reference_lints_match_the_workspace() {
   local name=${FUNCNAME[0]} out
   out="$(python3 -I - "$HERE" <<'PY'
