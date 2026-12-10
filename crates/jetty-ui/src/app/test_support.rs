@@ -280,7 +280,7 @@ impl ClientApp {
             clicks: crate::input_router::ClickCounter::default(),
             next_request: 0,
             pending_span: None,
-            reported: None,
+            reported: [None; 3],
             last_report_cell: None,
             wheel: crate::input_router::WheelAccum::default(),
             sep_drag: None,
@@ -406,9 +406,14 @@ impl ClientApp {
 
     /// A primary release at `pos`.
     pub(super) fn release_at(&mut self, pos: Pos2) {
+        self.release_button(pos, PointerButton::Primary);
+    }
+
+    /// A release of `button` at `pos`.
+    pub(super) fn release_button(&mut self, pos: Pos2, button: PointerButton) {
         self.feed(vec![Event::PointerButton {
             pos,
-            button: PointerButton::Primary,
+            button,
             pressed: false,
             modifiers: Modifiers::NONE,
         }]);

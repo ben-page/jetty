@@ -116,7 +116,8 @@ impl ClientApp {
         self.sent_hz = None;
         self.selection = None;
         self.sel_drag = None;
-        self.reported = None;
+        // The new server has none of these presses to release.
+        self.reported = [None; 3];
         self.sep_drag = None;
         self.scratch.edge_drag = None;
         self.scratch.focus = false;

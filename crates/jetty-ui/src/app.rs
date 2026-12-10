@@ -494,6 +494,9 @@ struct ScratchUi {
 struct ReportedPress {
     term: TerminalId,
     button: u8,
+    /// The cell last reported for this press: its release goes here when
+    /// the pointer's own cell is not known (the pane left the view).
+    cell: (u16, u16),
 }
 
 /// Progress of the `--grid` option: the window is resized until the first
@@ -617,7 +620,10 @@ pub struct ClientApp {
     next_request: u32,
     /// The word-span request whose answer is still wanted: its terminal and id.
     pending_span: Option<(TerminalId, u32)>,
-    reported: Option<ReportedPress>,
+    /// The reported presses held, by report button number (0 left,
+    /// 1 middle, 2 right): one per button, each released once.
+    reported: [Option<ReportedPress>; 3],
+    /// The cell last reported for motion, whichever terminal it went to.
     last_report_cell: Option<(u16, u16)>,
     wheel: WheelAccum,
     sep_drag: Option<SepDrag>,
@@ -809,7 +815,7 @@ impl ClientApp {
             clicks: ClickCounter::default(),
             next_request: 0,
             pending_span: None,
-            reported: None,
+            reported: [None; 3],
             last_report_cell: None,
             wheel: WheelAccum::default(),
             sep_drag: None,

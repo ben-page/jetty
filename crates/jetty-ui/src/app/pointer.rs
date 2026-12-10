@@ -18,41 +18,43 @@ use crate::selection::{SelKind, Selection};
 /// Mouse report button for "no button held" on motion events.
 const NO_BUTTON: u8 = 3;
 
+/// The buttons whose presses are reported, at their report button numbers
+/// (see [`button_number`]).
+const REPORTED_BUTTONS: [PointerButton; 3] = [
+    PointerButton::Primary,
+    PointerButton::Middle,
+    PointerButton::Secondary,
+];
+
 impl ClientApp {
     /// Handles this frame's pointer events. `layer` is the panes' layer; a
     /// press over anything drawn above it (a menu, a popup) is not ours.
     pub(super) fn pointer(&mut self, layer: LayerId) {
-        // The Overview covers the panes; the preview takes no mouse input.
-        if self.dialog.is_open() || self.overview.is_some() {
-            self.sel_drag = None;
-            self.end_drags();
-            return;
-        }
-        let (time, mods, hover, primary_down) = self.ctx.input(|i| {
+        let (time, mods, hover, primary_down, down) = self.ctx.input(|i| {
             (
                 i.time,
                 i.modifiers,
                 i.pointer.hover_pos(),
                 i.pointer.primary_down(),
+                REPORTED_BUTTONS.map(|b| i.pointer.button_down(b)),
             )
         });
-        // A lost release or lost focus ends every drag as a release would.
-        // A release in this pass is left to its event, in order after any
-        // motion before it (egui already counts that button as up).
         let focus_lost = self
             .events
             .iter()
             .any(|e| matches!(e, Event::WindowFocused(false)));
-        let released = self.events.iter().any(|e| {
-            matches!(
-                e,
-                Event::PointerButton {
-                    button: PointerButton::Primary,
-                    pressed: false,
-                    ..
-                }
-            )
-        });
+        // The Overview covers the panes; the preview takes no mouse input.
+        let covered = self.dialog.is_open() || self.overview.is_some();
+        self.release_lost_presses(down, covered || focus_lost, mods);
+        if covered {
+            self.sel_drag = None;
+            self.end_drags();
+            return;
+        }
+        // A lost release or lost focus ends every drag as a release would.
+        // A release in this pass is left to its event, in order after any
+        // motion before it (egui already counts that button as up).
+        let released = released_in(&self.events, PointerButton::Primary);
         if (!primary_down && !released) || focus_lost {
             self.end_drags();
         }
@@ -172,6 +174,46 @@ impl ClientApp {
         self.send(ClientMsg::Mouse { term, event });
     }
 
+    /// Releases each held press whose release will not reach
+    /// [`Self::release`], at its last reported cell: every one when `all` (a
+    /// dialog or the Overview covers the panes, or the window lost focus);
+    /// one whose pane left the view (another tab shown, the scratch terminal
+    /// hidden, the terminal closed); one whose button egui counts as up
+    /// (`down`, by report button number) with no release in this pass: a
+    /// lost release, delivered in a pass that did not run `pointer` (the
+    /// window hidden, the panes not drawn).
+    fn release_lost_presses(&mut self, down: [bool; 3], all: bool, mods: Modifiers) {
+        for (i, button) in REPORTED_BUTTONS.into_iter().enumerate() {
+            let Some(press) = self.reported[i] else {
+                continue;
+            };
+            let lost = all
+                || self.inner_of(press.term).is_none()
+                || (!down[i] && !released_in(&self.events, button));
+            if lost {
+                self.release_reported(i, None, mods);
+            }
+        }
+    }
+
+    /// Reports the release of the press held for report button `i`, to the
+    /// terminal that got the press: at the cell of that terminal under `pos`
+    /// (clamped to its grid, whichever pane `pos` is over), else at the last
+    /// cell reported for the press. A press whose terminal is gone is
+    /// forgotten.
+    fn release_reported(&mut self, i: usize, pos: Option<Pos2>, mods: Modifiers) {
+        let Some(press) = self.reported.get_mut(i).and_then(Option::take) else {
+            return;
+        };
+        if !self.terms.contains_key(&press.term) {
+            return;
+        }
+        let cell = pos
+            .and_then(|p| self.cell(press.term, p))
+            .unwrap_or(press.cell);
+        self.report(press.term, MouseKind::Release, press.button, cell, mods);
+    }
+
     fn press(
         &mut self,
         pos: Pos2,
@@ -180,6 +222,11 @@ impl ClientApp {
         time: f64,
         layer: LayerId,
     ) {
+        // A held button pressed again was released unseen: its press gets
+        // its release first, so a button is never held twice.
+        if let Some(btn) = button_number(button) {
+            self.release_reported(usize::from(btn), None, mods);
+        }
         if !self.on_panes(pos, layer) {
             return;
         }
@@ -217,7 +264,13 @@ impl ClientApp {
         };
         if self.reporting(term, mods) {
             self.report(term, MouseKind::Press, btn, cell, mods);
-            self.reported = Some(ReportedPress { term, button: btn });
+            if let Some(slot) = self.reported.get_mut(usize::from(btn)) {
+                *slot = Some(ReportedPress {
+                    term,
+                    button: btn,
+                    cell,
+                });
+            }
             self.last_report_cell = Some(cell);
             return;
         }
@@ -245,13 +298,8 @@ impl ClientApp {
         if button == PointerButton::Primary {
             self.end_drags();
         }
-        if let Some(r) = self.reported
-            && button_number(button) == Some(r.button)
-        {
-            self.reported = None;
-            if let Some(cell) = self.cell(r.term, pos) {
-                self.report(r.term, MouseKind::Release, r.button, cell, mods);
-            }
+        if let Some(btn) = button_number(button) {
+            self.release_reported(usize::from(btn), Some(pos), mods);
         }
         if button == PointerButton::Primary && self.sel_drag.take().is_some() {
             match self.selection.clone() {
@@ -309,7 +357,9 @@ impl ClientApp {
             }
             return;
         }
-        let target = match self.reported {
+        // With buttons held, motion goes to the lowest one's terminal.
+        let held = self.reported.iter().flatten().next().copied();
+        let target = match held {
             Some(r) => Some((r.term, r.button)),
             None => self.pane_at(pos).map(|(t, _)| (t, NO_BUTTON)),
         };
@@ -320,13 +370,20 @@ impl ClientApp {
             Some(MouseMode::Motion) => true,
             _ => false,
         };
-        if !wanted || (self.reported.is_none() && keymods.shift) {
+        if !wanted || (held.is_none() && keymods.shift) {
             return;
         }
+        let last = held.map_or(self.last_report_cell, |r| Some(r.cell));
         if let Some(cell) = self.cell(term, pos)
-            && self.last_report_cell != Some(cell)
+            && last != Some(cell)
         {
             self.last_report_cell = Some(cell);
+            // The cell is reported to `term`: each press held there ends here.
+            for r in self.reported.iter_mut().flatten() {
+                if r.term == term {
+                    r.cell = cell;
+                }
+            }
             self.report(term, MouseKind::Move, button, cell, keymods);
         }
     }
@@ -392,6 +449,16 @@ impl ClientApp {
         let i = usize::try_from(ws.active_tab).ok()?;
         ws.tabs.get(i).map(|t| t.id)
     }
+}
+
+/// Whether `events` hold a release of `button`.
+fn released_in(events: &[Event], button: PointerButton) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            Event::PointerButton { button: b, pressed: false, .. } if *b == button
+        )
+    })
 }
 
 /// Mouse report button numbers: 0 left, 1 middle, 2 right.
