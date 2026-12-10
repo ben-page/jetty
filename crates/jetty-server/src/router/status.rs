@@ -126,8 +126,8 @@ impl StatusBoard {
     /// sample, because a command's start mark can reach the router after the
     /// poll first saw its program (D15); the shell only on its return, so the
     /// poll alone does not drop a status printed at the prompt. With shell
-    /// integration the next prompt mark does end such a record, as the shell's
-    /// return does (`StatusEngine`). True when `t`'s status, message or title
+    /// integration the next prompt mark turns a Done or Error record into a
+    /// result and drops an Idle, Working or Blocked one (`StatusEngine`). True when `t`'s status, message or title
     /// changed.
     pub(crate) fn sample(
         &mut self,
