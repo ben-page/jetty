@@ -61,8 +61,8 @@ pub struct TerminalInfo {
     pub command: CommandState,
     /// The profile the terminal was launched from, if any.
     pub profile: Option<String>,
-    /// The opaque agent adapter id the terminal was launched for, if any.
-    pub agent: Option<String>,
+    /// The adapter the terminal was launched for, if any.
+    pub agent: Option<AdapterId>,
     /// The terminal's context; `None` until the first answer.
     pub context: Option<TerminalContext>,
     /// The agent detected in the terminal, if any.
@@ -95,8 +95,8 @@ pub struct Launch {
     pub shell_integration: Option<bool>,
     /// Name of the profile the launch came from.
     pub profile: Option<String>,
-    /// Opaque agent adapter id.
-    pub agent: Option<String>,
+    /// The adapter the launch names, if any.
+    pub agent: Option<AdapterId>,
 }
 
 /// A tab: a split layout of terminals with one focused terminal.

@@ -28,7 +28,13 @@ pub(super) fn launch_of(spec: &LaunchSpec) -> Launch {
         env: spec.env.clone(),
         shell_integration: Some(spec.shell_integration),
         profile: Some(spec.profile.clone()).filter(|p| !p.is_empty()),
-        agent: spec.agent.clone(),
+        agent: spec.agent.as_deref().and_then(|a| {
+            AdapterId::new(a)
+                .inspect_err(|_| {
+                    tracing::debug!("launch names an invalid agent id; no launch plan");
+                })
+                .ok()
+        }),
     }
 }
 
@@ -232,17 +238,7 @@ impl Router {
     ) -> Result<(), PtyError> {
         let mut argv = launch.command.clone();
         let mut env = launch.env.clone();
-        let adapter = launch.agent.as_deref().and_then(|a| {
-            AdapterId::new(a)
-                .inspect_err(|_| {
-                    tracing::debug!(
-                        terminal = id.get(),
-                        "launch names an invalid agent id; no launch plan"
-                    );
-                })
-                .ok()
-        });
-        self.agent_launch(id, adapter.as_ref(), &mut argv, &mut env);
+        self.agent_launch(id, launch.agent.as_ref(), &mut argv, &mut env);
         self.terminal_env(id, &mut env);
         let mut spec = self.base_spec(wrap_in_shell(&self.shell, &argv), cwd);
         spec.env = env;
@@ -382,10 +378,31 @@ mod tests {
         let l = launch_of(&spec);
         assert_eq!(l.command, ["claude"]);
         assert_eq!(l.env, [("A".to_owned(), "1".to_owned())]);
-        assert_eq!(l.agent.as_deref(), Some("claude-code"));
+        assert_eq!(l.agent.as_ref().map(AdapterId::as_str), Some("claude-code"));
         assert_eq!(l.shell_integration, Some(false));
         assert_eq!(l.profile, None, "an empty profile name is none");
         spec.profile = "Shell".into();
         assert_eq!(launch_of(&spec).profile.as_deref(), Some("Shell"));
+    }
+
+    #[test]
+    fn launch_of_drops_an_agent_id_core_rejects() {
+        let launch_for = |agent: &str| {
+            let mut spec = LaunchSpec::default();
+            spec.command = vec!["claude".into()];
+            spec.agent = Some(agent.to_owned());
+            launch_of(&spec)
+        };
+        for bad in ["", "Claude-Code", &"a".repeat(65), "claude code"] {
+            let l = launch_for(bad);
+            assert_eq!(l.agent, None, "{bad:?} is no agent id");
+            assert_eq!(l.command, ["claude"], "the launch itself is kept");
+        }
+        let kept = launch_for("no-adapter-answers-to-this");
+        assert_eq!(
+            kept.agent.as_ref().map(AdapterId::as_str),
+            Some("no-adapter-answers-to-this")
+        );
+        assert_eq!(launch_of(&LaunchSpec::default()).agent, None);
     }
 }

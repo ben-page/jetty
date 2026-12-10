@@ -1407,7 +1407,7 @@ mod tests {
         let (ws, _) = m.attach_window(w(1)).unwrap();
         let launch = Launch {
             command: vec!["claude".into()],
-            agent: Some("claude-code".into()),
+            agent: Some(crate::agent::AdapterId::claude_code()),
             ..Launch::default()
         };
         let fx = m.new_tab_with(ws, None, launch.clone());
@@ -1417,7 +1417,11 @@ mod tests {
             Effect::SpawnTerminal { launch: l, .. } if *l == launch
         ));
         assert_eq!(
-            m.terminal(id).unwrap().agent.as_deref(),
+            m.terminal(id)
+                .unwrap()
+                .agent
+                .as_ref()
+                .map(crate::agent::AdapterId::as_str),
             Some("claude-code")
         );
     }

@@ -217,7 +217,7 @@ impl Agents {
         let (mut text, truncated) = self
             .logs
             .get(&t)
-            .and_then(|log| log.get(ActivityEntryId(entry)))
+            .and_then(|log| log.get(ActivityEntryId::from(entry)))
             .map_or_default(|e| (e.output.clone(), e.output_truncated));
         let cut = truncate_bytes(&mut text, MAX_ACTIVITY_OUTPUT);
         (text, truncated || cut)

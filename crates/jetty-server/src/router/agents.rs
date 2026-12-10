@@ -82,13 +82,9 @@ impl Router {
     }
 
     /// Terminal `t` started in `cwd`: the host is told, with the adapter its
-    /// launch named (`TerminalInfo.agent`, if a valid adapter id).
+    /// launch named (`TerminalInfo.agent`, if any).
     pub(super) fn agent_terminal_started(&mut self, t: TerminalId, cwd: Option<&str>) {
-        let profile_adapter = self
-            .model
-            .terminal(t)
-            .and_then(|i| i.agent.as_deref())
-            .and_then(|a| AdapterId::new(a).ok());
+        let profile_adapter = self.model.terminal(t).and_then(|i| i.agent.clone());
         self.agents
             .started(t, cwd.map(str::to_owned), profile_adapter);
     }

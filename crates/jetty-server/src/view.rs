@@ -149,7 +149,7 @@ fn agent_view(a: &AgentInfo) -> AgentView {
 /// An activity entry on the wire (its output goes separately, on request).
 pub(crate) fn activity_entry_view(e: &ActivityEntry) -> ActivityEntryView {
     let mut v = ActivityEntryView::default();
-    v.id = e.id.0;
+    v.id = e.id.get();
     v.command.clone_from(&e.command);
     v.state = match e.state {
         EntryState::Running => EntryStateView::Running,

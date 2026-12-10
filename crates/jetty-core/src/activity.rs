@@ -13,7 +13,21 @@ pub const MAX_COMMAND_CHARS: usize = 4096;
 
 /// Identifies an entry within one log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ActivityEntryId(pub u64);
+pub struct ActivityEntryId(u64);
+
+impl ActivityEntryId {
+    /// The raw value, for adapters (wire, logs) that need a plain integer.
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for ActivityEntryId {
+    fn from(raw: u64) -> Self {
+        Self(raw)
+    }
+}
 
 /// Where an entry stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
