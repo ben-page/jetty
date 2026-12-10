@@ -90,8 +90,9 @@ fn an_eviction_marks_earlier_prepared_renderers_stale() {
 fn the_check_reads_each_renderer_prepared_since_the_last_check_once() {
     let mut terms = [Term::new(), Term::new()];
     terms[0].prepare(0, 0);
-    terms[1].prepare(0, 1);
-    assert!(any_behind(frames(&mut terms), 1), "terms[0] is behind");
+    terms[1].prepare(0, 0);
+    // Both are behind: a short-circuiting fold would leave terms[1]'s mark set.
+    assert!(any_behind(frames(&mut terms), 1), "both are behind");
     assert!(
         !any_behind(frames(&mut terms), 1),
         "nothing was prepared since the last check"

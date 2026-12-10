@@ -380,3 +380,17 @@ fn only_a_frame_planned_since_the_last_check_and_not_settled_at_the_epoch_is_beh
     assert!(fm.plan(&mut empty, 1, VP, &palette()).is_none());
     assert!(!fm.take_behind(1), "an empty grid is never behind");
 }
+
+#[test]
+fn a_row_written_after_its_partial_rebuild_is_marked_again() {
+    let mut g = GridView::new(4, 6);
+    let mut fm = drawn(&mut g);
+    g.row_mut(1);
+    assert_eq!(partial(&mut fm, &mut g), [1], "first write");
+    g.row_mut(1);
+    assert_eq!(
+        partial(&mut fm, &mut g),
+        [1],
+        "written again after the rebuild"
+    );
+}
