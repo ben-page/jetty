@@ -26,13 +26,11 @@ const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
 /// Space between the list and the preview, in points.
 const SPLIT_GAP: f32 = 20.0;
-/// Under this window size the panel fills the window minus [`MARGIN`].
-const SMALL_W: f32 = 640.0;
-const SMALL_H: f32 = 420.0;
-/// The small window's margin around the panel, in points.
+/// The least margin around the panel, in points.
 const MARGIN: f32 = 12.0;
-/// The panel's share of the window's width and height.
-const PANEL_SHARE: f32 = 0.8;
+/// The margin's share of the window's width and height on each side (the
+/// panel's share is 80%), where it is more than [`MARGIN`].
+const MARGIN_SHARE: f32 = 0.1;
 /// The panel's corner radius, in points.
 const RADIUS: u8 = 12;
 /// The scrim's opacity (black, out of 255): about 50%.
@@ -63,6 +61,13 @@ pub(crate) struct OverlayRects {
     pub(crate) preview: Rect,
 }
 
+/// The margin around the panel along an axis `size` points long: a tenth
+/// of it, and at least [`MARGIN`]. Continuous, so a bigger window never
+/// gets a smaller panel.
+fn panel_margin(size: f32) -> f32 {
+    (size * MARGIN_SHARE).max(MARGIN)
+}
+
 /// The list's width for the panel's inner width `inner`: half of it, 280
 /// to 640 points, and never wider than `inner`.
 fn list_width(inner: f32) -> f32 {
@@ -70,18 +75,17 @@ fn list_width(inner: f32) -> f32 {
 }
 
 /// The overlay's layout. With a workspace: a scrim over the whole `window`
-/// and the panel centred at 80% of it (the window minus a 12 pt margin
-/// when it is under 640×420). Without: no scrim, and the panel is the
+/// and the panel centred in it, inset by [`panel_margin`] on each axis (80%
+/// of the window, less in a tiny one). Without: no scrim, and the panel is the
 /// `pane_area`. Inside the panel the toolbar runs across the top; the list
 /// takes the left (see [`list_width`]) with the footer under it, and the
 /// preview's heading and grid the rest, full height below the toolbar.
 pub(crate) fn layout(window: Rect, pane_area: Rect, has_workspace: bool) -> OverlayRects {
     let (scrim, panel) = if has_workspace {
-        let panel = if window.width() < SMALL_W || window.height() < SMALL_H {
-            window.shrink(MARGIN)
-        } else {
-            Rect::from_center_size(window.center(), window.size() * PANEL_SHARE)
-        };
+        let panel = window.shrink2(egui::vec2(
+            panel_margin(window.width()),
+            panel_margin(window.height()),
+        ));
         (Some(window), panel)
     } else {
         (None, pane_area)
@@ -218,17 +222,34 @@ mod tests {
     }
 
     #[test]
-    fn small_window_panel_fills_minus_margin() {
-        let win = window(600.0, 400.0);
-        let r = layout(win, panes(600.0, 400.0), true);
+    fn panel_margin_is_a_tenth_of_each_axis_and_at_least_12_points() {
+        assert!((panel_margin(1280.0) - 128.0).abs() < 0.01);
+        assert!((panel_margin(600.0) - 60.0).abs() < 0.01);
+        assert!((panel_margin(100.0) - 12.0).abs() < f32::EPSILON);
+        let win = window(600.0, 90.0);
+        let r = layout(win, panes(600.0, 90.0), true);
         assert_eq!(r.scrim, Some(win));
-        assert_eq!(r.panel, win.shrink(12.0));
-        // Small in one direction is enough.
-        let tall = window(600.0, 900.0);
         assert_eq!(
-            layout(tall, panes(600.0, 900.0), true).panel,
-            tall.shrink(12.0)
+            r.panel,
+            Rect::from_min_max(pos2(60.0, 12.0), pos2(540.0, 78.0))
         );
+    }
+
+    #[test]
+    fn the_panel_never_shrinks_as_the_window_grows() {
+        // No size threshold: across every width and height (the old 640×420
+        // boundary included) a bigger window never gets a smaller panel.
+        let mut last = Rect::NOTHING.size();
+        for w in (40..=2000).step_by(1) {
+            #[allow(clippy::cast_precision_loss)]
+            let w = w as f32;
+            let p = layout(window(w, w * 0.6), panes(w, w * 0.6), true).panel;
+            assert!(p.width() >= last.x && p.height() >= last.y, "{w}: {p:?}");
+            last = p.size();
+        }
+        let at = |w: f32, h: f32| layout(window(w, h), panes(w, h), true).panel.size();
+        assert!(at(640.0, 500.0).x >= at(639.0, 500.0).x);
+        assert!(at(800.0, 420.0).y >= at(800.0, 419.0).y);
     }
 
     #[test]
