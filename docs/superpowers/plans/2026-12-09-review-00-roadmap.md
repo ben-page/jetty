@@ -40,7 +40,7 @@ describe (`docs/rules/process/specs-and-plans.md`: a claim about the code is a f
 | 15 | brief below | `server-structure` | #249, #246 | 08, 13 |
 | 16 | brief below | `ui-commands` | #215, #218 (menu structure) | 11, 13 |
 | 17 | brief below | `ui-app-split` | #212, #213 (restructuring), #214, structural bullets of #219, #229, #231 | 16, 05 |
-| 18 | brief below | `ui-overview` | #217, #218 (Overview structure) | 17 |
+| 18 | brief below | `ui-overview` | #217, #218 (Overview structure), #318 | 17 |
 | 19 | brief below | `perf-review` | #224, #251, perf bullets of the follow-ups issues | the fix plans that touch the same code |
 
 An issue split between plans closes when its last plan lands. The plan that lands first comments on the issue with
@@ -222,7 +222,8 @@ The first task of each plan file is a pre-flight against the code as it then sta
 
 - **Goal.** The Overview's list, preview and row menu are separate types, and its view returns its feedback
   instead of writing model fields.
-- **Issues.** #217, the Overview-structure bullets of #218.
+- **Issues.** #217, the Overview-structure bullets of #218, #318 (paint and prepare choose the preview's source by
+  one rule).
 - **Shape.** `ListState`, `PreviewState`, `RowMenu` and a thin `OverviewState`; `list.rs` cut into row text,
   toolbar, rows and row menu; one `Vec` of `{ row, text, top }`; `route_update` moved to the app's session code;
   `WindowTarget` moved below both the model and the shell.
@@ -233,7 +234,8 @@ The first task of each plan file is a pre-flight against the code as it then sta
 ### 19 Perf
 
 - **Goal.** Measure, then fix, the costs the review could only argue.
-- **Issues.** #224, #251, and the "for a performance plan" bullets of #203, #226, #228, #231, #240 and #250.
+- **Issues.** #224, #251, the "for a performance plan" bullets of #203, #226, #228, #231, #240 and #250, and #310
+  (idle power and frame time on the low-power and high-performance GPUs, to confirm the `low` default).
 - **Shape.** A bench first for each item (`Grid::resize_cols` on a full history, row lookup inside one long line,
   `prepare` on a large grid and on a viewport-only change, style collection on a full history, a preview's
   per-push cost). Then one change per item, each accepted or rejected by `scripts/bench-ab.sh`.
