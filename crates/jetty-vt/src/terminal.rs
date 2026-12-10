@@ -170,6 +170,13 @@ impl Terminal {
         self.state.sync.deadline()
     }
 
+    /// How many times a synchronized update was released before its end; a reader that saw another value has a
+    /// frame to show.
+    #[must_use]
+    pub fn sync_releases(&self) -> u64 {
+        self.state.sync.releases()
+    }
+
     /// Ends a synchronized update now; mode `?2026` stays set, as it does when the deadline ends one.
     pub fn flush_sync(&mut self) {
         self.state.sync.flush();

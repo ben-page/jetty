@@ -18,6 +18,8 @@ pub(crate) struct SyncState {
     cap: Option<Instant>,
     /// A hold expired, so the next damage report is due even if a new update has begun since.
     owed: bool,
+    /// How many holds were released before their end (expiry or flush); wraps.
+    releases: u64,
 }
 
 impl SyncState {
@@ -39,6 +41,7 @@ impl SyncState {
         if self.deadline.is_some_and(|deadline| now >= deadline) {
             self.deadline = None;
             self.owed = true;
+            self.releases = self.releases.wrapping_add(1);
         }
         if self.deadline.is_none() {
             self.cap = None;
@@ -61,8 +64,16 @@ impl SyncState {
         self.deadline
     }
 
-    /// Ends the hold now.
+    /// How many holds were released before their end.
+    pub(crate) fn releases(&self) -> u64 {
+        self.releases
+    }
+
+    /// Ends the hold now, counting it as a release if one was pending.
     pub(crate) fn flush(&mut self) {
+        if self.deadline.is_some() {
+            self.releases = self.releases.wrapping_add(1);
+        }
         self.end();
     }
 }

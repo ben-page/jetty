@@ -45,6 +45,9 @@ struct Visible {
     /// update (see `crate::damage`). Becoming the consumer forces a full
     /// update: damage the previous consumer took is not in this one.
     primary: bool,
+    /// The value of `sync_releases` at this session's last snapshot of the
+    /// terminal.
+    seen_releases: u64,
 }
 
 /// Buffers reused by every push (no per-push allocation once grown, apart
@@ -224,6 +227,7 @@ impl Session {
                 state: s.state,
                 needs_full: before.is_none_or(|v| v.needs_full),
                 primary: before.is_some_and(|v| v.primary),
+                seen_releases: before.map_or(0, |v| v.seen_releases),
             });
         }
         let visible = &self.visible;
@@ -254,7 +258,7 @@ impl Session {
                 v.needs_full = true;
             }
             v.primary = primary;
-            let full = (&mut v.needs_full, primary);
+            let full = (&mut v.needs_full, &mut v.seen_releases, primary);
             // Under the terminal's lock, before its state is read.
             let queued = self.latency.on().then(jetty_platform::monotonic_ns);
             let Some(update) = snapshot(guard, v.id, full, seq, &mut self.scratch) else {
@@ -452,10 +456,11 @@ fn lock_responsive<'a>(
 /// (`st`), then encodes them outside it. `None` if nothing changed. A
 /// session that is not the terminal's damage consumer (`primary`, see
 /// `crate::damage`) copies every row and leaves the damage alone.
+/// `seen_releases` is the session's last value of `sync_releases`.
 fn snapshot(
     mut st: MutexGuard<'_, TermState>,
     id: TerminalId,
-    (needs_full, primary): (&mut bool, bool),
+    (needs_full, seen_releases, primary): (&mut bool, &mut u64, bool),
     seq: u64,
     s: &mut Scratch,
 ) -> Option<TermUpdate> {
@@ -464,10 +469,14 @@ fn snapshot(
     let now = Instant::now();
     let kind = if primary {
         st.take_damage(now, &mut s.rows)
-    } else if st.sync_deadline().is_some_and(|deadline| deadline > now) {
+    } else if st.sync_deadline().is_some_and(|deadline| deadline > now)
+        && st.sync_releases() == *seen_releases
+    {
         // Mid synchronized update: keep the previous frame, as
         // `take_damage` does; its end marks the terminal again. An
-        // overdue deadline is no longer a hold.
+        // overdue deadline is no longer a hold, and an update released
+        // since this session's last snapshot owes it a frame even if
+        // another has begun.
         DamageKind::None
     } else {
         // Another session may take the damage: every row, damage untouched.
@@ -475,6 +484,8 @@ fn snapshot(
         s.rows.extend(0..rows);
         DamageKind::Full
     };
+    // After `take_damage`, which may release an overdue update itself.
+    *seen_releases = st.sync_releases();
     if *needs_full {
         s.rows.clear();
         s.rows.extend(0..rows);
@@ -525,19 +536,76 @@ mod tests {
         let state = Mutex::new(TermState::new(10, 3, 0));
         let t = TerminalId::from(1);
         let mut s = scratch();
-        let mut full = false;
+        let (mut full, mut seen) = (false, 0);
         // Whatever a new terminal starts with is taken.
-        let _ = snapshot(state.lock(), t, (&mut full, true), 1, &mut s);
+        let _ = snapshot(state.lock(), t, (&mut full, &mut seen, true), 1, &mut s);
         state.lock().feed(b"hi", Instant::now(), &mut Vec::new());
 
         // A session that is not the consumer: every row, damage left alone.
-        let u = snapshot(state.lock(), t, (&mut full, false), 2, &mut s).expect("an update");
+        let u =
+            snapshot(state.lock(), t, (&mut full, &mut seen, false), 2, &mut s).expect("an update");
         assert!(u.full);
         assert_eq!(u.changed.len(), 3);
         // The consumer still finds it, and takes it.
-        let u = snapshot(state.lock(), t, (&mut full, true), 3, &mut s).expect("damage left");
+        let u = snapshot(state.lock(), t, (&mut full, &mut seen, true), 3, &mut s)
+            .expect("damage left");
         assert!(!u.full && !u.changed.is_empty(), "{u:?}");
-        assert!(snapshot(state.lock(), t, (&mut full, true), 4, &mut s).is_none());
+        assert!(snapshot(state.lock(), t, (&mut full, &mut seen, true), 4, &mut s).is_none());
+    }
+
+    #[test]
+    fn a_second_session_sees_an_expired_update_that_began_another() {
+        let state = Mutex::new(TermState::new(10, 3, 0));
+        let t = TerminalId::from(1);
+        let mut s = scratch();
+        // Program times are seconds after the snapshots' real clock, so every
+        // deadline below is still ahead of the time `snapshot` reads.
+        let base = Instant::now();
+        let at = |ms: u64| base + Duration::from_millis(ms);
+        let (mut consumer_full, mut consumer_seen) = (false, 0);
+        let (mut full, mut seen) = (false, 0);
+        let _ = snapshot(
+            state.lock(),
+            t,
+            (&mut consumer_full, &mut consumer_seen, true),
+            1,
+            &mut s,
+        );
+        state
+            .lock()
+            .feed(b"ab\x1b[?2026hX", at(3000), &mut Vec::new());
+        assert!(
+            snapshot(state.lock(), t, (&mut full, &mut seen, false), 2, &mut s).is_none(),
+            "held: the second session keeps its frame"
+        );
+        // The hold expires at a feed whose bytes end it and begin another.
+        state
+            .lock()
+            .feed(b"\x1b[?2026lY\x1b[?2026h", at(4500), &mut Vec::new());
+        assert!(
+            state
+                .lock()
+                .sync_deadline()
+                .is_some_and(|d| d > Instant::now())
+        );
+        // The consumer takes the frame the expired hold owed.
+        assert!(
+            snapshot(
+                state.lock(),
+                t,
+                (&mut consumer_full, &mut consumer_seen, true),
+                3,
+                &mut s
+            )
+            .is_some()
+        );
+        let u = snapshot(state.lock(), t, (&mut full, &mut seen, false), 4, &mut s)
+            .expect("the released frame");
+        assert!(u.full);
+        assert!(
+            snapshot(state.lock(), t, (&mut full, &mut seen, false), 5, &mut s).is_none(),
+            "no further release: the new update keeps the frame"
+        );
     }
 
     fn fake_update(rows: u16) -> TermUpdate {

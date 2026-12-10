@@ -150,7 +150,8 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
   since a frame was last presentable (no hold pending at the start of a `feed` or `take_damage`), so an end and a
   begin in the same output cannot extend it. A hold that expired owes one frame: the next `take_damage` reports even
   if the same output began a new update. `sync_deadline` never passes the cap; expiry, like `flush_sync`, keeps
-  `?2026` set; and `ops::resize` never touches the deadline.
+  `?2026` set; and `ops::resize` never touches the deadline. `sync_releases` counts holds released before their end
+  (expiry or `flush_sync`), so a reader that does not take the damage can tell it has a frame to show.
 - **One blink state.** DECSCUSR and `?12` both read and write `DecMode::CursorBlink`.
 - **Resets.** RIS rebuilds `State` from the configuration at the current size and keeps the titles and xterm's
   resource-backed modes. DECSTR acts on the active screen only; modes are terminal-wide.

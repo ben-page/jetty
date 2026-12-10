@@ -107,9 +107,16 @@ impl TermState {
         self.term.sync_deadline()
     }
 
-    /// Ends a pending synchronized update; the next [`take_damage`](Self::take_damage) is
-    /// full. Call it when [`sync_deadline`](Self::sync_deadline) has passed. Does nothing if
-    /// none is pending.
+    /// How many times a synchronized update was released before its end; a reader that saw
+    /// another value has a frame to show.
+    #[must_use]
+    pub fn sync_releases(&self) -> u64 {
+        self.term.sync_releases()
+    }
+
+    /// Ends a pending synchronized update; the next [`take_damage`](Self::take_damage) reports
+    /// the damage the update held (full only if that damage was). Call it when
+    /// [`sync_deadline`](Self::sync_deadline) has passed. Does nothing if none is pending.
     pub fn flush_sync(&mut self) {
         self.term.flush_sync();
     }

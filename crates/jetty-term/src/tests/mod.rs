@@ -11,8 +11,13 @@ pub(super) fn term() -> TermState {
 }
 
 pub(super) fn feed(t: &mut TermState, s: &str) -> Vec<TermEvent> {
+    feed_at(t, s, Instant::now())
+}
+
+/// Feeds `s` at the instant `now`.
+pub(super) fn feed_at(t: &mut TermState, s: &str, now: Instant) -> Vec<TermEvent> {
     let mut ev = Vec::new();
-    t.feed(s.as_bytes(), Instant::now(), &mut ev);
+    t.feed(s.as_bytes(), now, &mut ev);
     ev
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{feed, screen_text, small_with_lines, term};
+use super::{feed, feed_at, screen_text, small_with_lines, term};
 use crate::DamageKind;
 
 #[test]
@@ -25,6 +25,7 @@ fn feed_text_damages_row_0() {
 
 #[test]
 fn cursor_and_mode_changes_reach_clients_without_rows() {
+    let t0 = Instant::now();
     // A change that touches no cell (cursor visibility or shape, a mode) still reaches clients,
     // as an update with no rows.
     for seq in [
@@ -35,28 +36,20 @@ fn cursor_and_mode_changes_reach_clients_without_rows() {
         "\x1b[?1h",
     ] {
         let mut t = term();
-        feed(&mut t, "ab\r\ncd");
+        feed_at(&mut t, "ab\r\ncd", t0);
         let mut rows = Vec::new();
-        t.take_damage(Instant::now(), &mut rows);
-        assert_eq!(
-            t.take_damage(Instant::now(), &mut rows),
-            DamageKind::None,
-            "{seq:?}"
-        );
-        feed(&mut t, seq);
-        assert_eq!(
-            t.take_damage(Instant::now(), &mut rows),
-            DamageKind::Partial,
-            "{seq:?}"
-        );
+        t.take_damage(t0, &mut rows);
+        assert_eq!(t.take_damage(t0, &mut rows), DamageKind::None, "{seq:?}");
+        feed_at(&mut t, seq, t0);
+        assert_eq!(t.take_damage(t0, &mut rows), DamageKind::Partial, "{seq:?}");
         assert_eq!(rows, Vec::<u16>::new(), "{seq:?}");
     }
     // Still held while a synchronized update is pending.
     let mut t = term();
     let mut rows = Vec::new();
-    t.take_damage(Instant::now(), &mut rows);
-    feed(&mut t, "\x1b[?2026h\x1b[?25l");
-    assert_eq!(t.take_damage(Instant::now(), &mut rows), DamageKind::None);
+    t.take_damage(t0, &mut rows);
+    feed_at(&mut t, "\x1b[?2026h\x1b[?25l", t0);
+    assert_eq!(t.take_damage(t0, &mut rows), DamageKind::None);
 }
 
 #[test]
@@ -95,28 +88,29 @@ fn no_sync_deadline_normally() {
 
 #[test]
 fn sync_update_holds_damage_until_flushed() {
+    let t0 = Instant::now();
     // The screen holds a synchronized update's bytes at once. Clients keep the previous frame
     // because `take_damage` reports nothing while the update is pending, viewport scrolls and
     // resizes included, and reports what accumulated once it ends.
     let mut t = term();
     for i in 0..30 {
-        feed(&mut t, &format!("line {i}\r\n"));
+        feed_at(&mut t, &format!("line {i}\r\n"), t0);
     }
     let mut rows = Vec::new();
-    t.take_damage(Instant::now(), &mut rows);
-    feed(&mut t, "\x1b[?2026hsecret");
+    t.take_damage(t0, &mut rows);
+    feed_at(&mut t, "\x1b[?2026hsecret", t0);
     assert!(t.sync_deadline().is_some());
-    assert_eq!(t.take_damage(Instant::now(), &mut rows), DamageKind::None);
+    assert_eq!(t.take_damage(t0, &mut rows), DamageKind::None);
     t.scroll(3);
     assert_eq!(
-        t.take_damage(Instant::now(), &mut rows),
+        t.take_damage(t0, &mut rows),
         DamageKind::None,
         "after a scroll"
     );
     let deadline = t.sync_deadline();
     t.resize(30, 6);
     assert_eq!(
-        t.take_damage(Instant::now(), &mut rows),
+        t.take_damage(t0, &mut rows),
         DamageKind::None,
         "after a resize"
     );
@@ -129,39 +123,37 @@ fn sync_update_holds_damage_until_flushed() {
 
     t.flush_sync();
     assert!(t.sync_deadline().is_none());
-    assert_eq!(t.take_damage(Instant::now(), &mut rows), DamageKind::Full);
+    assert_eq!(t.take_damage(t0, &mut rows), DamageKind::Full);
     assert_eq!(rows, vec![0, 1, 2, 3, 4, 5]);
     t.scroll_to_bottom();
     assert!(screen_text(&t, 30, 6).contains("secret"));
 
     // An update given up with only text written reports the rows it wrote (ruled by corpus case
     // synchronized_update_reports_damage_when_it_ends).
-    t.take_damage(Instant::now(), &mut rows);
-    feed(&mut t, "\x1b[?2026hmore");
-    assert_eq!(t.take_damage(Instant::now(), &mut rows), DamageKind::None);
+    t.take_damage(t0, &mut rows);
+    feed_at(&mut t, "\x1b[?2026hmore", t0);
+    assert_eq!(t.take_damage(t0, &mut rows), DamageKind::None);
     t.flush_sync();
-    assert_eq!(
-        t.take_damage(Instant::now(), &mut rows),
-        DamageKind::Partial
-    );
+    assert_eq!(t.take_damage(t0, &mut rows), DamageKind::Partial);
     assert_eq!(rows, vec![5]);
 }
 
 #[test]
 fn scroll_during_sync_update_holds_damage() {
+    let t0 = Instant::now();
     let mut t = small_with_lines(30);
     let mut rows = Vec::new();
-    t.take_damage(Instant::now(), &mut rows);
-    feed(&mut t, "\x1b[?2026hhalf");
+    t.take_damage(t0, &mut rows);
+    feed_at(&mut t, "\x1b[?2026hhalf", t0);
     t.scroll(3);
     assert_eq!(
-        t.take_damage(Instant::now(), &mut rows),
+        t.take_damage(t0, &mut rows),
         DamageKind::None,
         "held while pending"
     );
     assert_eq!(rows, Vec::<u16>::new());
     t.flush_sync();
-    assert_eq!(t.take_damage(Instant::now(), &mut rows), DamageKind::Full);
+    assert_eq!(t.take_damage(t0, &mut rows), DamageKind::Full);
     assert_eq!(rows, vec![0, 1, 2, 3]);
 }
 

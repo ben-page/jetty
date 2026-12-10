@@ -58,12 +58,13 @@ fn a_second_bsu_rearms_from_its_own_time() {
 #[test]
 fn damage_is_held_until_the_update_ends() {
     let mut t = terminal(10, 3);
-    feed(&mut t, b"ab");
-    take(&mut t);
-    feed(&mut t, b"\x1b[?2026hX");
-    assert_eq!(take(&mut t), (DamageReport::default(), vec![]));
-    feed(&mut t, b"\x1b[?2026l");
-    let (report, rows) = take(&mut t);
+    let t0 = Instant::now();
+    feed_at(&mut t, b"ab", t0);
+    take_at(&mut t, t0);
+    feed_at(&mut t, b"\x1b[?2026hX", t0);
+    assert_eq!(take_at(&mut t, t0), (DamageReport::default(), vec![]));
+    feed_at(&mut t, b"\x1b[?2026l", t0);
+    let (report, rows) = take_at(&mut t, t0);
     assert!(!report.full);
     assert!(report.cursor_or_modes);
     assert_eq!(rows, [0]);
@@ -72,16 +73,17 @@ fn damage_is_held_until_the_update_ends() {
 #[test]
 fn flush_sync_releases_damage_and_keeps_the_mode() {
     let mut t = terminal(10, 3);
-    feed(&mut t, b"ab");
-    take(&mut t);
-    feed(&mut t, b"\x1b[?2026hX");
-    assert_eq!(take(&mut t), (DamageReport::default(), vec![]));
+    let t0 = Instant::now();
+    feed_at(&mut t, b"ab", t0);
+    take_at(&mut t, t0);
+    feed_at(&mut t, b"\x1b[?2026hX", t0);
+    assert_eq!(take_at(&mut t, t0), (DamageReport::default(), vec![]));
     t.flush_sync();
     assert_eq!(t.sync_deadline(), None);
     assert!(sync_output(&t));
-    assert_eq!(take(&mut t).1, [0]);
-    feed(&mut t, b"\x1b[?2026l");
-    let (report, rows) = take(&mut t);
+    assert_eq!(take_at(&mut t, t0).1, [0]);
+    feed_at(&mut t, b"\x1b[?2026l", t0);
+    let (report, rows) = take_at(&mut t, t0);
     assert!(!report.full);
     assert_eq!(rows, Vec::<u16>::new());
 }
@@ -89,15 +91,15 @@ fn flush_sync_releases_damage_and_keeps_the_mode() {
 #[test]
 fn resize_keeps_a_pending_update_and_its_deadline() {
     let mut t = terminal(10, 3);
-    feed(&mut t, b"ab");
-    take(&mut t);
     let t0 = Instant::now();
+    feed_at(&mut t, b"ab", t0);
+    take_at(&mut t, t0);
     feed_at(&mut t, b"\x1b[?2026h", t0);
     t.resize(Size::new(8, 3));
     assert_eq!(t.sync_deadline(), Some(t0 + SECOND));
-    assert_eq!(take(&mut t), (DamageReport::default(), vec![]));
-    feed(&mut t, b"\x1b[?2026l");
-    let (report, rows) = take(&mut t);
+    assert_eq!(take_at(&mut t, t0), (DamageReport::default(), vec![]));
+    feed_at(&mut t, b"\x1b[?2026l", t0);
+    let (report, rows) = take_at(&mut t, t0);
     assert!(report.full);
     assert_eq!(rows, [0, 1, 2]);
 }
@@ -234,4 +236,26 @@ fn a_time_before_the_begin_keeps_the_hold() {
     feed_at(&mut t, b"Y", t0);
     assert_eq!(take_at(&mut t, t0), (DamageReport::default(), vec![]));
     assert_eq!(t.sync_deadline(), Some(begin + SECOND));
+}
+
+#[test]
+fn sync_releases_counts_releases_before_the_end() {
+    let t0 = Instant::now();
+    let mut t = terminal(10, 3);
+    feed_at(&mut t, b"\x1b[?2026hX\x1b[?2026l", t0);
+    t.flush_sync();
+    assert_eq!(
+        t.sync_releases(),
+        0,
+        "an update that ended, and a flush with none pending"
+    );
+    feed_at(&mut t, b"\x1b[?2026h", t0);
+    t.flush_sync();
+    assert_eq!(t.sync_releases(), 1, "a flush releases a pending update");
+    feed_at(&mut t, b"\x1b[?2026h", t0);
+    feed_at(&mut t, b"Y", t0 + SECOND);
+    assert_eq!(t.sync_releases(), 2, "a feed at the deadline releases it");
+    feed_at(&mut t, b"\x1b[?2026h", t0 + SECOND);
+    let _ = take_at(&mut t, t0 + 2 * SECOND);
+    assert_eq!(t.sync_releases(), 3, "so does a take at the deadline");
 }
