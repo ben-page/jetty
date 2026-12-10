@@ -70,6 +70,7 @@ use crate::{ExitWaits, LiveSettings, ServerConfig, ServerError};
 use context::ContextToRouter;
 use launch::{launch_of, path_of};
 use observers::{Observer, shown_elsewhere};
+use queries::LinkLookup;
 use rerun::PendingInput;
 use windows::PendingDrop;
 use workspaces::PendingTab;
@@ -330,6 +331,8 @@ pub(crate) struct Router {
     /// How long the exit waits for windows welcomed before it
     /// (`ExitWaits::handshake`; see `exit`).
     welcomed_wait: Duration,
+    /// What answering `LinkAt` keeps between requests.
+    links: LinkLookup,
 }
 
 fn now_unix() -> UnixSeconds {
@@ -432,6 +435,10 @@ impl Router {
             held_presses: HeldPresses::default(),
             spawn_watchdog: exit::spawn_thread,
             welcomed_wait: waits.handshake,
+            links: LinkLookup::new(
+                jetty_platform::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
+                jetty_platform::host_name(),
+            ),
         })
     }
 

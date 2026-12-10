@@ -29,5 +29,6 @@ pub use batch::{
 };
 pub use encode::{RawRows, encode_rows};
 pub use events::{is_local_host, sanitize_title};
-pub use query::{Chunk, QueryError, Search, SearchError};
+pub use jetty_vt::LineText;
+pub use query::{Chunk, QueryError, RawHit, Search, SearchError};
 pub use term::{DamageKind, TermEvent, TermState};

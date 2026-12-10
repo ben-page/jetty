@@ -3,9 +3,10 @@
 use jetty_protocol::{
     AttachTo, BranchView, CaseMode, ClientEnv, ClientMsg, ClientPrefs, ContextView, CursorShape,
     Direction, EncodedRow, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec,
-    Modes, MouseMode, PatternKind, Pos, PosRange, RowBuilder, ScratchView, ScreenView,
-    SearchOutcome, SearchQuery, ServerMsg, Style, TermUpdate, TerminalId, TerminalView,
-    WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags,
+    LinkTargetView, LinkView, Modes, MouseMode, PatternKind, Pos, PosRange, RowBuilder,
+    ScratchView, ScreenView, SearchOutcome, SearchQuery, ServerMsg, Style, TermUpdate, TerminalId,
+    TerminalView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget, WorkspaceView,
+    flags,
 };
 
 #[test]
@@ -251,4 +252,28 @@ fn new_wire_types_are_constructible() {
         outcome: SearchOutcome::Found(range),
     };
     assert!(jetty_protocol::validate_server_msg(&found).is_ok());
+}
+
+#[test]
+fn link_types_are_constructible() {
+    let at = Pos::new(ScreenView::Primary, 4, 2);
+    let link = ServerMsg::Link {
+        term: TerminalId::from(1),
+        request: 1,
+        link: Some(LinkView::new(
+            vec![PosRange::new(at, at)],
+            LinkTargetView::File {
+                path: "/a".into(),
+                line: Some(1),
+                col: Some(2),
+            },
+        )),
+    };
+    assert!(jetty_protocol::validate_server_msg(&link).is_ok());
+    let ask = ClientMsg::LinkAt {
+        term: TerminalId::from(1),
+        request: 1,
+        at,
+    };
+    assert!(jetty_protocol::validate_client_msg(&ask).is_ok());
 }

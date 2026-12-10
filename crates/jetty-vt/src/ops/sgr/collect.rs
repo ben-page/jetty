@@ -71,7 +71,11 @@ mod tests {
         };
         let pen = state.styles.intern(&linked(kept));
         state.styles.intern(&linked(dropped));
-        state.screens.active_mut().cursor.set_pens(pen, StyleId::DEFAULT);
+        state
+            .screens
+            .active_mut()
+            .cursor
+            .set_pens(pen, StyleId::DEFAULT);
         collect_styles(&mut state);
         assert_eq!(state.links.len(), 1);
         let uri = |link: Option<_>| {

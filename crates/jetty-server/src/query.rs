@@ -1,5 +1,5 @@
 //! A window's query of a terminal's text: a selection, the word or line around a position, a
-//! search, the matches in a range.
+//! search, the matches in a range, the link under a position.
 //!
 //! The router hands a query to the asking window's session thread (`crate::session`), which runs
 //! it in steps: [`Query::prepare`] does what needs no lock (compiling a pattern), then each
@@ -14,10 +14,14 @@ use jetty_protocol::{
     MAX_SEARCH_ERROR, MAX_VISIBLE_MATCHES, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg,
     SpanKind,
 };
-use jetty_term::{Chunk, Search, SearchError, TermState};
+use jetty_term::{Chunk, LineText, Search, SearchError, TermState};
 use parking_lot::Mutex;
 
 use crate::copy::selected_text_reply;
+
+mod link;
+
+pub(crate) use link::{LinkContext, host_is_remote};
 
 /// The rows one query step may visit under one lock.
 pub(crate) const QUERY_BUDGET_ROWS: usize = 512;
@@ -48,6 +52,12 @@ pub(crate) enum Ask {
         query: SearchQuery,
         within: PosRange,
     },
+    /// The link under a position, resolved with what the router knows of the terminal.
+    Link {
+        request: u32,
+        at: Pos,
+        context: LinkContext,
+    },
 }
 
 /// A query's answer, before it is put in a message ([`Query::reply`]).
@@ -57,6 +67,8 @@ pub(crate) enum Answer {
     Span(Option<PosRange>),
     Search(SearchOutcome),
     Matches(Vec<PosRange>),
+    /// The link found, not yet resolved: that happens after the lock, in [`Query::reply`].
+    Link(Option<link::Found>),
 }
 
 /// What is left of a query: its next step.
@@ -95,6 +107,12 @@ enum Work {
         end: Pos,
         out: Vec<PosRange>,
     },
+    /// Looking up the link at `at`; `scratch` holds the line's text.
+    Link {
+        at: Pos,
+        context: LinkContext,
+        scratch: LineText,
+    },
 }
 
 /// The kinds of query, for superseding and empty answers.
@@ -104,6 +122,7 @@ enum Kind {
     Span,
     Search,
     Visible,
+    Link,
 }
 
 /// One query of a terminal, as the router hands it to the asking window's session.
@@ -159,6 +178,19 @@ impl Query {
                 query.pattern.len(),
                 Work::Visible { query, within },
             ),
+            Ask::Link {
+                request,
+                at,
+                context,
+            } => (
+                request,
+                context.held(),
+                Work::Link {
+                    at,
+                    context,
+                    scratch: LineText::default(),
+                },
+            ),
         };
         Self {
             term,
@@ -190,12 +222,13 @@ impl Query {
             Work::Span { .. } => Kind::Span,
             Work::Search { .. } | Work::Searching { .. } => Kind::Search,
             Work::Visible { .. } | Work::Matching { .. } => Kind::Visible,
+            Work::Link { .. } => Kind::Link,
         }
     }
 
     /// Whether this query, handed over after `older`, makes `older`'s answer useless: a search
     /// replaces an unanswered search of the same terminal, and a visible-match search one of its
-    /// own kind. Selections and spans are never superseded: each is answered in its turn.
+    /// own kind. Selections, spans and links are never superseded: each is answered in its turn.
     pub(crate) fn supersedes(&self, older: &Query) -> bool {
         let kind = self.kind();
         self.term == older.term
@@ -211,11 +244,12 @@ impl Query {
             Kind::Span => Answer::Span(None),
             Kind::Search => Answer::Search(SearchOutcome::Gone),
             Kind::Visible => Answer::Matches(Vec::new()),
+            Kind::Link => Answer::Link(None),
         }
     }
 
     /// The messages that answer this query with `answer`: one, and for a selection over the limit
-    /// an empty one followed by a notice.
+    /// an empty one followed by a notice. A found link is resolved here, after the terminal's lock.
     pub(crate) fn reply(&self, answer: Answer) -> (ServerMsg, Option<ServerMsg>) {
         let (term, request) = (self.term.into(), self.request);
         let msg = match answer {
@@ -234,6 +268,14 @@ impl Query {
                 term,
                 request,
                 matches,
+            },
+            Answer::Link(found) => ServerMsg::Link {
+                term,
+                request,
+                link: match (&self.work, found) {
+                    (Work::Link { context, .. }, Some(found)) => link::resolve(found, context),
+                    _ => None,
+                },
             },
         };
         (msg, None)
@@ -313,6 +355,7 @@ impl Query {
                 kind,
                 word_chars,
             } => Some(Answer::Span(state.span(*at, *kind, word_chars).ok())),
+            Work::Link { at, scratch, .. } => Some(Answer::Link(link::find(state, *at, scratch))),
             Work::Searching { search, from } => {
                 match state.search_chunk(search, *from, QUERY_BUDGET_ROWS) {
                     Ok(Chunk::Done(Some(range))) => {

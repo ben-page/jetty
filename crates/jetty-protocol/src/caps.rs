@@ -2,8 +2,8 @@
 
 use crate::keys::{KeyCode, KeyEvent, KeyName};
 use crate::messages::{
-    AttachTo, BranchView, ClientEnv, ClientMsg, ContextView, LaunchCwd, LaunchSpec,
-    OverviewTerminal, ServerMsg, TermUpdate, TerminalView,
+    AttachTo, BranchView, ClientEnv, ClientMsg, ContextView, LaunchCwd, LaunchSpec, LinkTargetView,
+    LinkView, OverviewTerminal, ServerMsg, TermUpdate, TerminalView,
 };
 use crate::search::SearchOutcome;
 
@@ -64,6 +64,10 @@ pub const MAX_SEARCH_PATTERN: usize = 4096;
 pub const MAX_SEARCH_ERROR: usize = 1024;
 /// Most matches in one `ServerMsg::SearchMatches`.
 pub const MAX_VISIBLE_MATCHES: usize = 1024;
+/// Longest string in a `ServerMsg::Link` target, in bytes: a longer URI is never linked (spec §2).
+pub const MAX_LINK_BYTES: usize = 4096;
+/// Most ranges in one `ServerMsg::Link`.
+pub const MAX_LINK_RANGES: usize = 64;
 /// Function keys the engine names, `F1` to `F35`.
 const FUNCTION_KEYS: std::ops::RangeInclusive<u8> = 1..=35;
 /// Longest `client_version` string, in bytes.
@@ -440,6 +444,18 @@ fn check_update(u: &TermUpdate) -> Result<(), CapError> {
     Ok(())
 }
 
+/// A link: at most [`MAX_LINK_RANGES`] ranges, and every string of its target at most [`MAX_LINK_BYTES`] bytes.
+fn check_link(link: &LinkView) -> Result<(), CapError> {
+    check_len("link ranges", link.ranges.len(), MAX_LINK_RANGES)?;
+    let text = match &link.target {
+        LinkTargetView::Url(s)
+        | LinkTargetView::File { path: s, .. }
+        | LinkTargetView::RefusedScheme(s)
+        | LinkTargetView::RefusedHost(s) => s,
+    };
+    check_len("link target", text.len(), MAX_LINK_BYTES)
+}
+
 /// Checks the sizes in a server message before the client allocates or indexes by them.
 ///
 /// # Errors
@@ -454,6 +470,9 @@ pub fn validate_server_msg(msg: &ServerMsg) -> Result<(), CapError> {
         ServerMsg::SearchMatches { matches, .. } => {
             check_len("search matches", matches.len(), MAX_VISIBLE_MATCHES)
         }
+        ServerMsg::Link {
+            link: Some(link), ..
+        } => check_link(link),
         ServerMsg::Workspace(w) => {
             for tab in &w.tabs {
                 check_len("layout nodes", tab.layout.nodes.len(), MAX_LAYOUT_NODES)?;
@@ -823,6 +842,51 @@ mod tests {
         };
         assert!(validate_server_msg(&matches(MAX_VISIBLE_MATCHES)).is_ok());
         assert!(validate_server_msg(&matches(MAX_VISIBLE_MATCHES + 1)).is_err());
+    }
+
+    fn link(ranges: usize, target: crate::LinkTargetView) -> ServerMsg {
+        ServerMsg::Link {
+            term: term(),
+            request: 1,
+            link: Some(crate::LinkView::new(
+                vec![crate::PosRange::default(); ranges],
+                target,
+            )),
+        }
+    }
+
+    #[test]
+    fn link_ranges_over_the_cap_are_refused() {
+        let url = || crate::LinkTargetView::Url("https://a.example".into());
+        assert!(validate_server_msg(&link(MAX_LINK_RANGES, url())).is_ok());
+        assert!(validate_server_msg(&link(MAX_LINK_RANGES + 1, url())).is_err());
+    }
+
+    #[test]
+    fn link_strings_over_the_cap_are_refused() {
+        use crate::LinkTargetView as T;
+        let targets = |len: usize| {
+            let s = "x".repeat(len);
+            [
+                T::Url(s.clone()),
+                T::File {
+                    path: s.clone(),
+                    line: Some(1),
+                    col: None,
+                },
+                T::RefusedScheme(s.clone()),
+                T::RefusedHost(s),
+            ]
+        };
+        for target in targets(MAX_LINK_BYTES) {
+            assert!(validate_server_msg(&link(1, target)).is_ok());
+        }
+        for target in targets(MAX_LINK_BYTES + 1) {
+            assert!(
+                validate_server_msg(&link(1, target.clone())).is_err(),
+                "{target:?}"
+            );
+        }
     }
 
     #[test]

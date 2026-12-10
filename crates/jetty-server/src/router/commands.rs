@@ -290,6 +290,7 @@ impl Router {
                 };
                 self.query(w, term, "search visible", ask);
             }
+            ClientMsg::LinkAt { term, request, at } => self.link_at(w, term, request, at),
             ClientMsg::ScrollTo { term, at } => {
                 self.move_viewport(w, term.into(), "scroll to", |s| s.scroll_to(at));
             }
@@ -331,8 +332,11 @@ impl Router {
                     self.model.set_title(t, DEFAULT_TITLE.to_owned());
                     retitled = true;
                 }
-                // The folder names the tab when the program sets no title.
-                TermEvent::Cwd { host, path } => retitled |= self.reported_cwd(t, &host, path),
+                // The folder names the tab when the program sets no title. Its host decides whether paths link.
+                TermEvent::Cwd { host, path } => {
+                    self.note_cwd_host(t, &host);
+                    retitled |= self.reported_cwd(t, &host, path);
+                }
                 TermEvent::Shell(mark) => self.shell_mark(t, mark),
                 TermEvent::ProgramStatus(r) => {
                     restatused |= self.status.apply(t, StatusInput::Report(r), now);

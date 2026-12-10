@@ -82,7 +82,10 @@ fn cwd_keeps_the_host() {
     );
     let mut t = term();
     feed(&mut t, "\x1b]7;file:///a\x07\x1b]133;A\x07");
-    assert_eq!(t.cwd_at(pos(&t, 0, 0)).unwrap(), Some((String::new(), "/a".into())));
+    assert_eq!(
+        t.cwd_at(pos(&t, 0, 0)).unwrap(),
+        Some((String::new(), "/a".into()))
+    );
 }
 
 #[test]

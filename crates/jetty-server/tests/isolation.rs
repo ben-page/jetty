@@ -305,6 +305,7 @@ enum Query {
     SelectRange,
     Span,
     Search,
+    LinkAt,
 }
 
 fn query_msg(kind: Query, term: jetty_protocol::TerminalId, at: Pos) -> ClientMsg {
@@ -332,6 +333,11 @@ fn query_msg(kind: Query, term: jetty_protocol::TerminalId, at: Pos) -> ClientMs
             request: 5,
             query: SearchQuery::new("x".to_owned(), at),
         },
+        Query::LinkAt => ClientMsg::LinkAt {
+            term,
+            request: 5,
+            at,
+        },
     }
 }
 
@@ -349,6 +355,7 @@ fn a_panic_while_querying_still_answers_once() {
         Query::SelectRange,
         Query::Span,
         Query::Search,
+        Query::LinkAt,
     ] {
         c.send(&ClientMsg::NewTab { cwd_from: None });
         let ws = c.wait_workspace(|w| w.tabs.len() == 2);
@@ -367,10 +374,14 @@ fn a_panic_while_querying_still_answers_once() {
         c.selected = None;
         c.spans.clear();
         c.searches.clear();
+        c.links.clear();
         armed.store(t, Ordering::SeqCst);
         c.send(&query_msg(kind, term, at));
         c.wait_until("an answer", |c| {
-            c.selected.is_some() || !c.spans.is_empty() || !c.searches.is_empty()
+            c.selected.is_some()
+                || !c.spans.is_empty()
+                || !c.searches.is_empty()
+                || !c.links.is_empty()
         });
         assert_eq!(
             armed.load(Ordering::SeqCst),
@@ -389,9 +400,10 @@ fn a_panic_while_querying_still_answers_once() {
             Query::SelectText | Query::SelectRange => assert_eq!(c.selected.as_deref(), Some("")),
             Query::Span => assert_eq!(c.spans, [(5, None)]),
             Query::Search => assert_eq!(c.searches, [(5, SearchOutcome::Gone)]),
+            Query::LinkAt => assert_eq!(c.links, [(5, None)]),
         }
         assert_eq!(
-            usize::from(c.selected.is_some()) + c.spans.len() + c.searches.len(),
+            usize::from(c.selected.is_some()) + c.spans.len() + c.searches.len() + c.links.len(),
             1,
             "{kind:?}"
         );
@@ -454,6 +466,7 @@ fn queries_for_another_windows_terminal_answer_empty() {
         a.selected = None;
         a.spans.clear();
         a.searches.clear();
+        a.links.clear();
         a.send(&ClientMsg::SelectRange {
             term,
             range,
@@ -471,11 +484,20 @@ fn queries_for_another_windows_terminal_answer_empty() {
             request: 12,
             query: SearchQuery::new("x".to_owned(), at),
         });
-        a.wait_until("three answers", |c| {
-            c.selected.is_some() && !c.spans.is_empty() && !c.searches.is_empty()
+        a.send(&ClientMsg::LinkAt {
+            term,
+            request: 13,
+            at,
+        });
+        a.wait_until("four answers", |c| {
+            c.selected.is_some()
+                && !c.spans.is_empty()
+                && !c.searches.is_empty()
+                && !c.links.is_empty()
         });
         assert_eq!(a.selected.as_deref(), Some(""));
         assert_eq!(a.spans, [(11, None)]);
         assert_eq!(a.searches, [(12, SearchOutcome::Gone)]);
+        assert_eq!(a.links, [(13, None)]);
     }
 }

@@ -1383,6 +1383,16 @@ pub enum ClientMsg {
         /// The terminal.
         term: TerminalId,
     },
+    /// Ask for the link under a position. Answered with exactly one [`ServerMsg::Link`] carrying the same
+    /// `request`. Appended in `PROTO_VERSION` 22.
+    LinkAt {
+        /// Target terminal.
+        term: TerminalId,
+        /// The client's id for this request, echoed in the answer.
+        request: u32,
+        /// The position.
+        at: Pos,
+    },
 }
 
 /// Messages from server to client.
@@ -1541,6 +1551,57 @@ pub enum ServerMsg {
     /// another window: the connection closes right after, and the launching process exits
     /// without showing a window. Appended in `PROTO_VERSION` 17.
     HandedOff,
+    /// The answer to [`ClientMsg::LinkAt`]; `None` when no link is under the position, the position is gone, or
+    /// the terminal is not the client's. Appended in `PROTO_VERSION` 22.
+    Link {
+        /// The terminal.
+        term: TerminalId,
+        /// The request's id.
+        request: u32,
+        /// The link.
+        link: Option<LinkView>,
+    },
+}
+
+/// A link under a position: the text it covers and what it names. Appended in `PROTO_VERSION` 22.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LinkView {
+    /// The text the link covers, in text order, both ends of each included (at most `MAX_LINK_RANGES`). An OSC 8
+    /// link with an `id` may cover several runs; a detected link covers one, which may wrap across rows.
+    pub ranges: Vec<PosRange>,
+    /// What the link names.
+    pub target: LinkTargetView,
+}
+
+impl LinkView {
+    /// A link covering `ranges` that names `target`.
+    #[must_use]
+    pub fn new(ranges: Vec<PosRange>, target: LinkTargetView) -> Self {
+        Self { ranges, target }
+    }
+}
+
+/// What a link names, resolved by the server. Only `Url` and `File` open; the refused kinds are shown but never
+/// opened. Every string is at most `MAX_LINK_BYTES` bytes. Appended in `PROTO_VERSION` 22.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LinkTargetView {
+    /// An `http` or `https` URL.
+    Url(String),
+    /// A local file.
+    File {
+        /// Absolute and normalised.
+        path: String,
+        /// The 1-based line.
+        line: Option<u32>,
+        /// The 1-based column.
+        col: Option<u32>,
+    },
+    /// A URI whose scheme is not `http`, `https` or `file`; the scheme.
+    RefusedScheme(String),
+    /// A `file://` URL naming another machine; the host.
+    RefusedHost(String),
 }
 
 #[cfg(test)]
@@ -1664,6 +1725,7 @@ mod tests {
         msgs.extend(client_msgs_since_13());
         msgs.extend(client_msgs_since_14_to_17());
         msgs.extend(client_msgs_since_20());
+        msgs.extend(client_msgs_since_22());
         msgs
     }
 
@@ -1679,6 +1741,15 @@ mod tests {
                 term: TerminalId(3),
             },
         ]
+    }
+
+    /// Client messages appended in `PROTO_VERSION` 22.
+    fn client_msgs_since_22() -> Vec<ClientMsg> {
+        vec![ClientMsg::LinkAt {
+            term: t(1),
+            request: 9,
+            at: Pos::new(ScreenView::Alternate, 4, 3),
+        }]
     }
 
     /// Client messages appended in `PROTO_VERSION` 15.
@@ -2160,7 +2231,36 @@ mod tests {
         msgs.extend(server_msgs_since_7());
         msgs.push(ServerMsg::SizeReleased { term: t(3) });
         msgs.push(ServerMsg::HandedOff);
+        msgs.extend(server_msgs_since_22());
         msgs
+    }
+
+    /// Server messages appended in `PROTO_VERSION` 22: the link under a position, every target kind.
+    fn server_msgs_since_22() -> Vec<ServerMsg> {
+        let range = PosRange::new(
+            Pos::new(ScreenView::Primary, 4, 3),
+            Pos::new(ScreenView::Primary, 5, 1),
+        );
+        let link = |target| ServerMsg::Link {
+            term: t(1),
+            request: 9,
+            link: Some(LinkView::new(vec![range, range], target)),
+        };
+        vec![
+            link(LinkTargetView::Url("https://a.example".into())),
+            link(LinkTargetView::File {
+                path: "/src/x.rs".into(),
+                line: Some(3),
+                col: None,
+            }),
+            link(LinkTargetView::RefusedScheme("ssh".into())),
+            link(LinkTargetView::RefusedHost("elsewhere".into())),
+            ServerMsg::Link {
+                term: t(1),
+                request: 10,
+                link: None,
+            },
+        ]
     }
 
     /// Server messages carrying values appended since `PROTO_VERSION` 5:

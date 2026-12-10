@@ -17,10 +17,11 @@ pub mod version;
 pub use caps::{
     CapError, MAX_ACTIVATION_TOKEN, MAX_ACTIVITY_ENTRIES, MAX_ACTIVITY_OUTPUT, MAX_AGENT_ID,
     MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_CONSENT_TEXT, MAX_DESKTOP_HINT, MAX_DIM, MAX_ENV,
-    MAX_FRAME, MAX_INPUT, MAX_KEY_TEXT, MAX_LAYOUT_NODES, MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE,
-    MAX_OVERVIEW_TERMINALS, MAX_PASTE, MAX_SEARCH_ERROR, MAX_SEARCH_PATTERN, MAX_STATUS_MSG,
-    MAX_TITLE, MAX_VISIBLE_MATCHES, MAX_WORD_CHARS, MAX_WORKSPACES, MAX_ZEROWIDTH_PER_CELL,
-    valid_activation_token, valid_client_env_value, validate_client_msg, validate_server_msg,
+    MAX_FRAME, MAX_INPUT, MAX_KEY_TEXT, MAX_LAYOUT_NODES, MAX_LINK_BYTES, MAX_LINK_RANGES,
+    MAX_NOTIFY_BODY, MAX_NOTIFY_TITLE, MAX_OVERVIEW_TERMINALS, MAX_PASTE, MAX_SEARCH_ERROR,
+    MAX_SEARCH_PATTERN, MAX_STATUS_MSG, MAX_TITLE, MAX_VISIBLE_MATCHES, MAX_WORD_CHARS,
+    MAX_WORKSPACES, MAX_ZEROWIDTH_PER_CELL, valid_activation_token, valid_client_env_value,
+    validate_client_msg, validate_server_msg,
 };
 pub use framing::{FrameReader, write_msg};
 pub use keys::{KeyCode, KeyEvent, KeyKind, KeyName};
@@ -28,12 +29,12 @@ pub use messages::{
     ActivityEntryView, AgentView, AttachTo, AttentionView, BranchView, ClientEnv, ClientMsg,
     ClientPrefs, ConsentChoice, ConsentView, ContextView, CursorShape, CursorView,
     DesktopServicesView, EntryStateView, HandoffRequest, LaunchCwd, LaunchPlace, LaunchSpec,
-    LayoutError, LayoutNode, LayoutView, MAX_LAYOUT_DEPTH, Modes, MouseEvent, MouseKind, MouseMode,
-    NotificationView, NotifySourceView, OccasionView, OverviewRequest, OverviewTab,
-    OverviewTerminal, OverviewView, OverviewWorkspace, ScratchView, ServerMsg, SessionId,
-    SessionView, SplitDir, StatusView, TabId, TabView, TermUpdate, TerminalId, TerminalView,
-    UrgencyView, WindowId, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget,
-    WorkspaceView,
+    LayoutError, LayoutNode, LayoutView, LinkTargetView, LinkView, MAX_LAYOUT_DEPTH, Modes,
+    MouseEvent, MouseKind, MouseMode, NotificationView, NotifySourceView, OccasionView,
+    OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace, ScratchView,
+    ServerMsg, SessionId, SessionView, SplitDir, StatusView, TabId, TabView, TermUpdate,
+    TerminalId, TerminalView, UrgencyView, WindowId, WindowModeView, WorkspaceId, WorkspaceSummary,
+    WorkspaceTarget, WorkspaceView,
 };
 pub use positions::{Pos, PosRange, ScreenView, SpanKind};
 pub use row::{Color, DecodedCell, EncodedRow, RowBuilder, Run, Style, decode_row, flags};
@@ -78,4 +79,5 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 /// - 19: `TerminalView.profile`.
 /// - 20: a restored terminal's held command (`TerminalView::held_command`) and `AnswerHeld` (ADR-0034).
 /// - 21: `MoveTerminalToNewWindow`.
-pub const PROTO_VERSION: u32 = 21;
+/// - 22: `LinkAt` with `ServerMsg::Link`, the link under a position.
+pub const PROTO_VERSION: u32 = 22;

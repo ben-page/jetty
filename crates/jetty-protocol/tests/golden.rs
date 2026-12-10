@@ -11,11 +11,11 @@ use jetty_protocol::{
     ActivityEntryView, AttachTo, AttentionView, BranchView, ClientEnv, ClientMsg, ClientPrefs,
     Color, ConsentChoice, ConsentView, ContextView, CursorShape, EncodedRow, EntryStateView,
     HandoffRequest, KeyCode, KeyEvent, KeyKind, KeyName, LaunchCwd, LaunchPlace, LaunchSpec,
-    NotificationView, NotifySourceView, OccasionView, OverviewTab, OverviewTerminal, OverviewView,
-    OverviewWorkspace, PROTO_VERSION, Pos, PosRange, Run, ScratchView, ScreenView, SearchOutcome,
-    SearchQuery, ServerMsg, SpanKind, StatusView, Style, TabId, TabView, TermUpdate, TerminalId,
-    TerminalView, UrgencyView, WindowModeView, WorkspaceId, WorkspaceSummary, WorkspaceTarget,
-    WorkspaceView, flags, write_msg,
+    LinkTargetView, LinkView, NotificationView, NotifySourceView, OccasionView, OverviewTab,
+    OverviewTerminal, OverviewView, OverviewWorkspace, PROTO_VERSION, Pos, PosRange, Run,
+    ScratchView, ScreenView, SearchOutcome, SearchQuery, ServerMsg, SpanKind, StatusView, Style,
+    TabId, TabView, TermUpdate, TerminalId, TerminalView, UrgencyView, WindowModeView, WorkspaceId,
+    WorkspaceSummary, WorkspaceTarget, WorkspaceView, flags, write_msg,
 };
 
 fn framed<T: serde::Serialize>(msg: &T) -> Vec<u8> {
@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_21() {
-    assert_eq!(PROTO_VERSION, 21);
+fn proto_version_is_22() {
+    assert_eq!(PROTO_VERSION, 22);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -86,7 +86,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 15 05 6a 65 74 74 79",
+        "08 00 00 00 00 16 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -822,5 +822,59 @@ fn held_commands_are_pinned() {
     assert_bytes(
         &ServerMsg::Workspace(ws),
         "14 00 00 00 02 07 00 00 00 00 01 09 00 00 00 00 00 01 04 6d 61 6b 65 00",
+    );
+}
+
+#[test]
+fn link_messages_are_pinned() {
+    let term = TerminalId::from(7);
+    let range = PosRange::new(at(300, 5), at(300, 9));
+    // Appended in PROTO_VERSION 22, after MoveTerminalToNewWindow: LinkAt is ClientMsg variant 61 (0x3d): term,
+    // request, then a `Pos`.
+    assert_bytes(
+        &ClientMsg::LinkAt {
+            term,
+            request: 3,
+            at: at(300, 5),
+        },
+        "07 00 00 00 3d 07 03 00 ac 02 05",
+    );
+    // After HandedOff: Link is ServerMsg variant 27 (0x1b): term, request, then an Option<LinkView>; a
+    // LinkView is its ranges (a length, then each range) and its target (the variant, then its fields).
+    let link = |ranges: Vec<PosRange>, target| ServerMsg::Link {
+        term,
+        request: 3,
+        link: Some(LinkView::new(ranges, target)),
+    };
+    assert_bytes(
+        &link(vec![range], LinkTargetView::Url("ab".into())),
+        "11 00 00 00 1b 07 03 01 01 00 ac 02 05 00 ac 02 09 00 02 61 62",
+    );
+    assert_bytes(
+        &link(
+            vec![],
+            LinkTargetView::File {
+                path: "/p".into(),
+                line: Some(3),
+                col: None,
+            },
+        ),
+        "0c 00 00 00 1b 07 03 01 00 01 02 2f 70 01 03 00",
+    );
+    assert_bytes(
+        &link(vec![], LinkTargetView::RefusedScheme("x".into())),
+        "08 00 00 00 1b 07 03 01 00 02 01 78",
+    );
+    assert_bytes(
+        &link(vec![], LinkTargetView::RefusedHost("h".into())),
+        "08 00 00 00 1b 07 03 01 00 03 01 68",
+    );
+    assert_bytes(
+        &ServerMsg::Link {
+            term,
+            request: 3,
+            link: None,
+        },
+        "04 00 00 00 1b 07 03 00",
     );
 }

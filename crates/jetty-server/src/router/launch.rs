@@ -301,6 +301,7 @@ impl Router {
     /// re-run is dropped. Call before the model forgets `t`.
     pub(super) fn terminal_ended(&mut self, t: TerminalId, code: Option<i32>) {
         self.pending_input.remove(&t);
+        self.links.forget(t);
         self.untrack_status(t);
         self.agent_terminal_gone(t);
         let Some((at, label)) = self.started.remove(&t) else {
@@ -352,6 +353,7 @@ impl Router {
     /// reported later.
     pub(super) fn forget_terminal(&mut self, t: TerminalId) {
         self.pending_input.remove(&t);
+        self.links.forget(t);
         self.untrack_status(t);
         self.agent_terminal_gone(t);
         self.started.remove(&t);

@@ -201,6 +201,8 @@ impl Router {
                 hint,
             } if role == Role::Tray => self.desktop_services(tray_host, notification_service, hint),
             msg if role == Role::EmptyWindow => self.empty_window_command(w, msg),
+            // Queries (`Span`, `Search`, `LinkAt`, …) name a workspace's terminal: neither this nor
+            // `empty_window_command` answers them.
             _ => {}
         }
     }

@@ -6,15 +6,19 @@ mod common;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use common::{ClientOptions, LIVENESS, StateSpawner, TestClient, TestServer, attach, flush};
+use common::{
+    ClientOptions, HomeSpawner, LIVENESS, StateSpawner, TestClient, TestServer, attach,
+    canonical_tempdir, flush,
+};
 use crossbeam_channel::{Receiver, unbounded};
 use jetty_protocol::{
-    AttachTo, ClientMsg, MAX_SEARCH_ERROR, Pos, PosRange, SearchOutcome, SearchQuery, ServerMsg,
-    SpanKind, TerminalId,
+    AttachTo, ClientMsg, LinkTargetView, LinkView, MAX_SEARCH_ERROR, Pos, PosRange, SearchOutcome,
+    SearchQuery, ServerMsg, SpanKind, TerminalId,
 };
 use jetty_server::{QueueBudget, ServerConfig};
 use jetty_term::TermState;
 use parking_lot::Mutex;
+use tempfile::TempDir;
 
 /// Waits for a row that reads exactly `text` and returns its index.
 fn wait_row(c: &mut TestClient, t: u64, text: &str) -> usize {
@@ -691,4 +695,162 @@ fn a_window_flooding_queries_without_reading_is_dropped() {
         b.type_str(b_term, &format!("echo alive$(({n}+40))\n"));
         b.wait_screen(b_term, &format!("alive{}", n + 40));
     }
+}
+
+/// Asks for the link at `at` and returns the one answer to `request`.
+fn link_at(c: &mut TestClient, t: u64, request: u32, at: Pos) -> Option<LinkView> {
+    c.send(&ClientMsg::LinkAt {
+        term: TerminalId::from(t),
+        request,
+        at,
+    });
+    c.wait_until("a link answer", |c| {
+        c.links.iter().any(|(r, _)| *r == request)
+    });
+    let answers: Vec<_> = c.links.iter().filter(|(r, _)| *r == request).collect();
+    assert_eq!(answers.len(), 1, "exactly one answer");
+    answers[0].1.clone()
+}
+
+/// The target of the link at `at`, if any.
+fn target_at(c: &mut TestClient, t: u64, request: u32, at: Pos) -> Option<LinkTargetView> {
+    link_at(c, t, request, at).map(|l| l.target)
+}
+
+#[test]
+fn link_at_answers_an_osc8_link() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    c.type_str(
+        t,
+        "printf '\\033]8;;https://a.example\\033\\\\here\\033]8;;\\033\\\\\\n'\n",
+    );
+    let r = wait_row(&mut c, t, "here");
+    let at = pos(&c, t, r, 1);
+    let link = link_at(&mut c, t, 1, at).expect("a link");
+    assert_eq!(link.target, LinkTargetView::Url("https://a.example".into()));
+    assert_eq!(
+        link.ranges,
+        [PosRange::new(pos(&c, t, r, 0), pos(&c, t, r, 3))]
+    );
+}
+
+/// A bash server with shell integration, a temp `HOME` and its scripts dir (bound so the server ends first).
+fn bash_server() -> (TempDir, TempDir, TestServer) {
+    let scripts = tempfile::tempdir().expect("scripts");
+    let dir = jetty_pty::install_shell_integration(&scripts.path().join("si")).expect("install");
+    let home = tempfile::tempdir().expect("home");
+    let path = home.path().to_path_buf();
+    let server = TestServer::start_with_config(move |cfg| {
+        cfg.spawner = Arc::new(HomeSpawner { home: path });
+        cfg.shell = vec!["bash".into()];
+        cfg.integration_dir = Some(dir);
+    });
+    (scripts, home, server)
+}
+
+fn rows_reading(c: &TestClient, t: u64, text: &str) -> Vec<usize> {
+    c.screen_rows(t)
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.trim_end() == text)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn link_at_resolves_a_relative_path_against_the_marks_folder() {
+    let (_scripts, _home, server) = bash_server();
+    let (_da, a) = canonical_tempdir();
+    let (_db, b) = canonical_tempdir();
+    let (mut c, t) = attach(&server);
+    // Each `cd` is its own command, so the next prompt's mark carries the new folder.
+    run(&mut c, t, &format!("cd {a}; echo in-a"), "in-a");
+    run(&mut c, t, "echo src/x.rs:3", "src/x.rs:3");
+    let in_a = pos(&c, t, rows_reading(&c, t, "src/x.rs:3")[0], 2);
+    run(&mut c, t, &format!("cd {b}; echo in-b"), "in-b");
+    c.type_str(t, "echo src/x.rs:3\n");
+    c.wait_until("the second echo", |c| {
+        rows_reading(c, t, "src/x.rs:3").len() == 2
+    });
+    let in_b = pos(&c, t, rows_reading(&c, t, "src/x.rs:3")[1], 2);
+    let file = |dir: &str| LinkTargetView::File {
+        path: format!("{dir}/src/x.rs"),
+        line: Some(3),
+        col: None,
+    };
+    assert_eq!(target_at(&mut c, t, 1, in_a), Some(file(&a)));
+    assert_eq!(target_at(&mut c, t, 2, in_b), Some(file(&b)));
+}
+
+#[test]
+fn a_remote_osc7_host_turns_paths_off() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    run(
+        &mut c,
+        t,
+        "printf '\\033]7;file://elsewhere/tmp\\033\\\\'; echo /etc/hosts",
+        "/etc/hosts",
+    );
+    let r = wait_row(&mut c, t, "/etc/hosts");
+    let at = pos(&c, t, r, 2);
+    assert_eq!(target_at(&mut c, t, 1, at), None);
+    run(&mut c, t, "echo https://a.example", "https://a.example");
+    let r = wait_row(&mut c, t, "https://a.example");
+    let at = pos(&c, t, r, 2);
+    assert_eq!(
+        target_at(&mut c, t, 2, at),
+        Some(LinkTargetView::Url("https://a.example".into()))
+    );
+}
+
+#[test]
+fn a_remote_program_in_the_foreground_turns_paths_off() {
+    // A program whose name is `ssh` (`sleep` copied): its name is all the check reads.
+    let (_d, dir) = canonical_tempdir();
+    std::fs::copy("/bin/sleep", format!("{dir}/ssh")).expect("copy sleep");
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    run(&mut c, t, "echo /etc/hosts", "/etc/hosts");
+    let r = wait_row(&mut c, t, "/etc/hosts");
+    let at = pos(&c, t, r, 2);
+    let hosts = LinkTargetView::File {
+        path: "/etc/hosts".into(),
+        line: None,
+        col: None,
+    };
+    assert_eq!(target_at(&mut c, t, 1, at), Some(hosts));
+    c.wait_until("the shell in the foreground", |c| {
+        c.busy.get(&t) == Some(&false)
+    });
+    c.type_str(t, &format!("{dir}/ssh 30\n"));
+    c.wait_until("ssh in the foreground", |c| c.busy.get(&t) == Some(&true));
+    assert_eq!(target_at(&mut c, t, 2, at), None);
+}
+
+#[test]
+fn link_at_answers_once_for_a_gone_position() {
+    let server = TestServer::start_with_config(|cfg| cfg.scrollback = 10);
+    let (mut c, t) = attach(&server);
+    c.type_str(t, "echo https://gone.example\n");
+    let r = wait_row(&mut c, t, "https://gone.example");
+    let at = pos(&c, t, r, 2);
+    run(
+        &mut c,
+        t,
+        "i=0; while [ $i -lt 100 ]; do echo x$i; i=$((i+1)); done",
+        "x99",
+    );
+    assert_eq!(link_at(&mut c, t, 1, at), None);
+    // A later answer proves no second one was queued before it.
+    c.send(&ClientMsg::Span {
+        term: TerminalId::from(t),
+        request: 2,
+        at,
+        kind: SpanKind::Word,
+        word_chars: String::new(),
+    });
+    c.wait_until("the span", |c| !c.spans.is_empty());
+    assert_eq!(c.links, [(1, None)]);
 }
