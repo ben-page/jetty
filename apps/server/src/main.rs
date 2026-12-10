@@ -2,8 +2,12 @@
 //!
 //! Without arguments it starts itself again in the background
 //! (`--foreground`, in its own process group, output appended to
-//! `$XDG_STATE_HOME/jetty/server.log`) and returns at once. With
-//! `--foreground` it serves until no terminals and no clients remain.
+//! `$XDG_STATE_HOME/jetty/server.log`) and returns once that server answers
+//! on the socket, or after 2 s with it still starting. A server that exits
+//! first is reported in one line on stderr and a failed exit, so whoever
+//! started it can say why (#344). With `--foreground` it serves until no
+//! terminals and no clients remain; refusing to start because another server
+//! uses the state folder, it exits 3.
 //!
 //! The daemonized server's log is size-capped: over 1 MiB at a start, and
 //! over 8 MiB within a run (unless its path is not UTF-8), it becomes
@@ -40,7 +44,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -86,6 +90,16 @@ const LOCK_WAIT: Duration = STORE_WAIT.saturating_add(Duration::from_secs(5));
 const LOCK_BACKOFF: Duration = Duration::from_millis(20);
 /// The longest pause between tries of the server lock.
 const LOCK_BACKOFF_MAX: Duration = Duration::from_millis(500);
+/// How long the daemonizing `jetty-server` waits for the server it started to answer on the
+/// socket or exit, so a server that refuses to start can say why to whoever started it (#344).
+/// A server still starting after this (waiting for a finishing server's lock, up to
+/// [`LOCK_WAIT`]) is left running and reported as started; the client's own retry covers it.
+const DAEMON_WAIT: Duration = Duration::from_secs(2);
+/// The pause between the daemonizing `jetty-server`'s checks on the server it started.
+const DAEMON_POLL: Duration = Duration::from_millis(20);
+/// The foreground server's exit code when it refuses to start because another server uses its
+/// state folder (#299). The daemonizing `jetty-server` reads it to report the refusal (#344).
+const EXIT_STATE_IN_USE: u8 = 3;
 
 /// The status engine's time limits from the `[status]` settings.
 fn status_thresholds(s: &StatusSettings) -> StatusThresholds {
@@ -138,8 +152,8 @@ fn forward_reloads(
 fn main() -> anyhow::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [] => daemonize().map(|()| ExitCode::SUCCESS),
-        _ if let Some(log) = parse_foreground(&args) => serve(&log).map(|()| ExitCode::SUCCESS),
+        [] => daemonize(),
+        _ if let Some(log) = parse_foreground(&args) => serve_exit(serve(&log)),
         [cmd, adapter @ ..] if cmd == "hook" && adapter.len() <= 1 => {
             // The client prints nothing, not even an adapter's panic.
             std::panic::set_hook(Box::new(|_| {}));
@@ -636,14 +650,17 @@ fn child_args(log: &Path) -> Vec<OsString> {
 }
 
 /// Starts `jetty-server --foreground` detached from this process and the
-/// caller's terminal job control, with its output going to the log file.
-fn daemonize() -> anyhow::Result<()> {
+/// caller's terminal job control, with its output going to the log file, then
+/// waits for it as [`wait_for_start`] does. A server that exited first is
+/// reported in one line on stderr ([`start_failure`]) and a failed exit; the
+/// server is never killed.
+fn daemonize() -> anyhow::Result<ExitCode> {
     let dir = state_dir();
     create_private_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let log = dir.join("server.log");
     let (out, err) = server_stdio(&log);
     let exe = std::env::current_exe().context("locate own executable")?;
-    Command::new(exe)
+    let mut child = Command::new(exe)
         .args(child_args(&log))
         .process_group(0)
         .stdin(Stdio::null())
@@ -651,7 +668,97 @@ fn daemonize() -> anyhow::Result<()> {
         .stderr(err)
         .spawn()
         .context("start background server")?;
-    Ok(())
+    // No runtime directory: the server fails on it too, and its exit is the report.
+    let socket = runtime_dir().ok().map(|d| socket_path_in(&d));
+    let deadline = Instant::now() + DAEMON_WAIT;
+    let started = wait_for_start(
+        || socket.as_deref().is_some_and(|s| connect_at(s).is_ok()),
+        || child.try_wait().ok().flatten(),
+        |d| pause_until(deadline, d),
+    );
+    Ok(match start_failure(started, &dir, &log) {
+        None => ExitCode::SUCCESS,
+        Some(line) => {
+            eprintln!("{line}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+/// How the server `daemonize` started went, as far as it waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Started {
+    /// A server answers on the socket.
+    Answers,
+    /// The wait ended with the server still running.
+    StillStarting,
+    /// The server exited first, with this status, and no server answers.
+    Exited(ExitStatus),
+}
+
+/// Waits for a started server: until a server `answers` on the socket, or the server has
+/// `exited`, checking every [`DAEMON_POLL`] until `pause` says the wait is over. A server that
+/// exited with success stepped aside for one already running, so the socket is asked once more.
+fn wait_for_start(
+    mut answers: impl FnMut() -> bool,
+    mut exited: impl FnMut() -> Option<ExitStatus>,
+    mut pause: impl FnMut(Duration) -> bool,
+) -> Started {
+    loop {
+        if answers() {
+            return Started::Answers;
+        }
+        if let Some(status) = exited() {
+            if status.success() && answers() {
+                return Started::Answers;
+            }
+            return Started::Exited(status);
+        }
+        if !pause(DAEMON_POLL) {
+            return Started::StillStarting;
+        }
+    }
+}
+
+/// The line `daemonize` prints for `started`, naming the `state` folder or the `log`; `None`
+/// when the server started or may still.
+fn start_failure(started: Started, state: &Path, log: &Path) -> Option<String> {
+    let Started::Exited(status) = started else {
+        return None;
+    };
+    Some(if status.code() == Some(EXIT_STATE_IN_USE.into()) {
+        format!("another server uses the state folder ({})", state.display())
+    } else if status.success() {
+        format!("the server exited without starting; see {}", log.display())
+    } else {
+        format!(
+            "the server exited at start ({status}); see {}",
+            log.display()
+        )
+    })
+}
+
+/// The foreground server's exit for `served`, as `main` would have it, except that a refusal
+/// because another server uses the state folder is printed as `main` prints an error (it lands
+/// in the log) and exits with [`EXIT_STATE_IN_USE`].
+fn serve_exit(served: anyhow::Result<()>) -> anyhow::Result<ExitCode> {
+    match served {
+        Err(e) if state_in_use(&e) => {
+            eprintln!("Error: {e:?}");
+            Ok(ExitCode::from(EXIT_STATE_IN_USE))
+        }
+        served => served.map(|()| ExitCode::SUCCESS),
+    }
+}
+
+/// Whether `e`'s chain holds [`PlatformError::StateInUse`].
+fn state_in_use(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<PlatformError>(),
+            Some(PlatformError::StateInUse { .. })
+        )
+    })
 }
 
 /// Whether `JETTY_LATENCY_TRACE` turns the latency split trace on: only `1`.
@@ -1847,6 +1954,120 @@ mod tests {
             |_| panic!("no wait after a failed lock"),
         );
         assert!(matches!(got, Err(PlatformError::Io { .. })));
+    }
+
+    fn exit_code(code: i32) -> ExitStatus {
+        use std::os::unix::process::ExitStatusExt as _;
+        ExitStatus::from_raw(code << 8)
+    }
+
+    #[test]
+    fn a_server_that_answers_has_started() {
+        let asked = Cell::new(0);
+        let got = wait_for_start(
+            || {
+                asked.set(asked.get() + 1);
+                asked.get() > 2
+            },
+            || None,
+            |d| {
+                assert_eq!(d, DAEMON_POLL);
+                true
+            },
+        );
+        assert_eq!(got, Started::Answers);
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn a_server_that_exits_first_is_reported_with_its_status() {
+        let polls = Cell::new(0);
+        let got = wait_for_start(
+            || false,
+            || {
+                polls.set(polls.get() + 1);
+                (polls.get() > 1).then(|| exit_code(EXIT_STATE_IN_USE.into()))
+            },
+            |_| true,
+        );
+        assert_eq!(got, Started::Exited(exit_code(EXIT_STATE_IN_USE.into())));
+        let got = wait_for_start(|| false, || Some(exit_code(1)), |_| panic!("no wait"));
+        assert_eq!(got, Started::Exited(exit_code(1)));
+    }
+
+    #[test]
+    fn a_server_that_steps_aside_for_one_now_answering_has_started() {
+        let asked = Cell::new(0);
+        let got = wait_for_start(
+            || {
+                asked.set(asked.get() + 1);
+                asked.get() > 1
+            },
+            || Some(exit_code(0)),
+            |_| panic!("no wait"),
+        );
+        assert_eq!(got, Started::Answers);
+        assert_eq!(asked.get(), 2, "asked once more after the exit");
+        let got = wait_for_start(|| false, || Some(exit_code(0)), |_| panic!("no wait"));
+        assert_eq!(got, Started::Exited(exit_code(0)));
+    }
+
+    #[test]
+    fn a_server_still_starting_when_the_wait_ends_is_left_running() {
+        let pauses = Cell::new(0);
+        let got = wait_for_start(
+            || false,
+            || None,
+            |_| {
+                pauses.set(pauses.get() + 1);
+                pauses.get() < 5
+            },
+        );
+        assert_eq!(got, Started::StillStarting);
+        assert_eq!(pauses.get(), 5);
+    }
+
+    #[test]
+    fn only_a_server_that_exited_is_a_failure_and_its_line_says_why() {
+        let (state, log) = (Path::new("/s/jetty"), Path::new("/s/jetty/server.log"));
+        let line = |s: Started| start_failure(s, state, log);
+        assert_eq!(line(Started::Answers), None);
+        assert_eq!(line(Started::StillStarting), None);
+        assert_eq!(
+            line(Started::Exited(exit_code(EXIT_STATE_IN_USE.into()))).as_deref(),
+            Some("another server uses the state folder (/s/jetty)")
+        );
+        assert_eq!(
+            line(Started::Exited(exit_code(1))).as_deref(),
+            Some("the server exited at start (exit status: 1); see /s/jetty/server.log")
+        );
+        assert_eq!(
+            line(Started::Exited(exit_code(0))).as_deref(),
+            Some("the server exited without starting; see /s/jetty/server.log")
+        );
+    }
+
+    #[test]
+    fn only_a_state_folder_refusal_exits_with_its_code() {
+        let refused = || {
+            Err::<(), _>(PlatformError::StateInUse {
+                path: PathBuf::from("/s/jetty/state.lock"),
+            })
+            .context("refusing to start")
+            .context("serve")
+        };
+        assert!(state_in_use(&refused().unwrap_err()));
+        assert_eq!(
+            serve_exit(refused()).unwrap(),
+            ExitCode::from(EXIT_STATE_IN_USE)
+        );
+        let other = || Err::<(), _>(PlatformError::NoRuntimeDir).context("runtime directory");
+        assert!(!state_in_use(&other().unwrap_err()));
+        assert!(
+            serve_exit(other()).is_err(),
+            "other errors keep main's exit"
+        );
+        assert_eq!(serve_exit(Ok(())).unwrap(), ExitCode::SUCCESS);
     }
 
     /// Stdin that never ends.
