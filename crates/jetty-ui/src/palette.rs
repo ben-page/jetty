@@ -3,6 +3,7 @@
 
 use egui::{Align2, FontId, Id, Key, Modal, Modifiers, Sense, TextEdit, Vec2};
 use jetty_config::{Action, Chord, Settings};
+use jetty_protocol::TerminalId;
 
 use crate::menus::{Command, chord_label};
 use crate::shortcuts::chord_matches;
@@ -44,6 +45,8 @@ pub struct PaletteContext<'a> {
     pub workspaces: &'a [SwitcherEntry],
     /// The active tab's index, if any.
     pub active_tab: Option<usize>,
+    /// The focused terminal, if any: what a split splits.
+    pub focused: Option<TerminalId>,
 }
 
 /// Contributes palette entries.
@@ -450,6 +453,7 @@ mod tests {
                 bindings: &b,
                 workspaces: &[],
                 active_tab: None,
+                focused: None,
             },
             &mut out,
         );
@@ -768,6 +772,7 @@ mod tests {
             bindings: &b,
             workspaces: &[],
             active_tab: None,
+            focused: None,
         };
         let sources: Vec<Box<dyn PaletteSource>> = vec![Box::new(ActionSource), Box::new(Profiles)];
         let mut out = Vec::new();

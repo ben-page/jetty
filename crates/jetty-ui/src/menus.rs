@@ -36,8 +36,10 @@ pub enum Command {
     /// Open a window on a new workspace (its tab in the keyboard's
     /// terminal's folder).
     NewWindow,
-    /// Split a terminal.
+    /// Split a terminal: a shell in the same place (`profiles::split_launch`).
     Split(TerminalId, SplitDir),
+    /// Split a terminal with the profile at this index of the settings' profiles.
+    SplitWith(TerminalId, SplitDir, usize),
     /// Close a terminal (asks first if a program is running in it).
     CloseTerminal(TerminalId),
     /// Open or close the Overview in this window (no round trip to the
@@ -667,11 +669,12 @@ pub fn tab_menu(
     picked
 }
 
-/// The right-click menu of a pane; `workspaces` are the destinations of
+/// The right-click menu of a pane; `profiles` are the rows of Split with
+/// Profile; `workspaces` are the destinations of
 /// Move Pane to Workspace, offered unless the pane is `alone` (its
 /// workspace's only terminal); Promote Pane to Tab is offered unless it is
 /// `alone_in_tab` (its tab's only terminal); its activity panel is `panel`.
-/// `styles` style its submenu.
+/// `styles` style its submenus.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is a fact about the pane the menu reads; none belongs with another"
@@ -680,6 +683,7 @@ pub fn pane_menu(
     ui: &mut Ui,
     term: TerminalId,
     has_selection: bool,
+    profiles: &[crate::profiles::ProfileLabel],
     workspaces: &[SwitcherEntry],
     alone: bool,
     alone_in_tab: bool,
@@ -700,6 +704,13 @@ pub fn pane_menu(
     if ui.button("Split Down").clicked() {
         picked = Some(Command::Split(term, SplitDir::Down));
     }
+    submenu(ui, "Split with Profile", styles, |ui| {
+        for (i, p) in profiles.iter().enumerate() {
+            if ui.button(&p.text).clicked() {
+                picked = Some(Command::SplitWith(term, SplitDir::Right, i));
+            }
+        }
+    });
     if ui
         .add_enabled(!alone_in_tab, Button::new("Promote Pane to Tab"))
         .clicked()

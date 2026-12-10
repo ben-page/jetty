@@ -30,6 +30,20 @@ applies to every open window. An unknown value or key is an error, like every ot
 - **The New button** sits after the last tab. **+ New** opens a tab with the default profile. **▾** lists the
   profiles, then New Window, Split Right and Split Down. The splits act on the focused terminal; with no focused
   terminal they are disabled.
+
+## Splits
+
+A split (Split Right, Split Down, their shortcuts) opens a shell in the same place: in the focused terminal's folder.
+
+- When the focused terminal was started from a profile that runs a shell (no `command`, no `agent`), the split
+  starts that profile again, with its environment.
+- Otherwise (a profile with a command, such as `ssh` or `htop`, an agent profile such as Claude Code here, or no
+  profile) the split starts the default profile. A split never starts a second agent: if the default profile hosts
+  an agent, the split starts your shell.
+- A profile's `split` setting overrides this: `"duplicate"` starts the profile again (an `ssh` profile then connects
+  again), `"default"` starts the default profile. See [settings](settings.md#profiles).
+- **Split with Profile** (in the Pane menu, a pane's right-click menu and the command palette) splits the focused
+  terminal to the right with the profile you pick, started as its own `cwd` says.
 - **Closing a tab.** Hover a tab and a **×** takes the place of its status marker; click it to close the tab.
   Middle-clicking a tab also closes it. Either way, Jetty asks first if a program is running in the tab (see
   [what counts as running](#known-limits)).

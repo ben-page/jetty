@@ -3,8 +3,8 @@
 //! selecting all, and opening the command palette.
 
 use jetty_protocol::{
-    ClientMsg, LaunchPlace, LayoutNode, Pos, SessionId, SpanKind, TabId, TabView, TerminalId,
-    WorkspaceView,
+    ClientMsg, LaunchPlace, LayoutNode, Pos, SessionId, SpanKind, SplitDir, TabId, TabView,
+    TerminalId, WorkspaceView,
 };
 
 use super::dialogs::{
@@ -14,7 +14,7 @@ use super::empty_window::attach_new_profile;
 use super::{ClientApp, Confirmed, CopyTarget, Dialog};
 use crate::menus::Command;
 use crate::palette::{ActionSource, Palette, PaletteContext, PaletteSource};
-use crate::profiles::{launch_spec, reopen_launch};
+use crate::profiles::{launch_spec, reopen_launch, split_launch};
 use crate::selection::{SelKind, Selection, WORD_CHARS};
 
 impl ClientApp {
@@ -32,7 +32,11 @@ impl ClientApp {
             return;
         }
         match cmd {
-            Command::NewTab | Command::NewTabWith(_) | Command::NewWindow | Command::Split(..) => {
+            Command::NewTab
+            | Command::NewTabWith(_)
+            | Command::NewWindow
+            | Command::Split(..)
+            | Command::SplitWith(..) => {
                 if let Some(l) = launch_of(cmd, self.key_target()) {
                     self.start(l);
                 }
@@ -122,6 +126,22 @@ impl ClientApp {
             } => {
                 let index = profile.unwrap_or_else(|| self.settings.default_profile_index());
                 self.launch(index, cwd_from, place);
+            }
+            Launch::Split {
+                term,
+                dir,
+                cwd_from,
+            } => {
+                let spec = split_launch(
+                    &self.settings.profiles,
+                    profile_of(self.ws.as_ref(), term),
+                    self.settings.default_profile_index(),
+                    cwd_from,
+                    self.profiles.home.as_deref(),
+                    self.settings.shell_integration.enabled,
+                );
+                let place = LaunchPlace::Split { term, dir };
+                self.send(ClientMsg::Launch { spec, place });
             }
             // Commands run in `ui`, after this frame's `logic`: the next
             // frame asks for the activation token.
@@ -317,6 +337,7 @@ impl ClientApp {
                 .ws
                 .as_ref()
                 .and_then(|w| usize::try_from(w.active_tab).ok()),
+            focused: self.focused,
         };
         let mut entries = Vec::new();
         ActionSource.entries(&cx, &mut entries);
@@ -430,8 +451,23 @@ enum Launch {
         place: LaunchPlace,
         cwd_from: Option<TerminalId>,
     },
+    /// A split of `term` that starts what [`split_launch`] picks for its
+    /// profile, in `cwd_from`'s folder.
+    Split {
+        term: TerminalId,
+        dir: SplitDir,
+        cwd_from: Option<TerminalId>,
+    },
     /// A window on a new workspace whose tab starts in `cwd_from`'s folder.
     Window { cwd_from: Option<TerminalId> },
+}
+
+/// The name of the profile terminal `t` of `ws` was launched from, if any.
+fn profile_of(ws: Option<&WorkspaceView>, t: TerminalId) -> Option<&str> {
+    ws?.terminals
+        .iter()
+        .find(|v| v.id == t)
+        .and_then(|v| v.profile.as_deref())
 }
 
 /// The launch `cmd` starts (`None` for a command that launches nothing).
@@ -447,7 +483,14 @@ fn launch_of(cmd: Command, keys: Option<TerminalId>) -> Option<Launch> {
     match cmd {
         Command::NewTab => Some(terminal(None, LaunchPlace::NewTab)),
         Command::NewTabWith(i) => Some(terminal(Some(i), LaunchPlace::NewTab)),
-        Command::Split(term, dir) => Some(terminal(None, LaunchPlace::Split { term, dir })),
+        Command::Split(term, dir) => Some(Launch::Split {
+            term,
+            dir,
+            cwd_from: keys,
+        }),
+        Command::SplitWith(term, dir, i) => {
+            Some(terminal(Some(i), LaunchPlace::Split { term, dir }))
+        }
         Command::NewWindow => Some(Launch::Window { cwd_from: keys }),
         _ => None,
     }
@@ -470,7 +513,7 @@ pub(super) fn tab_terms(tab: &TabView) -> impl Iterator<Item = TerminalId> + '_ 
 mod tests {
     use super::*;
     use jetty_config::Action;
-    use jetty_protocol::{Pos, PosRange, ScratchView, ScreenView, SplitDir};
+    use jetty_protocol::{Pos, PosRange, ScratchView, ScreenView};
 
     use super::super::test_support::{split, with_scratch};
 
@@ -697,6 +740,21 @@ mod tests {
     }
 
     #[test]
+    fn a_split_reads_the_profile_of_the_pane_it_splits() {
+        let mut w = ws(&[&[1, 2]]);
+        let mut named = jetty_protocol::TerminalView::default();
+        named.id = t(2);
+        named.profile = Some("Notes".into());
+        let mut plain = jetty_protocol::TerminalView::default();
+        plain.id = t(1);
+        w.terminals = vec![plain, named];
+        assert_eq!(profile_of(Some(&w), t(2)), Some("Notes"));
+        assert_eq!(profile_of(Some(&w), t(1)), None);
+        assert_eq!(profile_of(Some(&w), t(7)), None);
+        assert_eq!(profile_of(None, t(2)), None);
+    }
+
+    #[test]
     fn new_tab_takes_the_keyboards_folder() {
         // Pane 1 is focused; the scratch terminal 99 has the keyboard.
         let keys = Some(t(99));
@@ -720,14 +778,24 @@ mod tests {
             launch_of(Command::NewWindow, keys),
             Some(Launch::Window { cwd_from: keys })
         );
-        // The split goes beside the focused pane, in the keyboard's folder.
+        // The split goes beside the focused pane, in the keyboard's folder;
+        // what it starts depends on the pane's profile.
         assert_eq!(
             launch_of(Command::Split(t(1), SplitDir::Down), keys),
+            Some(Launch::Split {
+                term: t(1),
+                dir: SplitDir::Down,
+                cwd_from: keys,
+            })
+        );
+        // Split with Profile starts the profile chosen.
+        assert_eq!(
+            launch_of(Command::SplitWith(t(1), SplitDir::Right, 3), keys),
             Some(Launch::Terminal {
-                profile: None,
+                profile: Some(3),
                 place: LaunchPlace::Split {
                     term: t(1),
-                    dir: SplitDir::Down,
+                    dir: SplitDir::Right,
                 },
                 cwd_from: keys,
             })

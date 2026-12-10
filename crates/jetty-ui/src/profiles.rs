@@ -2,8 +2,8 @@
 //! [`LaunchSpec`] the server runs, the labels the tab bar's profile list and
 //! the Tab menu show, and the command palette's "New Tab: <name>" entries.
 
-use jetty_config::{Chord, Profile, ProfileCwd, profile_bindings};
-use jetty_protocol::{LaunchCwd, LaunchSpec, SessionView, TerminalId};
+use jetty_config::{Chord, Profile, ProfileCwd, ProfileSplit, profile_bindings};
+use jetty_protocol::{LaunchCwd, LaunchSpec, SessionView, SplitDir, TerminalId};
 
 use crate::menus::{Command, profile_chord_label};
 use crate::palette::{PaletteContext, PaletteEntry, PaletteSource, PaletteTarget};
@@ -38,6 +38,49 @@ pub fn launch_spec(
     spec.shell_integration = shell_integration;
     spec.agent.clone_from(&profile.agent);
     spec
+}
+
+/// The launch a split starts: a shell in the same place. `from` names the profile the split
+/// terminal was launched from.
+///
+/// - That profile again, when its `split` says `duplicate`, or says nothing and the profile runs
+///   a shell (no `command`, no `agent`).
+/// - Otherwise the default profile (`default` indexes `profiles`), unless it hosts an agent: a
+///   split never starts a second agent, so that gives the user's shell, with no profile.
+///
+/// It starts in `cwd_from`'s folder whatever the profile's `cwd` says.
+#[must_use]
+pub fn split_launch(
+    profiles: &[Profile],
+    from: Option<&str>,
+    default: usize,
+    cwd_from: Option<TerminalId>,
+    home: Option<&str>,
+    shell_integration: bool,
+) -> LaunchSpec {
+    let duplicate = from
+        .and_then(|name| profiles.iter().find(|p| p.name == name))
+        .filter(|p| splits_into_itself(p));
+    let profile = duplicate.or_else(|| profiles.get(default).filter(|p| p.agent.is_none()));
+    let mut spec = if let Some(p) = profile {
+        launch_spec(p, cwd_from, home, shell_integration)
+    } else {
+        let mut spec = LaunchSpec::default();
+        spec.shell_integration = shell_integration;
+        spec
+    };
+    spec.cwd = cwd_from.map_or(LaunchCwd::Default, LaunchCwd::FromTerminal);
+    spec
+}
+
+/// Whether a split of a terminal started from `p` starts `p` again.
+fn splits_into_itself(p: &Profile) -> bool {
+    match p.split {
+        Some(ProfileSplit::Duplicate) => p.agent.is_none(),
+        None => p.command.is_none() && p.agent.is_none(),
+        // `Default` and any future kind.
+        _ => false,
+    }
 }
 
 /// The launch that reopens the closed session `s`: `Ok(None)` when it ran no
@@ -116,8 +159,9 @@ pub fn profile_labels(profiles: &[Profile], bindings: &[(Chord, usize)]) -> Vec<
 }
 
 /// Command palette entries "New Tab: <name>", one per configured profile,
-/// with the profile's shortcut. Registered by the composition root after the
-/// built-in actions.
+/// with the profile's shortcut, then (while a pane has focus) "Split with
+/// Profile: <name>", splitting it right. Registered by the composition root
+/// after the built-in actions.
 pub struct ProfileSource;
 
 impl PaletteSource for ProfileSource {
@@ -136,16 +180,77 @@ impl PaletteSource for ProfileSource {
                     target: PaletteTarget::Command(Command::NewTabWith(i)),
                 }),
         );
+        if let Some(t) = cx.focused {
+            out.extend(
+                cx.settings
+                    .profiles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| PaletteEntry {
+                        label: format!("Split with Profile: {}", p.name),
+                        keywords: format!("split pane profile {}", p.name),
+                        shortcut: None,
+                        target: PaletteTarget::Command(Command::SplitWith(t, SplitDir::Right, i)),
+                    }),
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_config::{ProfileCwd, Settings, default_bindings, default_profiles, parse_chord};
-    use jetty_protocol::LaunchCwd;
+    use jetty_config::{
+        ProfileCwd, ProfileSplit, Settings, default_bindings, default_profiles, parse_chord,
+    };
+    use jetty_protocol::{LaunchCwd, SplitDir};
 
     use crate::palette::{ActionSource, Palette};
+
+    /// A split is a shell in the same place, and never a second agent.
+    #[test]
+    fn a_split_duplicates_a_shell_profile_else_starts_the_default() {
+        let focus = Some(TerminalId::from(4));
+        let here = LaunchCwd::FromTerminal(TerminalId::from(4));
+        let split = |profiles: &[Profile], from: Option<&str>, default: usize| {
+            split_launch(profiles, from, default, focus, Some("/home/u"), true)
+        };
+        let mut notes = Profile::default();
+        notes.name = "Notes".into();
+        notes.cwd = ProfileCwd::Fixed("~/notes".into());
+        notes.env.insert("K".into(), "v".into());
+        let mut ssh = Profile::default();
+        ssh.name = "Box".into();
+        ssh.command = Some(vec!["ssh".into(), "box".into()]);
+        let mut profiles = default_profiles();
+        profiles.extend([notes, ssh]);
+
+        // A shell profile is duplicated, env and all, in the focused folder
+        // (not its own fixed one).
+        let spec = split(&profiles, Some("Notes"), 0);
+        assert_eq!(spec.profile, "Notes");
+        assert_eq!(spec.env, [("K".to_owned(), "v".to_owned())]);
+        assert_eq!(spec.cwd, here);
+        // An agent profile, a command profile, an unknown name or none: the
+        // default profile.
+        for from in [Some("Claude Code here"), Some("Box"), Some("Gone"), None] {
+            let spec = split(&profiles, from, 0);
+            assert_eq!(spec.profile, "Shell", "{from:?}");
+            assert_eq!(spec.cwd, here, "{from:?}");
+        }
+        // `split = "duplicate"` connects again; `"default"` does not duplicate.
+        profiles[3].split = Some(ProfileSplit::Duplicate);
+        assert_eq!(split(&profiles, Some("Box"), 0).command, ["ssh", "box"]);
+        profiles[2].split = Some(ProfileSplit::Default);
+        assert_eq!(split(&profiles, Some("Notes"), 0).profile, "Shell");
+        // An agent default profile gives the user's shell, no profile.
+        let spec = split(&profiles, Some("Claude Code here"), 1);
+        assert_eq!(spec.profile, "");
+        assert_eq!(spec.command, Vec::<String>::new());
+        assert_eq!(spec.agent, None);
+        assert_eq!(spec.cwd, here);
+        assert!(spec.shell_integration);
+    }
 
     #[test]
     fn profile_limits_are_the_wire_caps() {
@@ -284,6 +389,7 @@ mod tests {
             bindings: &b,
             workspaces: &[],
             active_tab: None,
+            focused: None,
         };
         let mut out = Vec::new();
         ProfileSource.entries(&cx, &mut out);
@@ -316,6 +422,42 @@ mod tests {
         assert_eq!(
             p.chosen().map(|e| e.target.clone()),
             Some(PaletteTarget::Command(Command::NewTabWith(1)))
+        );
+    }
+
+    #[test]
+    fn profile_source_lists_split_with_profile_when_a_pane_has_focus() {
+        let s = Settings::default();
+        let b = default_bindings();
+        let mut cx = PaletteContext {
+            settings: &s,
+            bindings: &b,
+            workspaces: &[],
+            active_tab: None,
+            focused: None,
+        };
+        let splits = |cx: &PaletteContext<'_>| {
+            let mut out = Vec::new();
+            ProfileSource.entries(cx, &mut out);
+            out.into_iter()
+                .filter(|e| e.label.starts_with("Split"))
+                .map(|e| (e.label, e.target))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(splits(&cx), []);
+        cx.focused = Some(t(4));
+        assert_eq!(
+            splits(&cx),
+            [
+                (
+                    "Split with Profile: Shell".to_owned(),
+                    PaletteTarget::Command(Command::SplitWith(t(4), SplitDir::Right, 0))
+                ),
+                (
+                    "Split with Profile: Claude Code here".to_owned(),
+                    PaletteTarget::Command(Command::SplitWith(t(4), SplitDir::Right, 1))
+                ),
+            ]
         );
     }
 

@@ -23,6 +23,9 @@ Edit (e)
 Pane (p)
   s Split Right [Alt+Shift+Right]
   d Split Down [Alt+Shift+Down]
+  w Split with Profile ›
+    1 >_  Shell
+    2 *  Claude Code here
   r Resize Panes [Ctrl+Shift+R]
   ---
   p Promote Pane to Tab

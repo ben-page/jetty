@@ -162,7 +162,7 @@ how to run it: `docs/rules/process/releasing.md`.
 - Drag tabs to reorder them. Drag a tab out to make a new window. Drop a tab on another window to merge it there.
 - A setting controls whether new terminals open in a new tab or a new window by default.
 - Workspace switcher dropdown to the left of the tab bar (when window mode is "switcher", §7.7).
-- Split panes, resizable by dragging.
+- Split panes, resizable by dragging. A split is a shell in the same place: in the focused terminal's folder, it starts the focused terminal's profile again when that profile runs a shell (no command, no agent), else the default profile; it never starts a second agent. A profile's `split = "duplicate" | "default"` overrides that (an ssh profile can connect again). "Split with Profile" picks the profile. The client learns each terminal's profile from `TerminalView.profile` (protocol 19).
 - **Scratch terminal** (owner decision, issue #17; replaces floating panes in v1): one drop-down terminal per window, Quake/Yakuake-style, toggled by a shortcut (F12), dropping over the current tab below the tab bar at ~40% height, resizable, kept running while hidden, "Promote to tab" from its context menu. Per-tab floating layers may come later.
 - **One client process per window** (owner decision): each OS window is its own client process and server connection; dragging a tab out opens a new client process.
 - **Menu bar:** drawn by egui (Linux now; Windows later). Native on macOS via `muda` when macOS support arrives. Menus: File, Edit, View, Workspace, Window, Help.

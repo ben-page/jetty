@@ -23,7 +23,7 @@ pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
 pub use notifications::{NotificationSettings, NotifyWhen, TraySettings};
 pub use profiles::{
     MAX_PROFILE_AGENT, MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile, ProfileCwd,
-    default_profiles, profile_bindings,
+    ProfileSplit, default_profiles, profile_bindings,
 };
 pub use schemes::{SCHEME_NAMES, scheme};
 pub(crate) use settings::parse;

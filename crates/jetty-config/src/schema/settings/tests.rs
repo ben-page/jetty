@@ -290,6 +290,28 @@ fn default_profile_selects_by_name() {
 }
 
 #[test]
+fn a_profile_says_what_its_splits_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = write(
+        &dir,
+        "[[profiles]]\nname = \"A\"\n\
+         [[profiles]]\nname = \"B\"\ncommand = [\"ssh\", \"h\"]\nsplit = \"duplicate\"\n\
+         [[profiles]]\nname = \"C\"\nsplit = \"default\"\n",
+    );
+    let s = load_strict(&p).unwrap();
+    let split: Vec<_> = s.profiles.iter().map(|p| p.split).collect();
+    assert_eq!(
+        split,
+        [
+            None,
+            Some(crate::ProfileSplit::Duplicate),
+            Some(crate::ProfileSplit::Default)
+        ]
+    );
+    assert!(crate::default_profiles().iter().all(|p| p.split.is_none()));
+}
+
+#[test]
 fn profile_validation_rejects() {
     let dir = tempfile::tempdir().unwrap();
     let long = "x".repeat(65);
@@ -319,6 +341,12 @@ fn profile_validation_rejects() {
         ),
         ("default_profile = \"Nope\"\n".to_owned(), "default_profile"),
         ("[[profiles]]\nname = \"A\"\nagent = \"Bad Id!\"\n".to_owned(), "agent"),
+        ("[[profiles]]\nname = \"A\"\nsplit = \"both\"\n".to_owned(), "duplicate"),
+        (
+            "[[profiles]]\nname = \"A\"\nagent = \"claude-code\"\nsplit = \"duplicate\"\n"
+                .to_owned(),
+            "second agent",
+        ),
         ("profiles = []\n".to_owned(), "at least one"),
         ("[[profiles]]\nname = \"A\"\nbogus = 1\n".to_owned(), "bogus"),
     ] {

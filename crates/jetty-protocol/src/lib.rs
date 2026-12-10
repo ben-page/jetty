@@ -75,4 +75,5 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 ///   `RaiseWorkspace`.
 /// - 18: `Attach.env` (`ClientEnv`): the launching client's session variables; the server starts the tray
 ///   helper with the latest window's `session_bus` (#304).
-pub const PROTO_VERSION: u32 = 18;
+/// - 19: `TerminalView.profile`.
+pub const PROTO_VERSION: u32 = 19;

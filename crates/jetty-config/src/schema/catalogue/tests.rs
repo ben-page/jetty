@@ -417,6 +417,8 @@ fn every_documented_key_has_an_entry() {
         "profiles.icon",
         "profiles.shortcut",
         "profiles.agent",
+        "profiles.split",
+        "profiles.split",
     ];
     let mut covered: BTreeSet<String> = entries().iter().map(|e| e.key.to_owned()).collect();
     covered.extend(excluded.iter().map(|k| (*k).to_owned()));

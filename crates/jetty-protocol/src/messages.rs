@@ -423,6 +423,9 @@ pub struct TerminalView {
     pub status_msg: Option<String>,
     /// The agent in it, if one was detected or launched.
     pub agent: Option<AgentView>,
+    /// The name of the profile it was launched from (at most 256 chars), if any: a split
+    /// duplicates it when it runs a shell. Appended in `PROTO_VERSION` 19.
+    pub profile: Option<String>,
 }
 
 /// One workspace in the list of every workspace.
@@ -2017,6 +2020,7 @@ mod tests {
                         title: Some("fix the bug".into()),
                         session_id: None,
                     }),
+                    profile: Some("Claude Code here".into()),
                 },
                 TerminalView {
                     id: t(3),

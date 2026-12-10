@@ -125,6 +125,19 @@ pub(super) fn pane_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let (close, has_key_target) = targeted(cx, cx.key_target, Command::CloseTerminal);
     let (right, has_focus) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Right));
     let (down, _) = targeted(cx, cx.focused, |t| Command::Split(t, SplitDir::Down));
+    let split_with = cx
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (split, _) = targeted(cx, cx.focused, |t| {
+                Command::SplitWith(t, SplitDir::Right, i)
+            });
+            Entry::command(crate::profiles::item_text(p), split)
+                .key(list_key(i))
+                .enabled(has_focus)
+        })
+        .collect();
     let (promote, _) = targeted(cx, cx.focused, Command::PromotePane);
     let (toggle_panel, _) = targeted(cx, cx.focused, Command::ToggleActivityPanel);
     let movable_pane = cx.focused.filter(|_| cx.has_workspace && !cx.focused_alone);
@@ -135,6 +148,7 @@ pub(super) fn pane_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     vec![
         bound(cx, "Split Right", right, Action::SplitRight).enabled(has_focus),
         bound(cx, "Split Down", down, Action::SplitDown).enabled(has_focus),
+        Entry::submenu("Split with Profile", split_with),
         bound(cx, "Resize Panes", Command::ResizeMode, Action::ResizeMode).enabled(has_focus),
         Entry::separator(),
         bound(cx, "Promote Pane to Tab", promote, Action::PromotePane)

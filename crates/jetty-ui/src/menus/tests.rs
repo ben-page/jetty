@@ -352,9 +352,18 @@ fn every_old_item_is_still_in_the_menus() {
         ),
         ("Promote Scratch to Tab", Command::PromoteScratch, true),
     ];
+    // By label and command: a profile's label is also in Pane › Split with
+    // Profile, and a closed session's command also in Reopen Last Closed.
     for (label, command, on) in old {
-        let (_, e) = find_label(&cx, label).unwrap_or_else(|| panic!("{label} is missing"));
-        assert_eq!(command_of(&e), Some(command), "{label}");
+        let e = TOP_MENUS
+            .iter()
+            .find_map(|m| {
+                flat(&menu_entries(m, &cx))
+                    .into_iter()
+                    .find(|e| e.label == label && command_of(e) == Some(command))
+                    .cloned()
+            })
+            .unwrap_or_else(|| panic!("{label} is missing"));
         assert_eq!(enabled(&e), on, "{label}");
     }
     let (_, wrap) = find(&cx, Command::SetTabStyle(TabStyle::Wrap)).unwrap();
@@ -469,6 +478,8 @@ fn items_sit_in_their_noun_menus() {
         ("Edit", Command::SaveFontSize),
         ("Pane", Command::Split(t, SplitDir::Right)),
         ("Pane", Command::Split(t, SplitDir::Down)),
+        ("Pane", Command::SplitWith(t, SplitDir::Right, 0)),
+        ("Pane", Command::SplitWith(t, SplitDir::Right, 1)),
         ("Pane", Command::ResizeMode),
         ("Pane", Command::CloseTerminal(t)),
         (
@@ -639,6 +650,7 @@ fn every_entry_with_an_action_shows_its_shortcut() {
             let built_in = match command_of(e) {
                 Some(
                     Command::NewTabWith(_)
+                    | Command::SplitWith(..)
                     | Command::SelectTab(_)
                     | Command::OpenWorkspace(_)
                     | Command::MoveTabToWorkspace(..)
@@ -1041,6 +1053,7 @@ fn a_window_with_no_workspace_disables_what_needs_one() {
         Command::SelectAll(t),
         Command::Split(t, SplitDir::Right),
         Command::Split(t, SplitDir::Down),
+        Command::SplitWith(t, SplitDir::Right, 0),
         Command::ResizeMode,
         Command::PromotePane(t),
         Command::CloseTerminal(t),

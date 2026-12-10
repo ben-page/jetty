@@ -432,6 +432,7 @@ mod tests {
             bindings: &b,
             workspaces: &entries,
             active_tab,
+            focused: None,
         };
         let mut out = Vec::new();
         WorkspaceSource.entries(&cx, &mut out);

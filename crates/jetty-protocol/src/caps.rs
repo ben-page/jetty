@@ -271,6 +271,12 @@ fn check_terminal_view(term: &TerminalView) -> Result<(), CapError> {
     if let Some(agent) = &term.agent {
         check_len("agent adapter", agent.adapter.len(), MAX_AGENT_ID)?;
     }
+    if let Some(profile) = &term.profile {
+        check_len("profile", profile.chars().count(), MAX_TITLE)?;
+        if profile.contains('\0') {
+            return Err(CapError::BadText { field: "profile" });
+        }
+    }
     Ok(())
 }
 
@@ -1113,6 +1119,22 @@ mod tests {
         assert!(view("m".repeat(MAX_STATUS_MSG), "a".repeat(MAX_AGENT_ID)).is_ok());
         assert!(view("m".repeat(MAX_STATUS_MSG + 1), "a".into()).is_err());
         assert!(view("m".into(), "a".repeat(MAX_AGENT_ID + 1)).is_err());
+    }
+
+    #[test]
+    fn terminal_profile_is_capped() {
+        let view = |profile: String| {
+            let t = crate::TerminalView {
+                profile: Some(profile),
+                ..Default::default()
+            };
+            let mut ws = crate::WorkspaceView::default();
+            ws.terminals.push(t);
+            validate_server_msg(&ServerMsg::Workspace(ws))
+        };
+        assert!(view("p".repeat(MAX_TITLE)).is_ok());
+        assert!(view("p".repeat(MAX_TITLE + 1)).is_err());
+        assert!(view("p\0".into()).is_err());
     }
 
     #[test]

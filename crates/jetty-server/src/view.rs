@@ -108,14 +108,17 @@ fn terminal_views(wk: &Workspace, model: &Model, status: &StatusBoard) -> Vec<Te
         .collect()
 }
 
-/// One terminal's view: its status, detected agent and context, if one is
-/// known. The workspace view and the Overview both send it.
+/// One terminal's view: its status, detected agent, context (if one is
+/// known) and profile. The workspace view and the Overview both send it.
 pub(crate) fn terminal_view(t: TerminalId, model: &Model, status: &StatusBoard) -> TerminalView {
     let mut v = status_terminal_view(t, model, status);
-    v.context = model
-        .terminal(t)
-        .and_then(|i| i.context.as_ref())
-        .and_then(context_view);
+    let info = model.terminal(t);
+    v.context = info.and_then(|i| i.context.as_ref()).and_then(context_view);
+    // A name the wire cannot carry (from an old session file) is left out: it
+    // would name no profile anyway.
+    v.profile = info
+        .and_then(|i| i.profile.clone())
+        .filter(|p| p.chars().count() <= MAX_TITLE && !p.contains('\0'));
     v
 }
 
@@ -384,6 +387,32 @@ mod tests {
         let tab = m.workspace(ws).expect("workspace").tabs[0].id;
         m.rename_tab(ws, tab, Some("build".into()));
         assert_eq!(title(&m, Some("/x")), "build");
+    }
+
+    #[test]
+    fn a_terminal_view_names_its_profile() {
+        let mut m = Model::new(Vec::new());
+        let (ws, _) = m.attach_window(WindowId::from(100)).expect("attach");
+        let plain = active_terminal(&m, ws);
+        let launch = jetty_core::Launch {
+            profile: Some("Notes".into()),
+            ..jetty_core::Launch::default()
+        };
+        m.new_tab_with(ws, None, launch);
+        let profiled = active_terminal(&m, ws);
+        let v = workspace_view(
+            m.workspace(ws).expect("workspace"),
+            &m,
+            &inputs(&|_| None, &board()),
+        );
+        let profile = |t: TerminalId| {
+            v.terminals
+                .iter()
+                .find(|x| x.id == t.into())
+                .and_then(|x| x.profile.clone())
+        };
+        assert_eq!(profile(plain), None);
+        assert_eq!(profile(profiled).as_deref(), Some("Notes"));
     }
 
     #[test]

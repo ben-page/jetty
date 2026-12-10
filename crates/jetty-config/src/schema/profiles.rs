@@ -34,6 +34,19 @@ impl<'de> Deserialize<'de> for ProfileCwd {
     }
 }
 
+/// What a split of a terminal started from a profile starts (`split` in `[[profiles]]`). Either
+/// way it starts in the focused terminal's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ProfileSplit {
+    /// The same profile again (an ssh profile connects again). Not allowed with an `agent`: a
+    /// split never starts a second agent.
+    Duplicate,
+    /// The default profile.
+    Default,
+}
+
 /// A launchable profile (`[[profiles]]` in the config file).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -54,6 +67,9 @@ pub struct Profile {
     pub shortcut: Option<String>,
     /// Opaque agent adapter id, `[a-z0-9_-]{1,64}`.
     pub agent: Option<String>,
+    /// What a split of its terminal starts; `None` duplicates a profile that runs a shell (no
+    /// `command`, no `agent`) and starts the default profile for any other.
+    pub split: Option<ProfileSplit>,
 }
 
 /// The built-in profiles: `Shell` and `Claude Code here`.
@@ -276,6 +292,12 @@ pub(crate) fn problems(profiles: &[Profile]) -> Vec<Problem> {
             bad(
                 "agent",
                 format!("{what}: agent {agent:?} must match [a-z0-9_-]{{1,64}}"),
+            );
+        }
+        if p.agent.is_some() && p.split == Some(ProfileSplit::Duplicate) {
+            bad(
+                "split",
+                format!("{what}: split = \"duplicate\" with an agent would start a second agent"),
             );
         }
         if let Some(text) = &p.shortcut {

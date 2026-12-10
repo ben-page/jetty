@@ -537,6 +537,7 @@ impl ClientApp {
                             ui,
                             term,
                             has_selection,
+                            &self.profiles.labels,
                             switcher,
                             alone,
                             alone_in_tab,

@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_18() {
-    assert_eq!(PROTO_VERSION, 18);
+fn proto_version_is_19() {
+    assert_eq!(PROTO_VERSION, 19);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -86,7 +86,7 @@ fn client_messages_are_pinned() {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 12 05 6a 65 74 74 79",
+        "08 00 00 00 00 13 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -363,7 +363,8 @@ fn server_messages_are_pinned() {
     // The workspace gains `terminals` and `repo` after `scratch`; a terminal is
     // `id`, then `context: Option<ContextView { repo, repo_name, worktree, branch }>`,
     // and `BranchView::Named` is variant 1. PROTO_VERSION 8 appends the terminal's
-    // `status` (Idle), `status_msg` and `agent` (both None): `00 00 00`.
+    // `status` (Idle), `status_msg` and `agent` (both None): `00 00 00`; PROTO_VERSION 19 appends
+    // its `profile` (None): `00`.
     let mut ctx = ContextView::default();
     ctx.repo = "/r/.git".into();
     ctx.repo_name = "r".into();
@@ -376,7 +377,7 @@ fn server_messages_are_pinned() {
     ws.terminals = vec![term];
     assert_bytes(
         &ServerMsg::Workspace(ws),
-        "1e 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00 00 00 00",
+        "1f 00 00 00 02 07 00 00 00 00 01 09 01 07 2f 72 2f 2e 67 69 74 01 72 00 01 04 6d 61 69 6e 00 00 00 00 00",
     );
     assert_bytes(
         &ServerMsg::RepoOffer {
@@ -504,11 +505,11 @@ fn overview_messages_are_pinned() {
     // workspaces: len 1; workspace: id 7, name "w", window None, detached
     // Some(1000 = e8 07), active_tab 0, tabs len 1; tab: id 3, title "t",
     // status 6, terminals len 1; terminal: view (id 5, context None, status 6,
-    // no message, no agent), title "sh", cwd None, attention 1 (Muted),
+    // no message, no agent, no profile), title "sh", cwd None, attention 1 (Muted),
     // looking false, busy true; scratch None; desktop: three false bools.
     assert_bytes(
         &ServerMsg::Overview(overview),
-        "20 00 00 00 11 01 07 01 77 00 01 e8 07 00 01 03 01 74 06 01 05 00 06 00 00 02 73 68 00 01 00 01 00 00 00 00",
+        "21 00 00 00 11 01 07 01 77 00 01 e8 07 00 01 03 01 74 06 01 05 00 06 00 00 00 02 73 68 00 01 00 01 00 00 00 00",
     );
 }
 
