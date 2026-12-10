@@ -17,9 +17,9 @@ use jetty_config::{CursorStyle, Rgb};
 use jetty_protocol::{CursorShape, CursorView, DecodedCell, flags};
 
 /// Instances reserved per cell, both layers together.
-pub const SLOTS_PER_CELL: usize = 1 + FG_SLOTS_PER_CELL;
+pub(crate) const SLOTS_PER_CELL: usize = 1 + FG_SLOTS_PER_CELL;
 /// Foreground-layer instances per cell: [`GLYPH_SLOTS`] glyph slots, the underline, the strike.
-pub const FG_SLOTS_PER_CELL: usize = GLYPH_SLOTS + 2;
+pub(crate) const FG_SLOTS_PER_CELL: usize = GLYPH_SLOTS + 2;
 const GLYPH_SLOTS: usize = 4;
 const UNDERLINE_SLOT: usize = GLYPH_SLOTS;
 const STRIKE_SLOT: usize = GLYPH_SLOTS + 1;
@@ -361,7 +361,7 @@ pub(crate) struct RowLayers {
 }
 
 impl RowLayers {
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.bg.clear();
         self.fg.clear();
     }

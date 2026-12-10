@@ -18,9 +18,9 @@ use jetty_protocol::{DecodedCell, flags};
 use std::collections::HashMap;
 
 /// Longest run of cells shaped as one (longer punctuation runs are split).
-pub const MAX_LIGATURE_RUN: usize = 16;
+pub(crate) const MAX_LIGATURE_RUN: usize = 16;
 /// Cached answers before the cache is cleared.
-pub const LIGATURE_CACHE_MAX: usize = 4096;
+pub(crate) const LIGATURE_CACHE_MAX: usize = 4096;
 
 // A joined run's text is rasterized through `Atlas::glyph`, which keeps a base char plus
 // `MAX_ZEROWIDTH_PER_CELL` more: a run must never be longer, or it would draw truncated.
@@ -28,14 +28,14 @@ const _: () = assert!(MAX_LIGATURE_RUN <= 1 + crate::atlas::MAX_ZEROWIDTH_PER_CE
 
 /// Whether shaping `text` as one run draws differently from shaping each char alone (a ligature
 /// or contextual alternate): some glyph id differs from the char's own glyph id.
-pub trait RunShaper {
+pub(crate) trait RunShaper {
     /// True if `text` (in the bold/italic face) draws differently as one run.
     fn joins(&mut self, text: &str, bold: bool, italic: bool) -> bool;
 }
 
 /// A run of cells drawn as one glyph: `first` column, `len` cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JoinedRun {
+pub(crate) struct JoinedRun {
     /// Column of the run's first cell.
     pub first: u16,
     /// Cells in the run (2 to [`MAX_LIGATURE_RUN`]).
@@ -47,7 +47,7 @@ pub struct JoinedRun {
 /// Ownership: the renderer's shared state owns one while ligatures are on; it is dropped when
 /// they are turned off. The runs buffer is reused, so a plan allocates only on a cache miss.
 #[derive(Debug, Default)]
-pub struct LigaturePlanner {
+pub(crate) struct LigaturePlanner {
     /// `[regular, bold, italic, bold italic]` answers per candidate text.
     cache: HashMap<String, [Option<bool>; 4]>,
     runs: Vec<JoinedRun>,
@@ -56,12 +56,12 @@ pub struct LigaturePlanner {
 impl LigaturePlanner {
     /// An empty planner.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Drops every cached answer (the font changed).
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.cache.clear();
     }
 
@@ -69,7 +69,7 @@ impl LigaturePlanner {
     /// 2..=[`MAX_LIGATURE_RUN`] cells that are each one ASCII punctuation char
     /// (`char::is_ascii_punctuation`), not wide, not hidden, not box drawing, with the same fg
     /// color and bold/italic flags. Only candidates the shaper `joins` are returned.
-    pub fn plan(
+    pub(crate) fn plan(
         &mut self,
         cells: &[DecodedCell],
         palette: &Palette,

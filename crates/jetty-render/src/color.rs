@@ -13,13 +13,13 @@ use jetty_config::{ColorScheme, Rgb};
 use jetty_protocol::{Color, Style, flags};
 
 /// Dim keeps this fraction (numerator over [`DIM_DEN`]) of the fg-to-bg distance.
-pub const DIM_NUM: u32 = 2;
+pub(crate) const DIM_NUM: u32 = 2;
 /// Denominator of the dim fraction.
-pub const DIM_DEN: u32 = 3;
+pub(crate) const DIM_DEN: u32 = 3;
 
 /// A [`ColorScheme`] snapshot used to resolve cell colors.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Palette {
+pub(crate) struct Palette {
     /// Default foreground.
     pub foreground: Rgb,
     /// Default background.
@@ -33,7 +33,7 @@ pub struct Palette {
 
 /// Linear blend `a + (b - a) * num / den` per channel.
 #[must_use]
-pub fn mix(a: Rgb, b: Rgb, num: u32, den: u32) -> Rgb {
+pub(crate) fn mix(a: Rgb, b: Rgb, num: u32, den: u32) -> Rgb {
     let m = |x: u8, y: u8| {
         let (x, y) = (i64::from(x), i64::from(y));
         let v = x + (y - x) * i64::from(num) / i64::from(den);
@@ -44,7 +44,7 @@ pub fn mix(a: Rgb, b: Rgb, num: u32, den: u32) -> Rgb {
 
 /// The WCAG 2.x relative luminance of `c`, from 0 (black) to 1 (white).
 #[must_use]
-pub fn relative_luminance(c: Rgb) -> f64 {
+pub(crate) fn relative_luminance(c: Rgb) -> f64 {
     let lin = |v: u8| {
         let v = f64::from(v) / 255.0;
         if v <= 0.039_28 {
@@ -58,19 +58,19 @@ pub fn relative_luminance(c: Rgb) -> f64 {
 
 /// The WCAG contrast ratio of two colours, from 1 (equal) to 21 (black on white).
 #[must_use]
-pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
+pub(crate) fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
     let (a, b) = (relative_luminance(a), relative_luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// The least contrast the cursor keeps against the cell under it.
-pub const CURSOR_MIN_CONTRAST: f64 = 1.5;
+pub(crate) const CURSOR_MIN_CONTRAST: f64 = 1.5;
 
 /// The colour the cursor is drawn in over a cell drawn as `fg` on `bg`: `cursor` while it
 /// contrasts with `bg` by at least [`CURSOR_MIN_CONTRAST`], else `fg` if that does, else black
 /// or white, whichever contrasts more.
 #[must_use]
-pub fn cursor_color_over(cursor: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
+pub(crate) fn cursor_color_over(cursor: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
     let ok = |c: Rgb| contrast_ratio(c, bg) >= CURSOR_MIN_CONTRAST;
     if ok(cursor) {
         cursor
@@ -89,7 +89,7 @@ pub fn cursor_color_over(cursor: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
 impl Palette {
     /// Builds a palette from the configured scheme.
     #[must_use]
-    pub fn new(s: &ColorScheme) -> Self {
+    pub(crate) fn new(s: &ColorScheme) -> Self {
         Self {
             foreground: s.foreground,
             background: s.background,
@@ -101,13 +101,13 @@ impl Palette {
 
     /// The search highlights' tint: the scheme's bright yellow (`ansi[11]`).
     #[must_use]
-    pub fn search_tint(&self) -> Rgb {
+    pub(crate) fn search_tint(&self) -> Rgb {
         self.ansi[11]
     }
 
     /// Resolves one color; `fg` selects which default `Color::Default` means.
     #[must_use]
-    pub fn color(&self, c: Color, fg: bool) -> Rgb {
+    pub(crate) fn color(&self, c: Color, fg: bool) -> Rgb {
         match c {
             Color::Indexed(i) => self.indexed(i),
             Color::Rgb(r, g, b) => Rgb(r, g, b),
@@ -133,7 +133,7 @@ impl Palette {
 
     /// Resolves a style to `(fg, bg)` after `INVERSE` and `DIM`.
     #[must_use]
-    pub fn resolve(&self, s: &Style) -> (Rgb, Rgb) {
+    pub(crate) fn resolve(&self, s: &Style) -> (Rgb, Rgb) {
         let mut fg = self.color(s.fg, true);
         let mut bg = self.color(s.bg, false);
         if s.flags & flags::INVERSE != 0 {

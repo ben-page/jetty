@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 /// A filled rectangle in cell-relative units; `alpha` scales the foreground (shades).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Segment {
+pub(crate) struct Segment {
     /// Left edge.
     pub x0: f32,
     /// Top edge.
@@ -42,7 +42,7 @@ impl Segment {
     /// Pixel rect `(x, y, w, h)` for a cell of `cw` x `ch` px at `origin`, edges rounded to
     /// whole pixels and at least 1 px thick. `None` if empty.
     #[must_use]
-    pub fn to_px(self, origin: [f32; 2], cw: f32, ch: f32) -> Option<[f32; 4]> {
+    pub(crate) fn to_px(self, origin: [f32; 2], cw: f32, ch: f32) -> Option<[f32; 4]> {
         let snap = |a: f32, b: f32, base: f32, len: f32| {
             let lo = (base + a * len).round();
             let hi = (base + b * len).round().max(lo + 1.0);
@@ -71,7 +71,7 @@ const LAST: u32 = 0x259F;
 /// Segments drawing `ch`, or `None` if the font should draw it (not a box/block glyph, or one
 /// of the unsupported diagonals).
 #[must_use]
-pub fn box_segments(ch: char) -> Option<&'static [Segment]> {
+pub(crate) fn box_segments(ch: char) -> Option<&'static [Segment]> {
     let cp = ch as u32;
     if !(FIRST..=LAST).contains(&cp) {
         return None;

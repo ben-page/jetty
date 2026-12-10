@@ -24,24 +24,24 @@ use cosmic_text::{
 use jetty_config::FontSettings;
 use std::collections::HashMap;
 
-pub use crate::families::FontFamilies;
-pub use crate::sheet::{INITIAL_SIZE, MAX_SIZE, Rect, Sheet};
+pub(crate) use crate::families::FontFamilies;
+pub(crate) use crate::sheet::{INITIAL_SIZE, MAX_SIZE, Rect, Sheet};
 
 /// The family an unset `font.family` asks for (cosmic-text's generic monospace, which
 /// `FontSystem::new` also names). When it is not installed, cosmic-text's fallback picks a face.
-pub const DEFAULT_MONOSPACE_FAMILY: &str = "Noto Sans Mono";
+pub(crate) const DEFAULT_MONOSPACE_FAMILY: &str = "Noto Sans Mono";
 /// The locale of an atlas built by [`Atlas::with_font_db`].
 const FONT_DB_LOCALE: &str = "en-US";
 
 /// Glyph cache entries (blank ones included) before the cache is cleared and the epoch bumped.
-pub const MAX_CACHE_ENTRIES: usize = 65_536;
+pub(crate) const MAX_CACHE_ENTRIES: usize = 65_536;
 /// Zero-width chars kept after a cell's base char; the rest are dropped before keying/shaping.
 /// The same cap the server applies to rows it sends.
-pub const MAX_ZEROWIDTH_PER_CELL: usize = jetty_protocol::MAX_ZEROWIDTH_PER_CELL;
+pub(crate) const MAX_ZEROWIDTH_PER_CELL: usize = jetty_protocol::MAX_ZEROWIDTH_PER_CELL;
 
 /// Truncates cell text to the base char plus [`MAX_ZEROWIDTH_PER_CELL`] more chars.
 #[must_use]
-pub fn truncate_cell_text(text: &str) -> &str {
+pub(crate) fn truncate_cell_text(text: &str) -> &str {
     match text.char_indices().nth(1 + MAX_ZEROWIDTH_PER_CELL) {
         Some((i, _)) => &text[..i],
         None => text,
@@ -51,21 +51,21 @@ pub fn truncate_cell_text(text: &str) -> &str {
 /// Largest accepted glyph bitmap edge: below the sheet size and at most 16 cells, but at least
 /// 256 px (color emoji bitmaps are ~136 px even in small cells).
 #[must_use]
-pub fn max_glyph_edge(cell_w: f32, cell_h: f32) -> u32 {
+pub(crate) fn max_glyph_edge(cell_w: f32, cell_h: f32) -> u32 {
     let cells = (cell_w.max(cell_h) * 16.0) as u32;
     cells.clamp(256, MAX_SIZE - 2)
 }
 
 /// True if a `w` x `h` glyph box may be rasterized (checked before any buffer is allocated).
 #[must_use]
-pub fn glyph_box_ok(w: i64, h: i64, cell_w: f32, cell_h: f32) -> bool {
+pub(crate) fn glyph_box_ok(w: i64, h: i64, cell_w: f32, cell_h: f32) -> bool {
     let max = i64::from(max_glyph_edge(cell_w, cell_h));
     w > 0 && h > 0 && w <= max && h <= max
 }
 
 /// Metrics of one cell, in physical pixels (whole numbers).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CellMetrics {
+pub(crate) struct CellMetrics {
     /// Cell width.
     pub w: f32,
     /// Cell height.
@@ -80,7 +80,7 @@ pub struct CellMetrics {
 
 /// A rasterized glyph: its texel rect and where it sits relative to its cell's top-left.
 #[derive(Clone, Copy, Debug)]
-pub struct GlyphInfo {
+pub(crate) struct GlyphInfo {
     /// Texels in the sheet.
     pub src: Rect,
     /// Offset of the bitmap's top-left from the cell's top-left, in px.
@@ -97,7 +97,7 @@ enum Slot {
 }
 
 /// Shapes and rasterizes cell text into the [`Sheet`], caching by (text, bold, italic).
-pub struct Atlas {
+pub(crate) struct Atlas {
     fonts: FontSystem,
     swash: SwashCache,
     scratch: Buffer,
@@ -127,7 +127,7 @@ impl Atlas {
     /// Creates an atlas on the system's fonts for `font` at `scale` (pixels per point) using
     /// `emoji` for emoji.
     #[must_use]
-    pub fn new(font: &FontSettings, emoji: &str, scale: f32) -> Self {
+    pub(crate) fn new(font: &FontSettings, emoji: &str, scale: f32) -> Self {
         // cosmic-text's own loader: the system's fonts and the system's locale (which picks its
         // per-script fallbacks). Building the second `FontSystem` below only filters faces
         // already in memory.
@@ -140,7 +140,7 @@ impl Atlas {
     /// [`DEFAULT_MONOSPACE_FAMILY`], as [`Atlas::new`] does. cosmic-text's per-script fallbacks
     /// use the locale `en-US`, so the result does not depend on the machine's.
     #[must_use]
-    pub fn with_font_db(
+    pub(crate) fn with_font_db(
         db: fontdb::Database,
         font: &FontSettings,
         emoji: &str,
@@ -195,7 +195,7 @@ impl Atlas {
 
     /// Switches font/scale and the fallback list: drops cached glyphs, re-measures, bumps the
     /// epoch.
-    pub fn set_font(&mut self, font: &FontSettings, scale: f32) {
+    pub(crate) fn set_font(&mut self, font: &FontSettings, scale: f32) {
         self.family.clone_from(&font.family);
         self.px = (font.size_px * scale).max(1.0);
         if self.fallbacks != font.fallbacks {
@@ -237,7 +237,7 @@ impl Atlas {
 
     /// Switches the emoji font: a different name drops cached glyphs and bumps the epoch; the
     /// same name changes nothing.
-    pub fn set_emoji_font(&mut self, emoji: &str) {
+    pub(crate) fn set_emoji_font(&mut self, emoji: &str) {
         if self.emoji != emoji {
             emoji.clone_into(&mut self.emoji);
             self.clear();
@@ -247,7 +247,7 @@ impl Atlas {
     /// Increments whenever previously returned glyph rects became invalid (eviction or font
     /// change). Consumers must rebuild their instances when it changes.
     #[must_use]
-    pub fn epoch(&self) -> u64 {
+    pub(crate) fn epoch(&self) -> u64 {
         self.epoch
     }
 
@@ -272,7 +272,7 @@ impl Atlas {
     /// The installed font families, read from the font database already in memory (no file
     /// I/O): each face's first family name.
     #[must_use]
-    pub fn font_families(&self) -> FontFamilies {
+    pub(crate) fn font_families(&self) -> FontFamilies {
         FontFamilies::from_faces(
             self.fonts
                 .db()
@@ -282,7 +282,7 @@ impl Atlas {
     }
 
     /// Glyphs rasterized since the last call.
-    pub fn take_rasterized(&mut self) -> u32 {
+    pub(crate) fn take_rasterized(&mut self) -> u32 {
         std::mem::take(&mut self.rasterized)
     }
 
@@ -324,7 +324,7 @@ impl Atlas {
 
     /// The glyph for `text` (a cell's base char plus zero-width chars), rasterizing on first
     /// use. `None` for blank text or a glyph that cannot fit the sheet.
-    pub fn glyph(&mut self, text: &str, bold: bool, italic: bool) -> Option<GlyphInfo> {
+    pub(crate) fn glyph(&mut self, text: &str, bold: bool, italic: bool) -> Option<GlyphInfo> {
         let text = truncate_cell_text(text);
         let v = usize::from(bold) | (usize::from(italic) << 1);
         if let Some(slots) = self.cache.get(text) {

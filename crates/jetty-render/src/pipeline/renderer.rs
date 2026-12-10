@@ -199,7 +199,7 @@ impl RowWriter {
 impl GridRenderer {
     /// An empty renderer; buffers grow on the first `prepare`.
     #[must_use]
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
             frame: FrameMemory::new(),
             buffers: GridBuffers::new(device),
@@ -211,7 +211,7 @@ impl GridRenderer {
     /// Rebuilds and uploads `grid.dirty_rows` (all rows after a resize, viewport change, atlas
     /// eviction, or color/font change; selection changes mark their own rows), uploads new atlas
     /// rects, and drains `dirty_rows`. `viewport_px` is the paint rect's size in physical px.
-    pub fn prepare(
+    pub(super) fn prepare(
         &mut self,
         shared: &mut RenderShared,
         device: &wgpu::Device,
@@ -269,7 +269,7 @@ impl GridRenderer {
     }
 
     /// Draws the grid into the egui pass.
-    pub fn paint(&self, shared: &RenderShared, pass: &mut wgpu::RenderPass<'static>) {
+    pub(super) fn paint(&self, shared: &RenderShared, pass: &mut wgpu::RenderPass<'static>) {
         let Some(uniform_bg) = &self.buffers.uniform_bg else {
             return;
         };

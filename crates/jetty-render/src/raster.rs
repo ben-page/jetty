@@ -26,7 +26,7 @@ pub(crate) struct Bounds {
 
 impl Bounds {
     /// Width and height (wide enough that they cannot overflow).
-    pub fn size(self) -> (i64, i64) {
+    pub(crate) fn size(self) -> (i64, i64) {
         (
             i64::from(self.x1) - i64::from(self.x0),
             i64::from(self.y1) - i64::from(self.y0),

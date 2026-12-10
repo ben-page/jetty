@@ -1,5 +1,6 @@
 //! wgpu terminal-grid renderer drawn inside egui via `egui_wgpu` paint callbacks.
 #![forbid(unsafe_code)]
+#![warn(unreachable_pub)]
 // Pixel and cell arithmetic: every value is bounded (grid <= 1000 cells per axis, atlas <= 4096
 // texels, glyph bitmaps a few hundred px), so these numeric casts cannot truncate in practice,
 // and graphics math reads best with short names.

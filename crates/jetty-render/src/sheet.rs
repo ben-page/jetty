@@ -1,14 +1,14 @@
 //! Shelf-packed RGBA sheet with dirty-rect tracking, growth and eviction: pure, no font types.
 
 /// Initial atlas edge in texels.
-pub const INITIAL_SIZE: u32 = 512;
+pub(crate) const INITIAL_SIZE: u32 = 512;
 /// Largest atlas edge in texels.
-pub const MAX_SIZE: u32 = 4096;
+pub(crate) const MAX_SIZE: u32 = 4096;
 const MAX_DIRTY_RECTS: usize = 32;
 
 /// A texel rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
+pub(crate) struct Rect {
     /// Left.
     pub x: u32,
     /// Top.
@@ -47,7 +47,7 @@ impl Rect {
 }
 
 /// Shelf-packed RGBA8 sheet with dirty-rect tracking.
-pub struct Sheet {
+pub(crate) struct Sheet {
     /// Current edge length in texels.
     pub size: u32,
     max: u32,
@@ -64,7 +64,7 @@ pub struct Sheet {
 impl Sheet {
     /// A sheet of `initial` texels per edge that may grow to `max`.
     #[must_use]
-    pub fn with_limits(initial: u32, max: u32) -> Self {
+    pub(crate) fn with_limits(initial: u32, max: u32) -> Self {
         Self {
             size: initial,
             max,
@@ -79,7 +79,7 @@ impl Sheet {
 
     /// Reserves a `w` x `h` rect (1 texel gutter), growing the sheet if needed. `None` when it
     /// does not fit even at the maximum size: the caller should [`evict`](Self::evict).
-    pub fn alloc(&mut self, w: u32, h: u32) -> Option<Rect> {
+    pub(crate) fn alloc(&mut self, w: u32, h: u32) -> Option<Rect> {
         loop {
             if let Some(r) = self.try_alloc(w, h) {
                 return Some(r);
@@ -138,7 +138,7 @@ impl Sheet {
     /// Copies tightly packed RGBA `px` (`r.w * r.h * 4` bytes) into `r` and marks it dirty;
     /// after an eviction, with its one-texel gutter, so the texture holds no freed glyph's
     /// texels where linear filtering of `r` reads.
-    pub fn write(&mut self, r: Rect, px: &[u8]) {
+    pub(crate) fn write(&mut self, r: Rect, px: &[u8]) {
         let stride = self.size as usize * 4;
         let row_bytes = r.w as usize * 4;
         for row in 0..r.h as usize {
@@ -162,7 +162,7 @@ impl Sheet {
     /// One texel (a test helper).
     #[cfg(test)]
     #[must_use]
-    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+    pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.size as usize + x as usize) * 4;
         [
             self.pixels[i],
@@ -174,24 +174,24 @@ impl Sheet {
 
     /// Texel data, row stride `size * 4`.
     #[must_use]
-    pub fn pixels(&self) -> &[u8] {
+    pub(crate) fn pixels(&self) -> &[u8] {
         &self.pixels
     }
 
     /// Moves the pending dirty rects into `out`.
-    pub fn take_dirty(&mut self, out: &mut Vec<Rect>) {
+    pub(crate) fn take_dirty(&mut self, out: &mut Vec<Rect>) {
         out.append(&mut self.dirty);
     }
 
     /// True once after creation or growth: the GPU texture must be (re)created at `size`.
-    pub fn take_resized(&mut self) -> bool {
+    pub(crate) fn take_resized(&mut self) -> bool {
         std::mem::take(&mut self.resized)
     }
 
     /// Clears all packing state and pixels (keeps the current size). The GPU texture is not
     /// re-uploaded: from now on each write uploads its rect and the gutter around it, which is
     /// all of the texture that live rects sample.
-    pub fn evict(&mut self) {
+    pub(crate) fn evict(&mut self) {
         self.pixels.fill(0);
         self.pen = (1, 1);
         self.row_h = 0;

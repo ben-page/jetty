@@ -89,7 +89,7 @@ const RANGES: &[(u32, u32)] = &[
 
 /// True if `ch` has `Emoji_Presentation=Yes`.
 #[must_use]
-pub fn is_emoji_presentation(ch: char) -> bool {
+pub(crate) fn is_emoji_presentation(ch: char) -> bool {
     let c = ch as u32;
     c >= 0x231A
         && RANGES
@@ -107,7 +107,7 @@ pub fn is_emoji_presentation(ch: char) -> bool {
 
 /// True if a cell's `text` should be shaped with the emoji font.
 #[must_use]
-pub fn wants_emoji_font(text: &str) -> bool {
+pub(crate) fn wants_emoji_font(text: &str) -> bool {
     text.chars().next().is_some_and(is_emoji_presentation) || text.contains('\u{FE0F}')
 }
 
