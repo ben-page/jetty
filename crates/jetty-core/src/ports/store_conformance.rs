@@ -76,7 +76,7 @@ fn check<T: Clone + Debug + PartialEq>(
                 ),
                 _ => assert_eq!(
                     &got, &first,
-                    "a discarding store must load what it loaded before"
+                    "a discarding store must not change what it loads when it saves"
                 ),
             }
         }
@@ -352,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a discarding store must load what it loaded before")]
+    #[should_panic(expected = "a discarding store must not change what it loads when it saves")]
     fn a_discarding_store_that_changes_is_caught() {
         run(Fault::DiscardsButChanges, Retention::Discards);
     }
@@ -377,6 +377,27 @@ mod tests {
             || AppendingConsent(Mutex::new(Vec::new())),
             Retention::Keeps,
         );
+    }
+
+    /// A consent store that keeps what it is given sorted by adapter id.
+    struct SortingConsent(Mutex<Vec<(AdapterId, ConsentState)>>);
+
+    impl ConsentStore for SortingConsent {
+        fn load(&self) -> Result<Vec<(AdapterId, ConsentState)>, StoreError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError> {
+            let mut sorted = items.to_vec();
+            sorted.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            *self.0.lock().unwrap() = sorted;
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "must load exactly what was saved, in order")]
+    fn a_consent_store_that_reorders_is_caught() {
+        consent_store_conformance(|| SortingConsent(Mutex::new(Vec::new())), Retention::Keeps);
     }
 
     /// A client state store that cannot load when new.
@@ -413,6 +434,30 @@ mod tests {
     #[should_panic(expected = "must load exactly what was saved, in order")]
     fn a_keeping_client_state_store_that_forgets_is_caught() {
         client_state_store_conformance(|| StuckState, Retention::Keeps);
+    }
+
+    /// A client state store that ignores saving the default state.
+    struct IgnoresDefault(Mutex<ClientState>);
+
+    impl ClientStateStore for IgnoresDefault {
+        fn load(&self) -> Result<ClientState, StoreError> {
+            Ok(*self.0.lock().unwrap())
+        }
+        fn save(&self, state: &ClientState) -> Result<(), StoreError> {
+            if *state != ClientState::default() {
+                *self.0.lock().unwrap() = *state;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "saving nothing must empty a keeping store")]
+    fn a_client_state_store_that_ignores_saving_the_default_is_caught() {
+        client_state_store_conformance(
+            || IgnoresDefault(Mutex::new(ClientState::default())),
+            Retention::Keeps,
+        );
     }
 
     #[test]

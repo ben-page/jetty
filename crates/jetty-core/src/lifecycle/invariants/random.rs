@@ -78,7 +78,9 @@ pub(super) struct Args {
     ws: WorkspaceId,
     ws2: WorkspaceId,
     t: TerminalId,
-    t2: TerminalId,
+    /// Two terminals of `tab`, so `set_ratio` can name a real split.
+    ta: TerminalId,
+    tb: TerminalId,
     tab: TabId,
     session: SessionId,
     git: GitContext,
@@ -161,6 +163,19 @@ pub(super) fn draw(rng: &mut Rng, m: &Model, seen: &mut Seen, step: usize) -> (&
     let (near_tabs, near_terminals): (Vec<TabId>, Vec<TerminalId>) = m
         .workspace(ws)
         .map_or_default(|wk| (wk.tabs.iter().map(|t| t.id).collect(), wk.terminals()));
+    let tab = rng.id(&near_tabs, &tabs, TabId::from(UNKNOWN));
+    let tab_terminals: Vec<TerminalId> = m
+        .workspace(ws)
+        .and_then(|wk| wk.tabs.iter().find(|t| t.id == tab))
+        .map_or_default(|t| t.layout.terminals());
+    // The ratio's two terminals: usually two of the tab, so a split really changes.
+    let ta = rng.id(&tab_terminals, &terminals, TerminalId::from(UNKNOWN));
+    let others: Vec<TerminalId> = tab_terminals.iter().copied().filter(|t| *t != ta).collect();
+    let tb = if others.is_empty() || rng.below(10) == 0 {
+        rng.id(&tab_terminals, &terminals, TerminalId::from(UNKNOWN))
+    } else {
+        rng.one_of(&others)
+    };
     // Terminals may enter four repos; only the first two get repo workspaces by placement, so adoption has
     // repos left to claim.
     let repos = ["/r/a", "/r/b", "/r/c", "/r/d"];
@@ -174,8 +189,9 @@ pub(super) fn draw(rng: &mut Rng, m: &Model, seen: &mut Seen, step: usize) -> (&
         ws,
         ws2,
         t: rng.id(&near_terminals, &terminals, TerminalId::from(UNKNOWN)),
-        t2: rng.id(&near_terminals, &terminals, TerminalId::from(UNKNOWN)),
-        tab: rng.id(&near_tabs, &tabs, TabId::from(UNKNOWN)),
+        ta,
+        tb,
+        tab,
         session: rng.id(&sessions.live, &sessions, SessionId::from(UNKNOWN)),
         git: ctx(rng.one_of(&repos[..2])).git.unwrap(),
         context: if rng.below(4) == 0 {
@@ -244,7 +260,7 @@ pub(super) fn apply(m: &mut Model, op: &str, a: Args) {
         "set_context" => drop(m.set_context(a.t, a.context)),
         "observe_cwd" => drop(m.observe_cwd(a.t, "/tmp".into())),
         "rename_tab" => drop(m.rename_tab(a.ws, a.tab, a.yes.then(|| "logs".to_owned()))),
-        "set_ratio" => drop(m.set_ratio(a.ws, a.tab, a.t, a.t2, a.ratio)),
+        "set_ratio" => drop(m.set_ratio(a.ws, a.tab, a.ta, a.tb, a.ratio)),
         "focus" => drop(m.focus(a.ws, a.t)),
         "select_tab" => drop(m.select_tab(a.ws, a.index)),
         "move_tab" => drop(m.move_tab(a.ws, a.index, a.index2)),

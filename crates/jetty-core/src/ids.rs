@@ -50,10 +50,10 @@ pub const ID_LIMIT: u64 = 1 << 62;
 /// Generates ids, starting at 1. One generator is shared by all id types;
 /// ids are never reused.
 ///
-/// Invariant: `next` stays below `ID_LIMIT` plus the ids issued since
-/// creation. [`IdGen::starting_after`] clamps to the limit, and issuing the
-/// remaining 2^62 ids is unreachable, so the increment in
-/// [`IdGen::next`] never overflows.
+/// Invariant: `next` is at most `ID_LIMIT` plus the ids issued since
+/// creation, because [`IdGen::starting_after`] clamps to the limit. Issuing
+/// 2^62 ids is unreachable, so the increment in [`IdGen::next`] never
+/// overflows.
 #[derive(Debug)]
 pub struct IdGen {
     next: u64,

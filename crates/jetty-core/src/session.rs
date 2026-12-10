@@ -67,9 +67,10 @@ impl RecentlyClosed {
             .collect()
     }
 
-    /// A list seeded with `items` (newest first), truncated to `cap`.
+    /// A list seeded with `items` (newest first), truncated to `cap`. The caller has run
+    /// [`sanitize_loaded`](Self::sanitize_loaded) over them.
     #[must_use]
-    pub fn from_loaded(cap: usize, mut items: Vec<SessionRecord>) -> Self {
+    pub(crate) fn from_loaded(cap: usize, mut items: Vec<SessionRecord>) -> Self {
         items.truncate(cap);
         Self { cap, items }
     }
@@ -162,6 +163,32 @@ mod tests {
                 adapter: AdapterId::new("claude-code").expect("adapter id"),
                 session,
             })
+        );
+    }
+
+    #[test]
+    fn sanitize_loaded_drops_over_limit_and_repeated_ids_and_keeps_order() {
+        let mut newest_9 = rec(9);
+        newest_9.title = "newest".into();
+        let loaded = vec![
+            rec(ID_LIMIT),
+            newest_9.clone(),
+            rec(4),
+            rec(9),
+            rec(u64::MAX),
+            rec(2),
+            rec(4),
+        ];
+        let ids: Vec<u64> = RecentlyClosed::sanitize_loaded(loaded)
+            .iter()
+            .map(|r| r.id.get())
+            .collect();
+        assert_eq!(ids, [9, 4, 2]);
+        let kept = RecentlyClosed::sanitize_loaded(vec![newest_9.clone(), rec(9)]);
+        assert_eq!(
+            kept,
+            [newest_9],
+            "the first (newest) record of an id is kept"
         );
     }
 

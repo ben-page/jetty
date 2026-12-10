@@ -195,3 +195,18 @@ pub trait ConsentStore: Send {
     /// Returns [`StoreError`] if the store cannot be written, or holds a newer file.
     fn save(&self, items: &[(AdapterId, ConsentState)]) -> Result<(), StoreError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stores move to the threads that write them: a boxed store is `Send` because its trait is.
+    #[test]
+    fn the_store_traits_are_send() {
+        fn send<T: Send + ?Sized>() {}
+        fn send_sync<T: Send + Sync + ?Sized>() {}
+        send::<dyn SessionStore>();
+        send::<dyn ConsentStore>();
+        send_sync::<dyn ClientStateStore>();
+    }
+}
