@@ -11,6 +11,7 @@ mod dcs;
 mod esc;
 mod modes;
 mod osc;
+mod sgr;
 
 use crate::ops::{self, Ctx};
 use crate::parser::{Perform, Sequence, StringEnd};

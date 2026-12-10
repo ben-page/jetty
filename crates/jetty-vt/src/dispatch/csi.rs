@@ -3,6 +3,7 @@
 use std::num::NonZeroU16;
 
 use super::modes;
+use super::sgr::sgr_changes;
 use crate::ops::keyboard::KittySetMode;
 use crate::ops::{
     self, Ctx, cursor, edit, erase, keyboard, reply, reset, scroll, scrollback, sgr, tabs,
@@ -52,7 +53,7 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b'l') => modes::set_ansi(ctx, seq, false),
         (Some(b'?'), [], b'h') => modes::set_dec(ctx, seq, true),
         (Some(b'?'), [], b'l') => modes::set_dec(ctx, seq, false),
-        (None, [], b'm') => sgr::sgr(ctx, seq.params.iter()),
+        (None, [], b'm') => sgr::sgr(ctx, sgr_changes(seq.params.iter())),
         (Some(b'>'), [], b'm') => modify_other_keys(ctx, seq),
         // DA1 and DA2 answer only `Ps` 0 or none; any other `Ps` is consumed.
         (None, [], b'c') if seq.params.value(0) == 0 => reply::primary_attributes(ctx),

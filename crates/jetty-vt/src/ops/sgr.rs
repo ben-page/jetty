@@ -8,12 +8,48 @@ mod collect;
 
 use collect::collect_styles;
 
-/// Applies the SGR parameter `groups`, each a parameter with its sub-parameters (`38:2::1:2:3` is one group), to
-/// the pen and derives the erase style from it; no groups reset the pen.
-pub(crate) fn sgr<'p>(ctx: &mut Ctx<'_>, groups: impl IntoIterator<Item = &'p [u16]>) {
+/// One change an SGR sequence makes to the pen. Dispatch decodes the parameters into these; the op applies them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SgrChange {
+    /// Back to the default style (SGR 0, or no parameters).
+    Reset,
+    /// Turns these attributes on (SGR 1, 2, 3, 7, 8, 9).
+    AddAttrs(Attrs),
+    /// Turns these attributes off (SGR 22, 23, 27, 28, 29).
+    RemoveAttrs(Attrs),
+    /// Sets the underline (SGR 4, `4:n`, 21, 24).
+    Underline(Underline),
+    /// Sets the blink (SGR 5, 6, 25).
+    Blink(Blink),
+    /// Sets the foreground (SGR 30-37, 38, 39, 90-97).
+    Foreground(Color),
+    /// Sets the background (SGR 40-47, 48, 49, 100-107).
+    Background(Color),
+    /// Sets the underline color (SGR 58, 59).
+    UnderlineColor(Color),
+}
+
+impl SgrChange {
+    /// Applies this change to `style`.
+    fn apply(self, style: &mut Style) {
+        match self {
+            Self::Reset => *style = Style::default(),
+            Self::AddAttrs(attrs) => style.attrs |= attrs,
+            Self::RemoveAttrs(attrs) => style.attrs = style.attrs.difference(attrs),
+            Self::Underline(underline) => style.underline = underline,
+            Self::Blink(blink) => style.blink = blink,
+            Self::Foreground(color) => style.fg = color,
+            Self::Background(color) => style.bg = color,
+            Self::UnderlineColor(color) => style.underline_color = color,
+        }
+    }
+}
+
+/// Applies `changes`, in order, to the pen and derives the erase style from it.
+pub(crate) fn sgr(ctx: &mut Ctx<'_>, changes: impl IntoIterator<Item = SgrChange>) {
     let state = &mut *ctx.state;
     let mut style = *state.styles.get(state.screens.active_mut().cursor.pen());
-    apply(&mut style, groups);
+    apply(&mut style, changes);
     set_pen(state, style);
     if state.styles.wants_collect() {
         collect_styles(state);
@@ -31,357 +67,106 @@ fn set_pen(state: &mut State, style: Style) {
     state.screens.active_mut().cursor.set_pens(pen, erase);
 }
 
-/// Applies SGR parameter groups, each a parameter with its sub-parameters, to `style`; no groups reset it.
-fn apply<'p>(style: &mut Style, params: impl IntoIterator<Item = &'p [u16]>) {
-    let mut groups = params.into_iter().peekable();
-    if groups.peek().is_none() {
-        *style = Style::default();
+/// Applies `changes`, in order, to `style`.
+fn apply(style: &mut Style, changes: impl IntoIterator<Item = SgrChange>) {
+    for change in changes {
+        change.apply(style);
     }
-    while let Some(group) = groups.next() {
-        let code = group.first().copied().unwrap_or(0);
-        let has_sub_parameters = group.len() > 1;
-        if has_sub_parameters && !matches!(code, 4 | 38 | 48 | 58) {
-            continue;
-        }
-        match code {
-            0 => *style = Style::default(),
-            1 => style.attrs |= Attrs::BOLD,
-            2 => style.attrs |= Attrs::FAINT,
-            3 => style.attrs |= Attrs::ITALIC,
-            7 => style.attrs |= Attrs::INVERSE,
-            8 => style.attrs |= Attrs::HIDDEN,
-            9 => style.attrs |= Attrs::STRIKE,
-            22 => style.attrs = style.attrs.difference(Attrs::BOLD | Attrs::FAINT),
-            23 => style.attrs = style.attrs.difference(Attrs::ITALIC),
-            27 => style.attrs = style.attrs.difference(Attrs::INVERSE),
-            28 => style.attrs = style.attrs.difference(Attrs::HIDDEN),
-            29 => style.attrs = style.attrs.difference(Attrs::STRIKE),
-            4 => match group.get(1) {
-                None => style.underline = Underline::Single,
-                Some(&kind) => {
-                    if let Some(underline) = underline_kind(kind) {
-                        style.underline = underline;
-                    }
-                }
-            },
-            21 => style.underline = Underline::Double,
-            24 => style.underline = Underline::None,
-            5 => style.blink = Blink::Slow,
-            6 => style.blink = Blink::Rapid,
-            25 => style.blink = Blink::None,
-            30..=37 => style.fg = Color::Indexed(palette_index(code, 30)),
-            90..=97 => style.fg = Color::Indexed(palette_index(code, 90) + 8),
-            39 => style.fg = Color::Default,
-            40..=47 => style.bg = Color::Indexed(palette_index(code, 40)),
-            100..=107 => style.bg = Color::Indexed(palette_index(code, 100) + 8),
-            49 => style.bg = Color::Default,
-            38 => set_if_some(&mut style.fg, extended_color(group, &mut groups)),
-            48 => set_if_some(&mut style.bg, extended_color(group, &mut groups)),
-            58 => set_if_some(
-                &mut style.underline_color,
-                extended_color(group, &mut groups),
-            ),
-            59 => style.underline_color = Color::Default,
-            _ => {}
-        }
-    }
-}
-
-fn set_if_some(slot: &mut Color, color: Option<Color>) {
-    if let Some(color) = color {
-        *slot = color;
-    }
-}
-
-/// The palette offset of `code` within the eight-color block starting at `base`.
-fn palette_index(code: u16, base: u16) -> u8 {
-    u8::try_from(code - base).unwrap_or(0)
-}
-
-fn underline_kind(kind: u16) -> Option<Underline> {
-    match kind {
-        0 => Some(Underline::None),
-        1 => Some(Underline::Single),
-        2 => Some(Underline::Double),
-        3 => Some(Underline::Curly),
-        4 => Some(Underline::Dotted),
-        5 => Some(Underline::Dashed),
-        _ => None,
-    }
-}
-
-/// Reads the color after SGR 38, 48 or 58. `group` is the group holding that code; `rest` supplies the following
-/// groups when the color is written with `;` instead of `:`. `None` ignores the color; its groups stay consumed.
-fn extended_color<'p>(group: &[u16], rest: &mut impl Iterator<Item = &'p [u16]>) -> Option<Color> {
-    if let [_, spec @ ..] = group
-        && !spec.is_empty()
-    {
-        return color_from_values(spec);
-    }
-    let next = rest.next()?;
-    if next.len() > 1 {
-        return color_from_values(next);
-    }
-    match next.first().copied().unwrap_or(0) {
-        5 => indexed(rest.next()?.first().copied().unwrap_or(0)),
-        2 => {
-            let mut component = || rest.next().map(|g| g.first().copied().unwrap_or(0));
-            let (r, g, b) = (component(), component(), component());
-            rgb(r?, g?, b?)
-        }
-        _ => None,
-    }
-}
-
-/// Decodes `[5, n]`, `[2, r, g, b]` or `[2, color-space, r, g, b]`.
-fn color_from_values(values: &[u16]) -> Option<Color> {
-    match *values {
-        [5, index, ..] => indexed(index),
-        [2, r, g, b] | [2, _, r, g, b, ..] => rgb(r, g, b),
-        _ => None,
-    }
-}
-
-fn indexed(index: u16) -> Option<Color> {
-    u8::try_from(index).ok().map(Color::Indexed)
-}
-
-fn rgb(r: u16, g: u16, b: u16) -> Option<Color> {
-    Some(Color::Rgb(
-        u8::try_from(r).ok()?,
-        u8::try_from(g).ok()?,
-        u8::try_from(b).ok()?,
-    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn applied(start: Style, groups: &[&[u16]]) -> Style {
+    fn applied(start: Style, changes: &[SgrChange]) -> Style {
         let mut style = start;
-        apply(&mut style, groups.iter().copied());
+        apply(&mut style, changes.iter().copied());
         style
     }
 
-    fn from_default(groups: &[&[u16]]) -> Style {
-        applied(Style::default(), groups)
-    }
-
-    fn fg(color: Color) -> Style {
+    fn bold_red() -> Style {
         Style {
-            fg: color,
-            ..Style::default()
-        }
-    }
-
-    fn with_attrs(attrs: Attrs) -> Style {
-        Style {
-            attrs,
-            ..Style::default()
-        }
-    }
-
-    #[test]
-    fn empty_and_zero_reset() {
-        let bold_red = Style {
             fg: Color::Indexed(1),
             attrs: Attrs::BOLD,
             ..Style::default()
-        };
-        assert_eq!(applied(bold_red, &[]), Style::default());
-        assert_eq!(applied(bold_red, &[&[0]]), Style::default());
-        assert_eq!(
-            applied(bold_red, &[&[1], &[0], &[3]]),
-            with_attrs(Attrs::ITALIC)
-        );
+        }
     }
 
-    #[test]
-    fn attributes_on_and_off() {
-        assert_eq!(
-            from_default(&[&[1], &[2]]),
-            with_attrs(Attrs::BOLD | Attrs::FAINT)
-        );
-        assert_eq!(from_default(&[&[1], &[2], &[22]]), Style::default());
-        for (on, off, attr) in [
-            (3, 23, Attrs::ITALIC),
-            (7, 27, Attrs::INVERSE),
-            (8, 28, Attrs::HIDDEN),
-            (9, 29, Attrs::STRIKE),
-        ] {
-            assert_eq!(from_default(&[&[on]]), with_attrs(attr));
-            assert_eq!(from_default(&[&[on], &[off]]), Style::default());
+    fn with_bold() -> Style {
+        Style {
+            attrs: Attrs::BOLD,
+            ..Style::default()
         }
     }
 
     #[test]
-    fn underline_kinds() {
-        let underline = |underline| Style {
-            underline,
-            ..Style::default()
-        };
-        assert_eq!(from_default(&[&[4]]), underline(Underline::Single));
-        assert_eq!(from_default(&[&[4], &[24]]), Style::default());
-        for (sub, kind) in [
-            (0, Underline::None),
-            (1, Underline::Single),
-            (2, Underline::Double),
-            (3, Underline::Curly),
-            (4, Underline::Dotted),
-            (5, Underline::Dashed),
-        ] {
-            assert_eq!(from_default(&[&[4, sub]]), underline(kind));
-        }
-        assert_eq!(from_default(&[&[21]]), underline(Underline::Double));
-        assert_eq!(
-            applied(underline(Underline::Curly), &[&[4, 6]]),
-            underline(Underline::Curly)
-        );
+    fn no_changes_keep_the_style() {
+        assert_eq!(applied(bold_red(), &[]), bold_red());
     }
 
     #[test]
-    fn blink_kinds() {
-        let blink = |blink| Style {
-            blink,
-            ..Style::default()
-        };
-        assert_eq!(from_default(&[&[5]]), blink(Blink::Slow));
-        assert_eq!(from_default(&[&[6]]), blink(Blink::Rapid));
-        assert_eq!(from_default(&[&[6], &[25]]), Style::default());
-    }
-
-    #[test]
-    fn palette_colors() {
-        let bg = |color| Style {
-            bg: color,
-            ..Style::default()
-        };
-        assert_eq!(from_default(&[&[31]]), fg(Color::Indexed(1)));
-        assert_eq!(from_default(&[&[97]]), fg(Color::Indexed(15)));
-        assert_eq!(from_default(&[&[31], &[39]]), Style::default());
-        assert_eq!(from_default(&[&[42]]), bg(Color::Indexed(2)));
-        assert_eq!(from_default(&[&[107]]), bg(Color::Indexed(15)));
-        assert_eq!(from_default(&[&[42], &[49]]), Style::default());
-    }
-
-    #[test]
-    fn indexed_colors_both_forms() {
+    fn reset_restores_the_default_and_later_changes_apply() {
+        assert_eq!(applied(bold_red(), &[SgrChange::Reset]), Style::default());
         assert_eq!(
-            from_default(&[&[38], &[5], &[196]]),
-            fg(Color::Indexed(196))
-        );
-        assert_eq!(from_default(&[&[38, 5, 196]]), fg(Color::Indexed(196)));
-        assert_eq!(
-            from_default(&[&[48, 5, 21]]),
+            applied(
+                bold_red(),
+                &[SgrChange::Reset, SgrChange::AddAttrs(Attrs::ITALIC)]
+            ),
             Style {
+                attrs: Attrs::ITALIC,
+                ..Style::default()
+            }
+        );
+    }
+
+    #[test]
+    fn attributes_are_added_and_removed() {
+        let both = Attrs::BOLD | Attrs::FAINT;
+        let added = applied(Style::default(), &[SgrChange::AddAttrs(both)]);
+        assert_eq!(added.attrs, both);
+        let removed = applied(
+            added,
+            &[
+                SgrChange::AddAttrs(Attrs::ITALIC),
+                SgrChange::RemoveAttrs(both),
+            ],
+        );
+        assert_eq!(removed.attrs, Attrs::ITALIC);
+    }
+
+    #[test]
+    fn each_change_sets_its_own_field() {
+        let style = applied(
+            bold_red(),
+            &[
+                SgrChange::Underline(Underline::Curly),
+                SgrChange::Blink(Blink::Rapid),
+                SgrChange::Foreground(Color::Rgb(1, 2, 3)),
+                SgrChange::Background(Color::Indexed(21)),
+                SgrChange::UnderlineColor(Color::Indexed(196)),
+            ],
+        );
+        assert_eq!(
+            style,
+            Style {
+                fg: Color::Rgb(1, 2, 3),
                 bg: Color::Indexed(21),
-                ..Style::default()
+                underline_color: Color::Indexed(196),
+                attrs: Attrs::BOLD,
+                underline: Underline::Curly,
+                blink: Blink::Rapid,
             }
         );
-        assert_eq!(
-            applied(fg(Color::Indexed(1)), &[&[38], &[5], &[300]]),
-            fg(Color::Indexed(1))
+        let defaults = applied(
+            style,
+            &[
+                SgrChange::Underline(Underline::None),
+                SgrChange::Blink(Blink::None),
+                SgrChange::Foreground(Color::Default),
+                SgrChange::Background(Color::Default),
+                SgrChange::UnderlineColor(Color::Default),
+            ],
         );
-    }
-
-    #[test]
-    fn truecolor_forms() {
-        let rgb = fg(Color::Rgb(1, 2, 3));
-        assert_eq!(from_default(&[&[38], &[2], &[1], &[2], &[3]]), rgb);
-        assert_eq!(from_default(&[&[38, 2, 0, 1, 2, 3]]), rgb);
-        assert_eq!(from_default(&[&[38, 2, 9, 1, 2, 3]]), rgb);
-        assert_eq!(from_default(&[&[38, 2, 1, 2, 3]]), rgb);
-        assert_eq!(from_default(&[&[38], &[2, 1, 2, 3]]), rgb);
-        assert_eq!(from_default(&[&[38], &[5, 9]]), fg(Color::Indexed(9)));
-        assert_eq!(
-            from_default(&[&[38], &[2], &[1], &[2], &[256]]),
-            Style::default()
-        );
-    }
-
-    #[test]
-    fn parameters_after_a_color_apply() {
-        let expected = Style {
-            fg: Color::Rgb(1, 2, 3),
-            attrs: Attrs::BOLD,
-            ..Style::default()
-        };
-        assert_eq!(
-            from_default(&[&[38], &[2], &[1], &[2], &[3], &[1]]),
-            expected
-        );
-    }
-
-    #[test]
-    fn unsupported_color_spaces() {
-        let red = fg(Color::Indexed(1));
-        assert_eq!(applied(red, &[&[38, 1]]), red);
-        assert_eq!(applied(red, &[&[38, 3, 0, 1, 2, 3]]), red);
-        assert_eq!(applied(red, &[&[48, 4, 0, 1, 2, 3, 4]]), red);
-        assert_eq!(applied(red, &[&[38, 0]]), red);
-        assert_eq!(
-            applied(red, &[&[38], &[1], &[4]]),
-            Style {
-                underline: Underline::Single,
-                ..red
-            }
-        );
-    }
-
-    #[test]
-    fn underline_color() {
-        let underline_color = |color| Style {
-            underline_color: color,
-            ..Style::default()
-        };
-        assert_eq!(
-            from_default(&[&[58], &[5], &[196]]),
-            underline_color(Color::Indexed(196))
-        );
-        assert_eq!(
-            from_default(&[&[58, 2, 0, 1, 2, 3]]),
-            underline_color(Color::Rgb(1, 2, 3))
-        );
-        assert_eq!(
-            from_default(&[&[58, 5, 21]]),
-            underline_color(Color::Indexed(21))
-        );
-        assert_eq!(
-            from_default(&[&[58], &[2], &[4], &[5], &[6]]),
-            underline_color(Color::Rgb(4, 5, 6))
-        );
-        assert_eq!(from_default(&[&[58, 5, 21], &[59]]), Style::default());
-    }
-
-    #[test]
-    fn subparameters_on_other_codes_ignore_that_parameter() {
-        assert_eq!(from_default(&[&[1, 2], &[3]]), with_attrs(Attrs::ITALIC));
-        assert_eq!(
-            from_default(&[&[3, 1], &[4]]),
-            Style {
-                underline: Underline::Single,
-                ..Style::default()
-            }
-        );
-    }
-
-    #[test]
-    fn unknown_codes_are_ignored() {
-        let expected = Style {
-            attrs: Attrs::BOLD,
-            underline: Underline::Single,
-            ..Style::default()
-        };
-        let groups: [&[u16]; 8] = [&[1], &[10], &[26], &[50], &[53], &[73], &[221], &[4]];
-        assert_eq!(from_default(&groups), expected);
-    }
-
-    #[test]
-    fn truncated_colors_are_ignored() {
-        let red = fg(Color::Indexed(1));
-        assert_eq!(applied(red, &[&[38]]), red);
-        assert_eq!(applied(red, &[&[38], &[5]]), red);
-        assert_eq!(applied(red, &[&[38, 2, 1, 2]]), red);
+        assert_eq!(defaults, with_bold());
     }
 }
