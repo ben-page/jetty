@@ -2,6 +2,7 @@
 //! terminals and stores nothing, for tests that drive the model and the
 //! status board directly.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -51,14 +52,19 @@ impl TerminalSpawner for NoSpawner {
     }
 }
 
+/// What was written to each terminal a [`RecordingSpawner`] started, in order.
+pub(super) type Written = Arc<Mutex<HashMap<TerminalId, Vec<u8>>>>;
+
 /// A terminal handle that counts its `kill`s and does nothing else; its
-/// `cwd` panics once while `cwd_panics` is armed, and its `kill` panics
-/// (once counted) with `kill_panics`.
+/// `cwd` panics once while `cwd_panics` is armed, its `kill` panics
+/// (once counted) with `kill_panics`, and what it is written goes to
+/// `written` under its id, if set.
 struct KillCounting {
     state: Arc<Mutex<TermState>>,
     kills: Arc<AtomicUsize>,
     cwd_panics: Option<Arc<AtomicBool>>,
     kill_panics: bool,
+    written: Option<(TerminalId, Written)>,
 }
 
 /// A [`KillCounting`] handle, and the count of its kills.
@@ -79,6 +85,7 @@ fn kill_counting_with(kill_panics: bool) -> (Box<dyn TerminalIo>, Arc<AtomicUsiz
         kills: Arc::clone(&kills),
         cwd_panics: None,
         kill_panics,
+        written: None,
     };
     (Box::new(io), kills)
 }
@@ -87,7 +94,11 @@ impl TerminalIo for KillCounting {
     fn state(&self) -> &Arc<Mutex<TermState>> {
         &self.state
     }
-    fn write(&self, _bytes: Vec<u8>) {}
+    fn write(&self, bytes: Vec<u8>) {
+        if let Some((id, written)) = &self.written {
+            written.lock().entry(*id).or_default().extend(bytes);
+        }
+    }
     fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
         Ok(())
     }
@@ -175,6 +186,31 @@ impl TerminalSpawner for CwdPanicSpawner {
             kills: Arc::new(AtomicUsize::new(0)),
             cwd_panics: Some(Arc::clone(&self.cwd)),
             kill_panics: false,
+            written: None,
+        }))
+    }
+}
+
+/// Starts [`KillCounting`] terminals that record what is written to them in
+/// `written`.
+#[derive(Default)]
+pub(super) struct RecordingSpawner {
+    pub(super) written: Written,
+}
+
+impl TerminalSpawner for RecordingSpawner {
+    fn spawn(
+        &self,
+        id: TerminalId,
+        _spec: SpawnSpec,
+        _sink: Arc<dyn TerminalSink>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError> {
+        Ok(Box::new(KillCounting {
+            state: Arc::new(Mutex::new(TermState::new(10, 3, 0))),
+            kills: Arc::new(AtomicUsize::new(0)),
+            cwd_panics: None,
+            kill_panics: false,
+            written: Some((id, Arc::clone(&self.written))),
         }))
     }
 }

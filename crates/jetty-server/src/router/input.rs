@@ -3,6 +3,7 @@
 
 use jetty_core::{StatusInput, TerminalId as CoreTerminalId, WindowId};
 use jetty_protocol::{KeyEvent, KeyKind, MouseEvent, TerminalId};
+use jetty_pty::TerminalIo;
 use jetty_term::TermState;
 
 use super::Router;
@@ -20,16 +21,8 @@ impl Router {
         what: &'static str,
         encode: impl FnOnce(&TermState, &mut Vec<u8>),
     ) -> bool {
-        self.guarded_in(reach, w, term.into(), what, |h| {
-            let mut bytes = Vec::new();
-            encode(&h.state().lock(), &mut bytes);
-            if bytes.is_empty() {
-                return false;
-            }
-            h.write(bytes);
-            true
-        })
-        .unwrap_or(false)
+        self.guarded_in(reach, w, term.into(), what, |h| write_encoded(h, encode))
+            .unwrap_or(false)
     }
 
     /// Records user activity on `term` for input that produced bytes.
@@ -85,9 +78,56 @@ impl Router {
         });
     }
 
+    /// A mouse event from window `w` for `term`; a press reported to the
+    /// program is held until its release (see `held_presses`).
     pub(super) fn mouse(&mut self, w: WindowId, term: TerminalId, event: MouseEvent) {
-        self.encode_and_write(Reach::Workspace, w, term, "mouse", |st, out| {
-            st.encode_mouse(&event, out);
+        let t = CoreTerminalId::from(term);
+        let wrote = self.guarded_in(Reach::Workspace, w, t, "mouse", |h| {
+            write_encoded(h, |st, out| st.encode_mouse(&event, out))
         });
+        if let Some(wrote) = wrote {
+            self.held_presses.note(w, t, event, wrote);
+        }
+    }
+
+    /// Releases every held press whose window can no longer reach its
+    /// terminal (the tab moved to another window or workspace, the window
+    /// switched workspace or closed): the release is encoded and written to
+    /// the terminal directly, since its window cannot send it. A press whose
+    /// terminal is gone or stopped after a panic is dropped unwritten. Run
+    /// after every loop turn; nothing to do (and no allocation) while no
+    /// press is held.
+    pub(super) fn release_lost_presses(&mut self) {
+        if self.held_presses.is_empty() {
+            return;
+        }
+        // Taken out so the reach check can read the router; nothing below
+        // notes a press.
+        let mut held = std::mem::take(&mut self.held_presses);
+        while let Some(lost) = held.take_lost(|w, t| self.owned(w, t).is_some()) {
+            if self.stopped.contains(&lost.term) {
+                continue;
+            }
+            let release = lost.release();
+            self.guarded_term(lost.term, "mouse", |h| {
+                write_encoded(h, |st, out| st.encode_mouse(&release, out))
+            });
+        }
+        self.held_presses = held;
     }
 }
+
+/// Encodes input with `encode` from terminal `h`'s state and writes the
+/// bytes after its lock is dropped. `true` when bytes were written.
+fn write_encoded(h: &dyn TerminalIo, encode: impl FnOnce(&TermState, &mut Vec<u8>)) -> bool {
+    let mut bytes = Vec::new();
+    encode(&h.state().lock(), &mut bytes);
+    if bytes.is_empty() {
+        return false;
+    }
+    h.write(bytes);
+    true
+}
+
+#[cfg(test)]
+mod tests;

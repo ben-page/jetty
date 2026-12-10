@@ -31,6 +31,7 @@ mod context;
 mod end_workspace;
 mod exit;
 mod handoff;
+mod held_presses;
 mod input;
 mod launch;
 mod layout;
@@ -48,6 +49,7 @@ mod workspaces;
 
 use agents::Agents;
 pub use agents::{AgentEvents, NoAgents};
+use held_presses::HeldPresses;
 pub(crate) use panics::panic_text;
 pub(crate) use status::StatusBoard;
 use status::publish_visibility;
@@ -308,6 +310,9 @@ pub(crate) struct Router {
     /// Terminals stopped after a panic: their events are dropped until they
     /// exit (see `panics`).
     stopped: HashSet<TerminalId>,
+    /// Mouse presses reported to terminals and not yet released: released
+    /// by the router once their window cannot reach their terminal.
+    held_presses: HeldPresses,
     /// Starts a closing window's watchdog (see `exit`).
     spawn_watchdog: exit::SpawnThread,
     /// How long the exit waits for windows welcomed before it
@@ -402,6 +407,7 @@ impl Router {
             unshown_polls: 0,
             preview_holds: HashMap::new(),
             stopped: HashSet::new(),
+            held_presses: HeldPresses::default(),
             spawn_watchdog: exit::spawn_thread,
             welcomed_wait: waits.handshake,
         })
@@ -486,6 +492,9 @@ impl Router {
         self.expire_drop();
         self.expire_placements();
         self.service_reruns();
+        // After the message and the timers above, any of which can move a
+        // terminal out of a window's reach (an expired tab drop, for one).
+        self.release_lost_presses();
         self.tick_status();
         if Instant::now() >= *next_poll {
             self.poll_status();

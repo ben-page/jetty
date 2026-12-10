@@ -31,6 +31,15 @@ pub(super) struct PendingDrop {
     deadline: Instant,
 }
 
+#[cfg(test)]
+impl PendingDrop {
+    /// Ends the claim window now, so the next loop turn opens the tab in a
+    /// new window.
+    pub(super) fn expire(&mut self) {
+        self.deadline = Instant::now();
+    }
+}
+
 impl Router {
     /// Quit All from window `w`: ends every terminal (sessions go to Recently
     /// closed) and closes every window.

@@ -79,7 +79,34 @@ impl Router {
         }?;
         // The emulator lock is a `parking_lot` mutex: it unlocks on unwind
         // and does not poison, so the state stays usable for the kill.
-        match panic::catch_unwind(AssertUnwindSafe(|| call(handle))) {
+        let called = panic::catch_unwind(AssertUnwindSafe(|| call(handle)));
+        self.contained_call(term, what, called)
+    }
+
+    /// Runs `f` on terminal `t`, whichever window reaches it, with a panic
+    /// in `f` contained as in [`guarded_in`](Self::guarded_in). For input
+    /// the router sends on its own (see `held_presses`). `None` when `t` is
+    /// gone or `f` panicked.
+    pub(super) fn guarded_term<R>(
+        &mut self,
+        term: TerminalId,
+        what: &'static str,
+        call: impl FnOnce(&dyn TerminalIo) -> R,
+    ) -> Option<R> {
+        let handle = self.terms.get(&term)?.as_ref();
+        let called = panic::catch_unwind(AssertUnwindSafe(|| call(handle)));
+        self.contained_call(term, what, called)
+    }
+
+    /// The result of a guarded call on terminal `term` (`what`), the
+    /// terminal stopped if the call panicked.
+    fn contained_call<R>(
+        &mut self,
+        term: TerminalId,
+        what: &'static str,
+        called: std::thread::Result<R>,
+    ) -> Option<R> {
+        match called {
             Ok(r) => Some(r),
             Err(p) => {
                 self.stop_after_panic(term, what, panics::panic_text(&*p));
