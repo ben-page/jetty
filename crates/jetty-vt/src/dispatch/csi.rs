@@ -18,7 +18,7 @@ pub(super) fn is_repeat(seq: &Sequence<'_>) -> bool {
 /// Routes a CSI sequence.
 pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     match (seq.marker, seq.intermediates, seq.final_byte) {
-        (None, [], b'@') => edit::insert_chars(ctx, seq),
+        (None, [], b'@') => edit::insert_chars(ctx, count(seq, 0)),
         (None, [], b'A') => cursor::up(ctx, count(seq, 0)),
         (None, [], b'B') => cursor::down(ctx, count(seq, 0)),
         (None, [], b'e') => cursor::row_relative(ctx, count(seq, 0)),
@@ -35,14 +35,14 @@ pub(super) fn dispatch(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
         (None, [], b'Z') => tabs::backward_tab(ctx, count(seq, 0)),
         (None, [], b'J') => erase_display(ctx, seq),
         (None, [], b'K') => erase::erase_line(ctx, seq),
-        (None, [], b'L') => edit::insert_lines(ctx, seq),
-        (None, [], b'M') => edit::delete_lines(ctx, seq),
-        (None, [], b'P') => edit::delete_chars(ctx, seq),
+        (None, [], b'L') => edit::insert_lines(ctx, count(seq, 0)),
+        (None, [], b'M') => edit::delete_lines(ctx, count(seq, 0)),
+        (None, [], b'P') => edit::delete_chars(ctx, count(seq, 0)),
         (None, [], b'S') => scroll::up(ctx, count(seq, 0)),
         // Five parameters make XTHIMOUSE, which is consumed.
         (None, [], b'T') if seq.params.len() <= 1 => scroll::down(ctx, count(seq, 0)),
-        (None, [], b'X') => erase::erase_chars(ctx, seq),
-        (None, [], b'b') => edit::repeat(ctx, seq),
+        (None, [], b'X') => erase::erase_chars(ctx, count(seq, 0)),
+        (None, [], b'b') => edit::repeat(ctx, count(seq, 0)),
         (None, [], b'g') => tabs::clear_tab_stops(ctx, seq),
         (None, [], b'h') => modes::set_ansi(ctx, seq, true),
         (None, [], b'l') => modes::set_ansi(ctx, seq, false),

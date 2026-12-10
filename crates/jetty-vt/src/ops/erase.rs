@@ -39,11 +39,11 @@ pub(crate) fn erase_line(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
 }
 
 /// Erases `count` characters from the cursor without moving it (ECH); a count past the line erases to its end.
-pub(crate) fn erase_chars(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
+pub(crate) fn erase_chars(ctx: &mut Ctx<'_>, count: u16) {
     let screen = ctx.screen();
     let (_, cols) = dimensions(screen);
     let (row, col) = (screen.cursor.row, screen.cursor.col);
-    let count = seq.params.value_or(0, 1).min(cols - col);
+    let count = count.min(cols - col);
     erase_cells(screen, row, col..col + count);
     screen.cursor.pending_wrap = false;
 }
