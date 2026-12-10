@@ -2,16 +2,17 @@
 //!
 //! A file reload, a preview of the dialog's draft and Cancel all apply
 //! settings through [`ClientApp::apply_settings`], so the three cannot drift
-//! apart. The dialog is drawn by [`draw`].
+//! apart. A Save's reply carries the file as written, which applies as a
+//! reload does. The dialog is drawn by [`draw`].
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use jetty_config::{Category, ConfigError, Entry, Settings, entry};
+use jetty_config::{Category, Entry, Settings, entry};
 use jetty_protocol::{ClientMsg, LaunchPlace};
 use jetty_render::FontFamilies;
 
-use super::persist::{self, PendingSetting};
+use super::persist::{self, PendingSetting, SaveReply};
 use super::{
     ClientApp, Dialog, NewShortcuts, chrome, load_bindings, opacity_notice, view_settings,
 };
@@ -49,7 +50,7 @@ pub(super) struct SettingsDialog {
     /// `apply_render_changes`); empty until then.
     pub(super) fonts: FontFamilies,
     /// The reply to a Save in progress.
-    pub(super) saving: Option<Receiver<Result<(), ConfigError>>>,
+    pub(super) saving: Option<Receiver<SaveReply>>,
     /// The last Save's error, shown in the dialog.
     pub(super) error: Option<String>,
     /// Asking whether to discard the edits.
@@ -133,8 +134,8 @@ impl ClientApp {
         match outcome {
             SettingsOutcome::Changed => self.preview_settings(),
             SettingsOutcome::Save => self.save_settings(),
-            // A Save still pending may land after this: the watcher's reload
-            // then brings the file in like any other change.
+            // A Save still pending may land after this: its reply goes with
+            // the dialog, so only the watcher's reload brings the file in.
             SettingsOutcome::Cancel if d.draft.is_dirty() => d.confirm_discard = true,
             // Closing unsaved puts the window back (`close_dialog`'s duty).
             SettingsOutcome::Cancel | SettingsOutcome::Discard => self.close_dialog(),
@@ -173,9 +174,10 @@ impl ClientApp {
     }
 
     /// Reads the pending Save's reply, if it came. `Ok` closes the dialog
-    /// (the window keeps the preview until the watcher's reload arrives);
-    /// an error stays in the dialog with the draft. Returns whether the
-    /// dialog closed.
+    /// and applies the file as read back after the write, as a reload does
+    /// (settings that do not preview take effect here, with no watcher); an
+    /// error stays in the dialog with the draft. Returns whether the dialog
+    /// closed.
     fn poll_save(&mut self) -> bool {
         let Some(Dialog::Settings(d)) = self.dialog.as_mut() else {
             return false;
@@ -184,9 +186,11 @@ impl ClientApp {
             return false;
         };
         match rx.try_recv() {
-            Ok(Ok(())) => {
-                // Saved: the window keeps the preview.
+            Ok(Ok(file)) => {
+                // Saved: nothing to put back. The file goes the reload way,
+                // over the preview, with the dialog closed.
                 self.close_answered_dialog();
+                self.apply_reload(file);
                 return true;
             }
             Ok(Err(e)) => d.error = Some(e.to_string()),

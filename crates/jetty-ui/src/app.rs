@@ -953,12 +953,19 @@ impl ClientApp {
             self.show_notice(format!("Settings not saved: {e}"));
         }
         while let Ok(r) = self.settings_rx.try_recv() {
-            match r {
-                Ok(new) => self.on_settings_loaded(new),
-                Err(e) => {
-                    self.show_notice(notice::settings_not_applied(&e));
-                    self.config_error = Some(e.to_string());
-                }
+            self.apply_reload(r);
+        }
+    }
+
+    /// One read of the config file, by the watcher or after a Save: good
+    /// settings apply ([`Self::on_settings_loaded`]); an error is shown and
+    /// kept for the settings dialog's banner.
+    fn apply_reload(&mut self, r: Result<Settings, ConfigError>) {
+        match r {
+            Ok(new) => self.on_settings_loaded(new),
+            Err(e) => {
+                self.show_notice(notice::settings_not_applied(&e));
+                self.config_error = Some(e.to_string());
             }
         }
     }

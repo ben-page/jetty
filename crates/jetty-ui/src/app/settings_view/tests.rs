@@ -611,6 +611,142 @@ fn save_writes_the_draft_and_closes_on_ok() {
     assert_eq!(app.tab_style, TabStyle::Scroll, "keeps the preview");
 }
 
+/// Waits (at most ten seconds) for the writer's reply to the Save in
+/// progress, and hands it back to the dialog for its next frame to read.
+fn await_reply(app: &mut ClientApp) {
+    let d = the_dialog(app);
+    let rx = d.saving.take().expect("a Save in progress");
+    let reply = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the writer replies");
+    let (tx, relay) = std::sync::mpsc::channel();
+    tx.send(reply).expect("the relay holds the receiver");
+    d.saving = Some(relay);
+}
+
+/// What `logic` and then `ui` do with the settings in one frame: the
+/// watcher's reloads, then the dialog (its Save reply); then the prefs a
+/// change sends (in the next frame's `logic`).
+fn settings_frame(app: &mut ClientApp) {
+    app.sync_settings_and_focus();
+    app.show_dialog(big(), 1, Vec::new());
+    app.sync_prefs();
+}
+
+/// A window mode other than `s`'s, as the file spells it.
+fn other_window_mode(s: &Settings) -> &'static str {
+    if s.workspaces.window_mode == jetty_config::WindowMode::Switcher {
+        "window"
+    } else {
+        "switcher"
+    }
+}
+
+/// Whether the renderer has nothing to redo.
+fn no_render_changes(r: &crate::app::RenderChanges) -> bool {
+    !(r.colors || r.font || r.emoji || r.cursor || r.opacity || r.ligatures)
+}
+
+#[test]
+fn save_applies_the_written_settings_without_a_watcher() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, path) = saving_app(dir.path(), None);
+    app.set_conn_state(crate::ConnState::Ready);
+    app.sync_prefs();
+    app.take_sent();
+    let new_terminal = entry("new_terminal").expect("entry");
+    let window_mode = entry("workspaces.window_mode").expect("entry");
+    assert!(!new_terminal.previews && !window_mode.previews);
+    let mode = other_window_mode(&app.settings);
+    // Two settings that do not preview, and one that does.
+    set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+    set(
+        &mut app,
+        "workspaces.window_mode",
+        SettingValue::Str(mode.into()),
+    );
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    app.preview_settings();
+    assert_ne!(
+        new_terminal.read(&app.settings),
+        SettingValue::Str("window".into())
+    );
+    // Save as its button does, with no frame after it that could take the
+    // reply before the test holds it.
+    app.save_settings();
+    await_reply(&mut app);
+    settings_frame(&mut app);
+    assert!(!app.dialog.is_open(), "closes on the writer's reply");
+    let file = jetty_config::load(&path).expect("the file reads");
+    assert_eq!(
+        new_terminal.read(&app.settings),
+        SettingValue::Str("window".into())
+    );
+    assert_eq!(
+        window_mode.read(&app.settings),
+        SettingValue::Str(mode.into())
+    );
+    assert_eq!(app.settings, file, "the window shows what was written");
+    assert_eq!(app.tab_style, TabStyle::Scroll);
+    let prefs: Vec<_> = app
+        .take_sent()
+        .into_iter()
+        .filter(|m| matches!(m, ClientMsg::SetPrefs(_)))
+        .collect();
+    assert_eq!(
+        prefs,
+        [ClientMsg::SetPrefs(prefs_of(&file))],
+        "the saved prefs, once"
+    );
+    // The watcher's reload of the same file, after the reply, changes
+    // nothing that matters: no redraw work, no second SetPrefs.
+    app.render_changes = crate::app::RenderChanges::default();
+    app.reload_file(file.clone());
+    settings_frame(&mut app);
+    assert_eq!(app.settings, file);
+    assert!(no_render_changes(&app.render_changes));
+    assert_eq!(app.take_sent(), [] as [ClientMsg; 0], "no second SetPrefs");
+    // Reopening the dialog shows the saved values.
+    open(&mut app);
+    assert_eq!(
+        new_terminal.read(the_dialog(&mut app).draft.base()),
+        SettingValue::Str("window".into())
+    );
+    assert!(!the_dialog(&mut app).draft.is_dirty());
+}
+
+#[test]
+fn an_older_reload_around_a_save_ends_on_the_saved_settings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, path) = saving_app(dir.path(), None);
+    let before = app.settings.clone();
+    let new_terminal = entry("new_terminal").expect("entry");
+    set(&mut app, "new_terminal", SettingValue::Str("window".into()));
+    // Save as its button does, with no frame after it that could take the
+    // reply before the test holds it.
+    app.save_settings();
+    await_reply(&mut app);
+    // The watcher read the file before the Save wrote it, and its reload
+    // arrives in the reply's frame: `logic` applies it first, so the reply
+    // wins.
+    app.reload_file(before.clone());
+    settings_frame(&mut app);
+    assert!(!app.dialog.is_open());
+    let file = jetty_config::load(&path).expect("the file reads");
+    assert_eq!(app.settings, file);
+    // Arriving in a later frame it is applied, as any reload is; the
+    // watcher's reload of the Save's own write follows it and wins.
+    app.reload_file(before.clone());
+    settings_frame(&mut app);
+    assert_eq!(app.settings, before);
+    app.reload_file(file.clone());
+    settings_frame(&mut app);
+    assert_eq!(
+        new_terminal.read(&app.settings),
+        SettingValue::Str("window".into())
+    );
+}
+
 #[test]
 fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     let mut app = ClientApp::for_test();
@@ -625,10 +761,41 @@ fn a_pending_save_keeps_the_dialog_open_and_disables_save() {
     assert!(app.dialog.is_open());
     assert!(the_dialog(&mut app).saving.is_some());
     assert!(the_dialog(&mut app).error.is_none());
-    tx.send(Ok(())).expect("send");
+    let mut saved = app.settings.clone();
+    saved.tabs.style = TabStyle::Scroll;
+    tx.send(Ok(Ok(saved))).expect("send");
     app.show_dialog(big(), 1, Vec::new());
     assert!(!app.dialog.is_open(), "closes on Ok");
-    assert_eq!(app.tab_style, app.settings.tabs.style);
+    assert_eq!(
+        app.tab_style,
+        TabStyle::Scroll,
+        "the file read back applies"
+    );
+}
+
+#[test]
+fn a_saved_file_that_does_not_read_back_shows_the_error() {
+    let mut app = ClientApp::for_test();
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    the_dialog(&mut app).saving = Some(rx);
+    let error = jetty_config::ConfigError::Invalid {
+        path: PathBuf::from("/x/config.toml"),
+        message: "changed under us".into(),
+    };
+    let text = error.to_string();
+    tx.send(Ok(Err(error))).expect("send");
+    app.show_dialog(big(), 1, Vec::new());
+    // The write succeeded, so the dialog closes; the read back failed as a
+    // reload would, so it is shown as one.
+    assert!(!app.dialog.is_open());
+    assert_eq!(app.config_error.as_deref(), Some(text.as_str()));
+    let notice = app.notice.as_ref().map(|(n, _)| n.clone());
+    assert_eq!(
+        notice,
+        Some(super::super::notice::settings_not_applied(&text))
+    );
 }
 
 #[test]

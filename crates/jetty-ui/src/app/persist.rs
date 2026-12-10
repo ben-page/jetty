@@ -4,6 +4,8 @@
 //! written [`SAVE_DELAY`] after the last one, so a burst of changes writes
 //! once. The watcher reloads the file after our write and applies the values
 //! the UI already shows; a reload never calls `save`, so there is no loop.
+//! The settings dialog's Save does not wait for the watcher: its reply
+//! carries the file as read back after the write.
 
 use std::io;
 use std::mem::discriminant;
@@ -15,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use jetty_config::{
-    ConfigError, SettingChange, SettingEdit, Settings, write_setting, write_settings,
+    ConfigError, SettingChange, SettingEdit, Settings, load, write_setting, write_settings,
 };
 
 /// How long after the last change the file is written.
@@ -61,12 +63,16 @@ pub(super) fn held_during_drag(s: PendingSetting, queued: bool, dragging: bool) 
     queued || (dragging && s == PendingSetting::ActivityPanelWidth)
 }
 
+/// The answer to a Save: the write's outcome and, after a good write, the
+/// file read back, which can fail on its own like any reload.
+pub(super) type SaveReply = Result<Result<Settings, ConfigError>, ConfigError>;
+
 /// What the writer thread is asked to do.
 enum Job {
     /// A menu choice, written after [`SAVE_DELAY`] with the others.
     Change(SettingChange),
-    /// The settings dialog's Save: written at once, then answered.
-    Batch(Vec<SettingEdit>, mpsc::Sender<Result<(), ConfigError>>),
+    /// The settings dialog's Save: written at once, read back, then answered.
+    Batch(Vec<SettingEdit>, mpsc::Sender<SaveReply>),
 }
 
 /// Writes setting changes to the config file on its own thread.
@@ -128,7 +134,9 @@ impl SettingsWriter {
                         done.counter(change).fetch_sub(1, Ordering::AcqRel);
                     }
                     if let Some((edits, reply)) = batch {
-                        let result = write_settings(&path, &edits);
+                        // Read back here, not on the UI thread, so the
+                        // window applies what was written without a watcher.
+                        let result = write_settings(&path, &edits).map(|()| load(&path));
                         if let Err(e) = &result {
                             tracing::warn!(error = %e, "settings not saved");
                         }
@@ -160,12 +168,10 @@ impl SettingsWriter {
     }
 
     /// Queues `edits` as one write, after the changes already queued and
-    /// without the save delay. The receiver gets the outcome once; if the
-    /// writer thread is gone it gets a disconnect instead.
-    pub(super) fn save_batch(
-        &self,
-        edits: Vec<SettingEdit>,
-    ) -> mpsc::Receiver<Result<(), ConfigError>> {
+    /// without the save delay. The receiver gets the outcome once, with the
+    /// file read back after a good write; if the writer thread is gone it
+    /// gets a disconnect instead.
+    pub(super) fn save_batch(&self, edits: Vec<SettingEdit>) -> mpsc::Receiver<SaveReply> {
         let (reply, rx) = mpsc::channel();
         if let Some(tx) = &self.tx {
             // A failed send drops the reply sender, which is the disconnect.
@@ -352,11 +358,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let w = SettingsWriter::start(path.clone(), egui::Context::default()).expect("start");
+        std::fs::write(&path, "[tabs]\nstyle = \"scroll\"\n").expect("seed");
         let rx = w.save_batch(vec![font_edit()]);
         let reply = rx.recv_timeout(Duration::from_secs(10)).expect("a reply");
-        assert!(reply.is_ok(), "{reply:?}");
         let text = std::fs::read_to_string(&path).expect("written");
         assert!(text.contains("size_px = 16"), "{text}");
+        // The reply carries the whole file as read back after the write.
+        let Ok(Ok(settings)) = reply else {
+            panic!("the file read back: {reply:?}");
+        };
+        assert_eq!(settings.font.size_px.to_bits(), 16.0f32.to_bits());
+        assert_eq!(
+            settings.tabs.style,
+            TabStyle::Scroll,
+            "the rest of the file"
+        );
+        assert_eq!(settings, jetty_config::load(&path).expect("the file reads"));
     }
 
     #[test]
