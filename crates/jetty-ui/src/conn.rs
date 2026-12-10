@@ -176,6 +176,11 @@ impl Shared {
         }
     }
 
+    /// Whether the connection can still carry messages.
+    fn live(&self) -> bool {
+        matches!(*lock(&self.state), ConnState::Connecting | ConnState::Ready)
+    }
+
     fn proto(&self) -> Option<u32> {
         Some(self.proto.load(Ordering::SeqCst)).filter(|&p| p != 0)
     }
@@ -286,10 +291,10 @@ impl<T: Transport> Connection<T> {
                 .spawn(move || read_loop(&*t, &s, &in_tx, &r, &trace))?;
         }
         {
-            let t = Arc::clone(&transport);
+            let (t, s) = (Arc::clone(&transport), Arc::clone(&shared));
             thread::Builder::new()
                 .name("jetty-conn-write".into())
-                .spawn(move || write_loop(&*t, &out_rx))?;
+                .spawn(move || write_loop(&*t, &s, &out_rx))?;
         }
         Ok(Self {
             transport,
@@ -320,10 +325,12 @@ impl<T: Transport> Connection<T> {
         lock(&self.shared.state).clone()
     }
 
-    /// Queues `msg` for the server. Never blocks; after the connection ended
-    /// the message is dropped.
+    /// Queues `msg` for the server. Never blocks; unless the connection is
+    /// connecting or ready the message is dropped.
     pub fn send(&self, msg: ClientMsg) {
-        let _ = self.out.send(msg);
+        if self.shared.live() {
+            let _ = self.out.send(msg);
+        }
     }
 
     /// Stops the server this connection reached (used when it is an older,
@@ -367,7 +374,20 @@ enum Next {
     Stop,
 }
 
+/// Reads until the connection ends, however it ends, then closes the
+/// transport: the writer stops, and nothing is sent to a dead connection.
 fn read_loop<T: Transport>(
+    t: &T,
+    shared: &Shared,
+    incoming: &Sender<ServerMsg>,
+    repaint: &Repaint,
+    trace: &FrameStamps,
+) {
+    read_until_end(t, shared, incoming, repaint, trace);
+    t.close();
+}
+
+fn read_until_end<T: Transport>(
     t: &T,
     shared: &Shared,
     incoming: &Sender<ServerMsg>,
@@ -464,9 +484,14 @@ fn handle(
 /// `Incompatible` just before hanging up, and only the reader, which drains
 /// those buffered messages and then sees end of stream, can tell. It does
 /// not close the transport either, so the reader keeps what is buffered.
-/// Returning drops the queue's receiver: later sends are discarded.
-fn write_loop<T: Transport>(t: &T, outgoing: &Receiver<ClientMsg>) {
+/// It stops once the connection is no longer connecting or ready (the reader
+/// ended): queued messages are not written. Returning drops the queue's
+/// receiver: later sends are discarded.
+fn write_loop<T: Transport>(t: &T, shared: &Shared, outgoing: &Receiver<ClientMsg>) {
     for msg in outgoing {
+        if !shared.live() {
+            return;
+        }
         if let Err(e) = t.send(&msg) {
             tracing::debug!(error = %e, "connection write failed");
             return;
@@ -697,6 +722,8 @@ mod tests {
         send_fails: bool,
         /// Wait this long before each receive.
         recv_delay: Duration,
+        /// How many times `close` was called.
+        closes: AtomicUsize,
     }
 
     impl Fake {
@@ -708,6 +735,7 @@ mod tests {
                 send_delay: Duration::ZERO,
                 send_fails: false,
                 recv_delay: Duration::ZERO,
+                closes: AtomicUsize::new(0),
             };
             (fake, sent)
         }
@@ -731,6 +759,10 @@ mod tests {
                 Ok(None)
             })
         }
+
+        fn close(&self) {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// A fake the test keeps a handle on, to see when the threads let go.
@@ -742,6 +774,9 @@ mod tests {
         }
         fn recv_timeout(&self, d: Duration) -> io::Result<Option<ServerMsg>> {
             self.0.recv_timeout(d)
+        }
+        fn close(&self) {
+            self.0.close();
         }
     }
 
@@ -1115,6 +1150,61 @@ mod tests {
         wait_for(&c, "ServerGone", |s| *s == ConnState::ServerGone);
         // Nothing from or after the invalid message reaches the UI.
         assert_eq!(c.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_bad_message_closes_the_transport_and_ends_sends() {
+        let mut bad = jetty_protocol::TermUpdate::default();
+        bad.cols = 0;
+        bad.rows = 24;
+        let unsupported = ServerMsg::Welcome {
+            proto: u32::MAX,
+            server_version: "9".into(),
+        };
+        let decode_error = || Err(io::Error::new(io::ErrorKind::InvalidData, "undecodable"));
+        let cases: Vec<(&str, io::Result<Option<ServerMsg>>)> = vec![
+            ("invalid message", Ok(Some(ServerMsg::TermUpdate(bad)))),
+            ("unsupported welcome", Ok(Some(unsupported))),
+            ("decode error", decode_error()),
+        ];
+        for (what, ending) in cases {
+            // `Hello` and `Attach` are queued when the reader ends.
+            let (mut fake, _) = Fake::new(vec![ending]);
+            fake.send_delay = Duration::from_millis(100);
+            let fake = Arc::new(fake);
+            let c = Connection::new(
+                Shared2(Arc::clone(&fake)),
+                AttachTo::Default,
+                None,
+                no_repaint(),
+            )
+            .unwrap();
+            wait_for(&c, what, |s| {
+                !matches!(s, ConnState::Connecting | ConnState::Ready)
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            // Both threads let go of the transport (what remains is this
+            // handle and the connection's own): the writer stopped too.
+            while Arc::strong_count(&fake) > 2 {
+                assert!(Instant::now() < deadline, "{what}: threads still run");
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(
+                fake.closes.load(Ordering::SeqCst),
+                1,
+                "{what}: the reader closes the transport"
+            );
+            c.send(ClientMsg::Pace { refresh_hz: 60.0 });
+            // `Hello` may have been written before the reader ended; the
+            // queued `Attach` and the later `Pace` must not be.
+            assert!(
+                lock(&fake.sent)
+                    .iter()
+                    .all(|m| matches!(m, ClientMsg::Hello { .. })),
+                "{what}: nothing after the end is written; sent {:?}",
+                lock(&fake.sent)
+            );
+        }
     }
 
     #[test]
