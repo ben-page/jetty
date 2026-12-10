@@ -124,9 +124,11 @@ impl StatusBoard {
     /// `Output`, however much arrived, and the foreground becomes
     /// `ForegroundShell`. A program in the foreground is reported on every
     /// sample, because a command's start mark can reach the router after the
-    /// poll first saw its program (D15); the shell only on its return, so a
-    /// status printed at the prompt is not dropped by the next poll. True
-    /// when `t`'s status, message or title changed.
+    /// poll first saw its program (D15); the shell only on its return, so the
+    /// poll alone does not drop a status printed at the prompt. With shell
+    /// integration the next prompt mark does end such a record, as the shell's
+    /// return does (`StatusEngine`). True when `t`'s status, message or title
+    /// changed.
     pub(crate) fn sample(
         &mut self,
         t: TerminalId,
