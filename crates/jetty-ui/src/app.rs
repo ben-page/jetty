@@ -25,7 +25,7 @@
 //! from the keyboard), `commands` (menu and palette
 //! commands), `dialogs` (the modal dialogs), `dialog_slot` (the one owner
 //! of opening and closing them), `dialog_frame` (the frame they share), `help` (the Help menu's dialogs), `persist`
-//! (saving settings), `view_settings` (font size, tab style, tab position, saving the font
+//! (saving settings), `client_state` (saving the scratch height and the Overview layout), `view_settings` (font size, tab style, tab position, saving the font
 //! size), `pointer` (mouse and wheel), `drags`
 //! (separator and activity panel edge drags), `view` (chrome and
 //! panes), `scratch` (the drop-down scratch terminal), `windows` (opening
@@ -44,6 +44,7 @@
 
 mod activity_view;
 mod banner;
+mod client_state;
 mod commands;
 mod dialog_frame;
 mod dialog_slot;

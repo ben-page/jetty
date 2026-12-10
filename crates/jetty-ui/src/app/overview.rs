@@ -37,9 +37,10 @@ fn is_escape(ev: &egui::Event) -> bool {
 }
 
 impl ClientApp {
-    /// Opens the overlay for `request` with the grouping, filter and search
-    /// it had when last closed; already open, a Quit and End Everything
-    /// request raises its list there.
+    /// Opens the overlay for `request` with the remembered layout (grouping
+    /// and folds, shared by every window) and the filter and search it had
+    /// when last closed in this window; already open, a Quit and End
+    /// Everything request raises its list there.
     pub(super) fn open_overview(&mut self, request: OverviewRequest) {
         if let Some(ov) = &mut self.overview {
             ov.request(request);
@@ -53,6 +54,7 @@ impl ClientApp {
             ov.set_home(self.home.clone());
             ov.set_homes(self.workspace_list());
             ov.set_window_mode(self.settings.workspaces.window_mode);
+            ov.set_layout(self.client_state.overview);
             self.overview = Some(ov);
         }
         self.refresh_overview();
@@ -327,9 +329,23 @@ impl ClientApp {
         self.refresh_overview();
     }
 
+    /// Saves the open overlay's layout when the user changed it (the
+    /// grouping or a Quiet or Recently closed fold), so the next window opens
+    /// with it.
+    fn remember_overview_layout(&mut self) {
+        let Some(layout) = self.overview.as_ref().map(OverviewState::layout) else {
+            return;
+        };
+        if layout != self.client_state.overview {
+            self.client_state.overview = layout;
+            self.save_client_state(move |s| s.overview = layout);
+        }
+    }
+
     /// Carries out the overlay's effects, then shows its dialog when no
     /// other dialog is open.
     fn overview_effects(&mut self) {
+        self.remember_overview_layout();
         let effects = self
             .overview
             .as_mut()

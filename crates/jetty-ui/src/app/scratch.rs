@@ -1,11 +1,8 @@
 //! The drop-down scratch terminal in the window: its place in the pane
 //! geometry, which terminal the keyboard drives, click focus, drawing (an
 //! opaque fill, the grid, the bottom edge), dragging the bottom edge to
-//! resize it, saving the new height off the UI thread, and promoting the
+//! resize it, saving the new height (`client_state`), and promoting the
 //! scratch terminal or a split pane to a tab.
-
-use std::sync::Arc;
-use std::thread;
 
 use egui::{CornerRadius, Pos2, Rect, Stroke, Ui, pos2};
 use jetty_core::{ClientState, ClientStateStore, NewerOnce};
@@ -40,12 +37,12 @@ pub(super) fn selection_survives_scratch(sel_term: TerminalId, ws: &WorkspaceVie
 }
 
 /// Saves `state`; a refusal is logged, the first one to a newer file at `warn`, later ones at `debug`.
-fn save_logged(store: &dyn ClientStateStore, newer: &NewerOnce, state: ClientState) {
+pub(super) fn save_logged(store: &dyn ClientStateStore, newer: &NewerOnce, state: ClientState) {
     if let Err(e) = store.save(&state) {
         if newer.is_first(&e) {
-            tracing::warn!(error = %e, "could not save the scratch terminal height");
+            tracing::warn!(error = %e, "could not save the client state");
         } else {
-            tracing::debug!(error = %e, "could not save the scratch terminal height");
+            tracing::debug!(error = %e, "could not save the client state");
         }
     }
 }
@@ -149,23 +146,8 @@ impl ClientApp {
         if let Some(start) = self.scratch.edge_drag.take()
             && (start - self.client_state.scratch_height).abs() > f32::EPSILON
         {
-            self.save_client_state();
-        }
-    }
-
-    /// Saves the client state on a short-lived thread (the UI never touches
-    /// the filesystem or waits on it).
-    fn save_client_state(&self) {
-        let store = Arc::clone(&self.client_state_store);
-        let newer = Arc::clone(&self.client_state_newer);
-        let state = self.client_state;
-        let spawned = thread::Builder::new()
-            .name("jetty-save-state".into())
-            .spawn(move || {
-                save_logged(&*store, &newer, state);
-            });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "could not save the scratch terminal height");
+            let height = self.client_state.scratch_height;
+            self.save_client_state(move |s| *s = s.with_scratch_height(height));
         }
     }
 
@@ -208,7 +190,7 @@ mod tests {
     use super::*;
     use jetty_core::StoreError;
     use jetty_protocol::{LayoutNode, TabView};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// Refuses every save as a newer file refuses it.
     struct NewerStore;

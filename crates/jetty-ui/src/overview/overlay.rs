@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use egui::Pos2;
 use jetty_config::{Action, Chord, WindowMode};
+use jetty_core::OverviewLayout;
 use jetty_protocol::{
     AttachTo, ClientMsg, OverviewRequest, OverviewView, SessionId, SessionView, StatusView,
     TermUpdate, TerminalId, TerminalView, WorkspaceId, WorkspaceSummary,
@@ -733,6 +734,24 @@ impl OverviewState {
     /// overlay is closed.
     pub(crate) fn list_options(&self) -> ListOptions {
         self.list.clone()
+    }
+
+    /// The layout every window opens with: the grouping and the Quiet and
+    /// Recently closed folds (the Show filter and the search stay with this
+    /// window, see [`OverviewLayout`]).
+    pub(crate) fn layout(&self) -> OverviewLayout {
+        OverviewLayout {
+            group: self.list.group.into(),
+            quiet_folded: self.collapsed.quiet(),
+            closed_folded: self.collapsed.closed(),
+        }
+    }
+
+    /// Takes the remembered `layout`, as it opens.
+    pub(crate) fn set_layout(&mut self, layout: OverviewLayout) {
+        self.set_group(layout.group.into());
+        self.collapsed = Collapsed::with_folds(layout.quiet_folded, layout.closed_folded);
+        self.stale = true;
     }
 
     /// Groups the list by `g`. The filter is kept for the workspace view;

@@ -7,17 +7,53 @@ pub const MIN_SCRATCH_HEIGHT: f32 = 0.15;
 /// The largest scratch terminal height, as a fraction of the pane area.
 pub const MAX_SCRATCH_HEIGHT: f32 = 0.90;
 
+/// How the Overview groups its list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverviewGrouping {
+    /// Under a heading per status (the default).
+    #[default]
+    Status,
+    /// Under a section per workspace.
+    Workspace,
+}
+
+/// The Overview's layout every window opens with: its grouping and the
+/// Quiet and Recently closed folds. Never its Show filter or search: kept,
+/// either would hide a Needs-you row on the next opening without saying so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverviewLayout {
+    /// How the list is grouped.
+    pub group: OverviewGrouping,
+    /// The status view's Quiet heading is folded (the default).
+    pub quiet_folded: bool,
+    /// The workspace view's Recently closed is folded.
+    pub closed_folded: bool,
+}
+
+impl Default for OverviewLayout {
+    fn default() -> Self {
+        Self {
+            group: OverviewGrouping::Status,
+            quiet_folded: true,
+            closed_folded: false,
+        }
+    }
+}
+
 /// Client preferences remembered across launches (not settings: the user never edits them).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClientState {
     /// The scratch terminal's height as a fraction of the pane area.
     pub scratch_height: f32,
+    /// The Overview's layout.
+    pub overview: OverviewLayout,
 }
 
 impl Default for ClientState {
     fn default() -> Self {
         Self {
             scratch_height: DEFAULT_SCRATCH_HEIGHT,
+            overview: OverviewLayout::default(),
         }
     }
 }
@@ -31,7 +67,10 @@ impl ClientState {
         } else {
             DEFAULT_SCRATCH_HEIGHT
         };
-        Self { scratch_height }
+        Self {
+            scratch_height,
+            ..self
+        }
     }
 }
 

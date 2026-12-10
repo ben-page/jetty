@@ -809,3 +809,47 @@ fn resize_mode_ends_when_the_overview_opens() {
     app.key_frame(Vec::new());
     assert!(app.resize_mode.is_none(), "after the Overview closes");
 }
+
+#[test]
+fn the_overview_opens_with_the_remembered_grouping_and_folds() {
+    let mut app = ClientApp::for_test();
+    app.client_state.overview = jetty_core::OverviewLayout {
+        group: jetty_core::OverviewGrouping::Workspace,
+        quiet_folded: false,
+        closed_folded: true,
+    };
+    app.show(split(SplitDir::Right, term(1), term(2)));
+    app.open_overview(OverviewRequest::Show);
+    let ov = app.overview.as_ref().expect("open");
+    assert_eq!(ov.list_options().group, GroupBy::Workspace);
+    assert_eq!(ov.layout(), app.client_state.overview);
+}
+
+#[test]
+fn a_grouping_or_fold_change_is_remembered_but_not_the_filter_or_search() {
+    let mut app = with_overview();
+    if let Some(ov) = app.overview.as_mut() {
+        ov.set_group(GroupBy::Workspace);
+        ov.toggle_closed();
+    }
+    app.overview_frame(&[], |_| {});
+    let remembered = app.client_state.overview;
+    assert_eq!(remembered.group, jetty_core::OverviewGrouping::Workspace);
+    assert!(remembered.closed_folded);
+    assert!(remembered.quiet_folded, "untouched");
+    // Show and the search stay with this window.
+    if let Some(ov) = app.overview.as_mut() {
+        ov.set_filter(crate::overview::StateFilter::Only(StatusView::Failed));
+    }
+    app.overview_frame(&[], |_| {});
+    assert_eq!(app.client_state.overview, remembered);
+    // A window opened next (a fresh app with this state) starts unfiltered.
+    let mut next = ClientApp::for_test();
+    next.client_state = app.client_state;
+    next.show(split(SplitDir::Right, term(1), term(2)));
+    next.open_overview(OverviewRequest::Show);
+    let opts = next.overview.as_ref().expect("open").list_options();
+    assert_eq!(opts.group, GroupBy::Workspace);
+    assert_eq!(opts.filter, crate::overview::StateFilter::All);
+    assert_eq!(opts.query, "");
+}

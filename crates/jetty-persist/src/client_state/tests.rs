@@ -91,3 +91,33 @@ fn load_removes_stale_temp_files() {
     store.load().unwrap();
     assert!(!stale.exists());
 }
+
+#[test]
+fn the_overview_layout_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = JsonClientStateStore::new(dir.path());
+    let state = ClientState {
+        overview: jetty_core::OverviewLayout {
+            group: jetty_core::OverviewGrouping::Workspace,
+            quiet_folded: false,
+            closed_folded: true,
+        },
+        ..ClientState::default()
+    };
+    store.save(&state).unwrap();
+    assert_eq!(store.load().unwrap(), state);
+}
+
+#[test]
+fn a_file_from_before_the_overview_layout_loads_its_default() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("client-state.json"),
+        r#"{"version": 1, "scratch_height": 0.5}"#,
+    )
+    .unwrap();
+    let store = JsonClientStateStore::new(dir.path());
+    let loaded = store.load().unwrap();
+    assert!((loaded.scratch_height - 0.5).abs() < f32::EPSILON);
+    assert_eq!(loaded.overview, jetty_core::OverviewLayout::default());
+}

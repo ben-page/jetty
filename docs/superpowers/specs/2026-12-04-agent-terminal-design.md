@@ -256,7 +256,9 @@ how to run it: `docs/rules/process/releasing.md`.
   - **Group by Status** is the default: one heading per status in loudness order, idle terminals under a folded
     **Quiet**; scratch terminals are listed too, as the Needs-you badge counts them. **Group by Workspace** shows each workspace as a card (its header: name, repo and branch, where it is
     shown) with its terminals sub-grouped by worktree, and Recently closed. **Show** filters the workspace view to one
-    status; **Clear all** marks every Done, Failed and New output terminal seen (`MarkAllSeen`).
+    status; **Clear all** marks every Done, Failed and New output terminal seen (`MarkAllSeen`). The grouping and the
+    Quiet and Recently closed folds are remembered across windows and restarts (client state); Show and the search
+    are per window, so a stale filter never hides a Needs-you row.
   - A single click selects a row and previews it, and never switches or raises anything; a double click or Enter
     opens it. A terminal row's **Move to New Window** (Shift+Enter) moves only that terminal, not its tab, into a new
     workspace with its own window (`MoveTerminalToNewWindow`, protocol 21), as Konsole, kitty, WezTerm and iTerm2 do;

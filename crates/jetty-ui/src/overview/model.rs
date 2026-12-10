@@ -7,6 +7,8 @@ use jetty_protocol::{
     SessionView, StatusView, TabId, TerminalId, WindowId, WorkspaceId,
 };
 
+use jetty_core::OverviewGrouping;
+
 use crate::context::branch_label;
 
 /// The title the scratch terminal's row carries.
@@ -43,6 +45,24 @@ pub enum GroupBy {
     Status,
     /// Under a section per workspace.
     Workspace,
+}
+
+impl From<OverviewGrouping> for GroupBy {
+    fn from(g: OverviewGrouping) -> Self {
+        match g {
+            OverviewGrouping::Status => Self::Status,
+            OverviewGrouping::Workspace => Self::Workspace,
+        }
+    }
+}
+
+impl From<GroupBy> for OverviewGrouping {
+    fn from(g: GroupBy) -> Self {
+        match g {
+            GroupBy::Status => Self::Status,
+            GroupBy::Workspace => Self::Workspace,
+        }
+    }
 }
 
 /// How the list is cut: its grouping, status filter and search query.
@@ -198,6 +218,16 @@ impl Default for Collapsed {
 }
 
 impl Collapsed {
+    /// Nothing folded but Quiet if `quiet` and Recently closed if `closed`.
+    #[must_use]
+    pub fn with_folds(quiet: bool, closed: bool) -> Self {
+        Self {
+            workspaces: HashSet::new(),
+            closed,
+            quiet,
+        }
+    }
+
     /// Folds workspace `id` if open, opens it if folded.
     pub fn toggle_workspace(&mut self, id: WorkspaceId) {
         if !self.workspaces.remove(&id) {

@@ -29,7 +29,8 @@ pub use agent::{
     MAX_HOOK_PAYLOAD, MonitorContext,
 };
 pub use client_state::{
-    ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
+    ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT, OverviewGrouping,
+    OverviewLayout,
 };
 pub use command::{
     CommandEvent, CommandPhase, CommandRun, CommandState, FinishedCommand, MAX_COMMAND_LEN,

@@ -18,7 +18,9 @@ tray, so everything below is reachable without one.
 - The button is drawn pressed while the Overview is open. A window that shows only the Overview has no button, and a
   window too narrow to fit it beside the menus hides it.
 - **The toolbar** at the top holds the search box, **Group by** (Status or Workspace) and, in the workspace view,
-  **Show**. The grouping, Show and the search last while the window is open; a new window starts grouped by Status.
+  **Show**. The grouping and whether Quiet and Recently closed are folded are remembered for every window, also after
+  a restart (in `client-state.json` under `~/.local/state/jetty`). Show and the search last only while the window is
+  open, so a filter left on never hides a terminal that needs you the next time.
 - **Search** (Ctrl+F, or click the box) matches a terminal's title, workspace, folder and branch, case ignored, and a
   Recently closed session's title (Recently closed is in the workspace view only). It also finds sessions in folded
   sections. Outside the preview, Escape clears a search; with none, it closes the Overview. With the keyboard in the
