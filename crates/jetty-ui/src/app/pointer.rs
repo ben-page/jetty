@@ -352,7 +352,7 @@ impl ClientApp {
             if let Some(cell) = self.cell(term, pos) {
                 let head = self.pos_of(term, cell);
                 if let (Some(sel), Some(head)) = (&mut self.selection, head) {
-                    sel.head = head;
+                    sel.drag_to(head);
                 }
             }
             return;

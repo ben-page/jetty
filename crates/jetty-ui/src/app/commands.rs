@@ -295,6 +295,7 @@ impl ClientApp {
             anchor: v.oldest,
             head: Pos::new(last.screen, last.line, u32::MAX),
             kind: SelKind::Line,
+            word: None,
         });
         if let Some(sel) = self.selection.clone() {
             self.request_text(&sel, CopyTarget::Primary);

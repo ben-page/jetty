@@ -832,6 +832,119 @@ fn a_triple_click_on_a_partly_evicted_line_starts_at_oldest() {
     assert!(ranges[0].start >= oldest, "{:?}", ranges[0]);
 }
 
+/// The centre of terminal 1's cell (`col`, `row`).
+fn cell_point(app: &ClientApp, col: u16, row: u16) -> egui::Pos2 {
+    let (w, h) = super::test_support::CELL_PX;
+    app.pane_rects(term(1)).0.min
+        + egui::vec2((f32::from(col) + 0.5) * w, (f32::from(row) + 0.5) * h)
+}
+
+/// Double-clicks terminal 1's cell (`col`, 0) and leaves the button down:
+/// the id of the word-span request it sent.
+fn double_click_held(app: &mut ClientApp, col: u16) -> u32 {
+    let p = cell_point(app, col, 0);
+    app.take_sent();
+    for pressed in [true, false, true] {
+        // Inside the multi-click window.
+        app.feed_after(
+            0.1,
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    let requests: Vec<u32> = app
+        .take_sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::Span { request, .. } => Some(request),
+            _ => None,
+        })
+        .collect();
+    match requests.as_slice() {
+        [request] => *request,
+        _ => panic!("one word-span request, got {requests:?}"),
+    }
+}
+
+/// The server's answer to word-span `request` in terminal 1: the word on
+/// row 0 from `start` to `end`, both included.
+fn word_span(request: u32, start: u32, end: u32) -> jetty_protocol::ServerMsg {
+    use jetty_protocol::{Pos, PosRange, ScreenView};
+    jetty_protocol::ServerMsg::Span {
+        term: term(1),
+        request,
+        range: Some(PosRange::new(
+            Pos::new(ScreenView::Primary, 0, start),
+            Pos::new(ScreenView::Primary, 0, end),
+        )),
+    }
+}
+
+/// Terminal 1's selected span, as offsets on row 0.
+fn selected_offsets(app: &ClientApp) -> (u32, u32) {
+    let range = app.selection.as_ref().expect("a selection").range();
+    assert_eq!((range.start.line, range.end.line), (0, 0), "{range:?}");
+    (range.start.offset, range.end.offset)
+}
+
+#[test]
+fn a_drag_left_from_a_double_clicked_word_keeps_the_word() {
+    let mut app = stacked_with_panel();
+    app.set_conn_state(crate::ConnState::Ready);
+    // The word is columns 4 to 10; the double-click is on column 6.
+    let request = double_click_held(&mut app, 6);
+    app.deliver(word_span(request, 4, 10));
+    assert_eq!(selected_offsets(&app), (4, 10), "the word");
+    app.move_to(cell_point(&app, 1, 0));
+    assert_eq!(
+        selected_offsets(&app),
+        (1, 10),
+        "left: head to the word's end"
+    );
+    // Back across the word: the word's start to the head.
+    app.move_to(cell_point(&app, 14, 0));
+    assert_eq!(
+        selected_offsets(&app),
+        (4, 14),
+        "right: word's start to head"
+    );
+    // Back inside the word: the word alone.
+    app.move_to(cell_point(&app, 8, 0));
+    assert_eq!(selected_offsets(&app), (4, 10), "inside: the word");
+    app.move_to(cell_point(&app, 2, 0));
+    assert_eq!(selected_offsets(&app), (2, 10), "left again");
+}
+
+#[test]
+fn a_drag_before_the_word_span_arrives_keeps_the_word() {
+    use jetty_protocol::{Pos, PosRange, ScreenView};
+    let mut app = stacked_with_panel();
+    app.set_conn_state(crate::ConnState::Ready);
+    let request = double_click_held(&mut app, 6);
+    app.move_to(cell_point(&app, 1, 0));
+    app.deliver(word_span(request, 4, 10));
+    assert_eq!(selected_offsets(&app), (1, 10), "the drag's head kept");
+    app.release_at(cell_point(&app, 1, 0));
+    let ranges: Vec<PosRange> = app
+        .take_sent()
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::SelectRange { range, .. } => Some(range),
+            _ => None,
+        })
+        .collect();
+    let row0 = |offset| Pos::new(ScreenView::Primary, 0, offset);
+    assert_eq!(
+        ranges,
+        vec![PosRange::new(row0(1), row0(10))],
+        "offered once"
+    );
+}
+
 #[test]
 fn two_presses_on_one_spot_are_two_single_clicks() {
     let mut app = stacked_with_panel();

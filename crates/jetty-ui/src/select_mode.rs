@@ -227,6 +227,7 @@ impl MarkMode {
             anchor,
             head: self.cursor,
             kind: SelKind::Cell,
+            word: None,
         })
     }
 
@@ -917,6 +918,7 @@ mod tests {
             anchor: p(10, 4),
             head: p(7, 4),
             kind: crate::selection::SelKind::Cell,
+            word: None,
         };
         assert_eq!(seen(&mut m, &f), MarkOutcome::Copy(want));
     }
@@ -1083,6 +1085,7 @@ mod tests {
             anchor: p(12, 4),
             head: p(12, 5),
             kind: crate::selection::SelKind::Cell,
+            word: None,
         };
         assert_eq!(
             send(&mut m, &f, Key::Enter, NONE),

@@ -11,7 +11,9 @@ pub const WORD_CHARS: &str = "_-./~:@";
 pub enum SelKind {
     /// Cell by cell.
     Cell,
-    /// Whole words under the pointer.
+    /// From a double-click: the double-clicked word stays selected whole,
+    /// and the far end follows the pointer by cell (see
+    /// [`Selection::drag_to`]).
     Word,
     /// Whole lines.
     Line,
@@ -31,6 +33,9 @@ pub struct Selection {
     pub head: Pos,
     /// How it grows.
     pub kind: SelKind,
+    /// The double-clicked word a [`SelKind::Word`] selection keeps whole,
+    /// once the server has found it; `None` for the other kinds.
+    pub word: Option<PosRange>,
 }
 
 impl Selection {
@@ -42,7 +47,26 @@ impl Selection {
             anchor: at,
             head: at,
             kind: SelKind::Cell,
+            word: None,
         }
+    }
+
+    /// Moves the far end to `at`, the cell under a dragging pointer. A word
+    /// selection whose word is known keeps that word whole: `at` before it
+    /// selects from `at` to the word's end, after it from the word's start
+    /// to `at`, inside it just the word.
+    pub fn drag_to(&mut self, at: Pos) {
+        let Some(word) = self.word.filter(|_| self.kind == SelKind::Word) else {
+            self.head = at;
+            return;
+        };
+        (self.anchor, self.head) = if at < word.start {
+            (word.end, at)
+        } else if at > word.end {
+            (word.start, at)
+        } else {
+            (word.start, word.end)
+        };
     }
 
     /// True for a cell selection that has not moved off its anchor.
@@ -85,11 +109,13 @@ impl Selection {
         range
     }
 
-    /// Turns this into a word selection over the span the server found.
+    /// Turns this into a word selection over the span the server found. A
+    /// drag that moved the head before the span arrived keeps its head:
+    /// the selection runs from it to the word's far end.
     pub fn apply_span(&mut self, range: PosRange) {
         self.kind = SelKind::Word;
-        self.anchor = range.start;
-        self.head = range.end;
+        self.word = Some(range);
+        self.drag_to(self.head);
     }
 }
 
@@ -108,6 +134,7 @@ mod tests {
             anchor,
             head,
             kind,
+            word: None,
         }
     }
 
@@ -145,6 +172,28 @@ mod tests {
             (s.anchor, s.head, s.kind),
             (p(7, 4), p(7, 10), SelKind::Word)
         );
+    }
+
+    #[test]
+    fn a_word_drag_keeps_the_word_whole() {
+        let mut s = Selection::new(TerminalId::from(1), p(7, 6));
+        s.apply_span(PosRange::new(p(7, 4), p(7, 10)));
+        s.drag_to(p(7, 1));
+        assert_eq!(s.range(), PosRange::new(p(7, 1), p(7, 10)), "before");
+        s.drag_to(p(8, 2));
+        assert_eq!(s.range(), PosRange::new(p(7, 4), p(8, 2)), "after");
+        s.drag_to(p(7, 5));
+        assert_eq!(s.range(), PosRange::new(p(7, 4), p(7, 10)), "inside");
+    }
+
+    #[test]
+    fn a_span_after_a_drag_keeps_the_head() {
+        let mut s = Selection::new(TerminalId::from(1), p(7, 6));
+        s.kind = SelKind::Word;
+        s.drag_to(p(7, 1));
+        assert_eq!(s.range(), PosRange::new(p(7, 1), p(7, 6)), "by cell");
+        s.apply_span(PosRange::new(p(7, 4), p(7, 10)));
+        assert_eq!(s.range(), PosRange::new(p(7, 1), p(7, 10)));
     }
 
     #[test]

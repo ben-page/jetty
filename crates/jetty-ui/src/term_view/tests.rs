@@ -136,6 +136,7 @@ fn sel(anchor: Pos, head: Pos, kind: SelKind) -> Selection {
         anchor,
         head,
         kind,
+        word: None,
     }
 }
 
