@@ -361,13 +361,17 @@ impl HostThread {
             never(),
         );
         loop {
-            // With no monitor running and no program to look at again there is nothing to poll:
+            // Polls run for monitors and for programs in their recheck window, ticks for monitors
+            // and for unrecognised programs (an `exec` is looked for on ticks). With none of them
             // the thread sleeps until a command.
-            let busy = self
+            let monitors = self.terminals.values().any(|t| t.agent.is_some());
+            let rechecking = self
                 .terminals
                 .values()
-                .any(|t| t.agent.is_some() || t.unrecognised_program());
-            let (poll, wake) = if busy { (&poll, &wake) } else { (&idle, &idle) };
+                .any(|t| t.unrecognised_program() && t.recheck_poll.is_some());
+            let watching = self.terminals.values().any(Terminal::unrecognised_program);
+            let poll = if monitors || rechecking { &poll } else { &idle };
+            let wake = if monitors || watching { &wake } else { &idle };
             select! {
                 recv(rx) -> msg => match msg {
                     Ok(HostMsg::Cmd(cmd)) => self.on_cmd(cmd),
