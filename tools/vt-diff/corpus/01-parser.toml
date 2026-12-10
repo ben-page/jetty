@@ -254,3 +254,17 @@ sources = [
 [case.expect]
 screen = ["a31mbc"]
 cursor = [0, 6]
+
+[[case]]
+name = "esc_before_non_ascii_abandons_the_sequence"
+covers = ["Parser state machine"]
+size = [10, 1]
+steps = [ { bytes = '\x1b\xc3\xa9abc' } ]
+principle = 4
+sources = [
+  "Jetty issue #228 (github.com/ben-page/jetty/issues/228), ruling: \"a byte at or above 0x80 in Escape aborts to Ground and is decoded.\"",
+  "The Unicode Standard 3.9.6 (https://www.unicode.org/versions/latest/core-spec/chapter-3/): the two bytes C3 A9 are one well-formed character, U+00E9, and the text after it is read normally",
+]
+[case.expect]
+screen = ["éabc"]
+cursor = [0, 4]

@@ -70,6 +70,9 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
   continuation bytes.
 - **ESC inside an OSC or DCS string** goes through `OscEsc` or `DcsEsc`. A following `\` is an ST; any other byte
   abandons the string and is read again in `Escape`.
+- **A byte at or above `0x80` in `Escape`** abandons the sequence: nothing is dispatched, the parser returns to
+  Ground and decodes the byte as text, so `ESC é abc` prints `é` and `abc`. The Williams table ignores it and the
+  next ASCII byte then becomes the ESC final.
 - **A third intermediate** makes the sequence ignored: `Intermediates` keeps two; once a third arrives the final
   byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
 - **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell

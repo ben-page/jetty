@@ -320,7 +320,7 @@ fn utf8_inside_osc_is_data() {
 
 #[test]
 fn split_at_every_offset_matches_one_feed() {
-    let input: &[u8] = b"ab\xc3\xa9\xf0\x9f\x98\x80\x1b[38:2::1:2:3m\x1b]2;t\x1b\\\x1bP=1s\x1b\\\x1b_x\x1b\\\x1b[2\x18x\xe4\xb8\xad";
+    let input: &[u8] = b"ab\xc3\xa9\xf0\x9f\x98\x80\x1b[38:2::1:2:3m\x1b]2;t\x1b\\\x1bP=1s\x1b\\\x1b_x\x1b\\\x1b[2\x18x\xe4\xb8\xad\x1b\xc3\xa9abc";
     let whole = log(input);
     assert!(whole.len() > 10, "{whole:?}");
     for at in 0..=input.len() {
@@ -336,6 +336,56 @@ fn split_at_every_offset_matches_one_feed() {
         parser.advance(std::slice::from_ref(byte), &mut bytewise);
     }
     assert_eq!(bytewise.0, whole);
+}
+
+#[test]
+fn esc_then_a_non_ascii_byte_prints_it() {
+    assert_eq!(
+        log(b"\x1b\xc3\xa9abc"),
+        [Event::Print('\u{e9}'), ascii("abc")]
+    );
+}
+
+#[test]
+fn esc_then_a_lone_continuation_byte_is_one_replacement() {
+    assert_eq!(
+        log(b"\x1b\x80abc"),
+        [Event::Print(char::REPLACEMENT_CHARACTER), ascii("abc")]
+    );
+}
+
+#[test]
+fn esc_then_a_four_byte_character_prints_it() {
+    assert_eq!(
+        log(b"\x1b\xf0\x9f\x98\x80abc"),
+        [Event::Print('\u{1F600}'), ascii("abc")]
+    );
+}
+
+#[test]
+fn esc_then_a_cut_character_then_esc_replaces_and_restarts() {
+    assert_eq!(
+        log(b"\x1b\xc3\x1b7"),
+        [Event::Print(char::REPLACEMENT_CHARACTER), esc("", '7')]
+    );
+}
+
+#[test]
+fn esc_ending_an_osc_or_dcs_then_a_non_ascii_byte_prints_it() {
+    assert_eq!(
+        log(b"\x1b]0;t\x1b\xc3\xa9abc"),
+        [Event::Print('\u{e9}'), ascii("abc")]
+    );
+    assert_eq!(
+        log(b"\x1bPqa\x1b\xc3\xa9abc"),
+        [
+            Event::Hook(header(None, &[], "", 'q')),
+            Event::Put(b'a'),
+            Event::Unhook(StringEnd::Aborted),
+            Event::Print('\u{e9}'),
+            ascii("abc"),
+        ]
+    );
 }
 
 #[test]

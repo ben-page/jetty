@@ -794,3 +794,13 @@ reason = "keeps the saved pending wrap through the widening, so the restored cur
 engine = "alacritty"
 case = "saved_pending_wrap_follows_a_widening_resize"
 reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
+
+[[failure]]
+engine = "rio"
+case = "esc_before_non_ascii_abandons_the_sequence"
+reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"
+
+[[failure]]
+engine = "alacritty"
+case = "esc_before_non_ascii_abandons_the_sequence"
+reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"

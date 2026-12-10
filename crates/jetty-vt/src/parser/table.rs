@@ -177,6 +177,8 @@ const fn ground_and_escape(t: &mut Table) {
     set(t, S::Escape, (0x00, 0x1F), A::Execute,     S::Escape);
     set(t, S::Escape, (0x20, 0x2F), A::Collect,     S::EscapeIntermediate);
     set(t, S::Escape, (0x30, 0x7E), A::EscDispatch, S::Ground);
+    // A byte of text abandons the sequence: no dispatch, and the byte is decoded in Ground.
+    set(t, S::Escape, (0x80, 0xFF), A::Utf8,        S::Ground);
     // These finals open a sequence or a string instead: P [ ] and X ^ _.
     set(t, S::Escape, (b'P', b'P'), A::Ignore, S::DcsEntry);
     set(t, S::Escape, (b'[', b'['), A::Ignore, S::CsiEntry);
