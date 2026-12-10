@@ -418,3 +418,41 @@ pub fn show(case: &Case) -> String {
 }
 
 const _: () = assert!(DEFAULT_SCROLLBACK > SCROLLBACK);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_two_cuts_where_a_sequence_or_scalar_is_open() {
+        let mut rng = Rng::new(1);
+        // Between ESC and `[`, and after the `;` inside parameters.
+        assert_eq!(cuts(b"\x1b[1;2H", 2, &mut rng), [1, 2, 4]);
+        // Inside a UTF-8 scalar: after the lead byte and after the first continuation byte.
+        assert_eq!(cuts("中x".as_bytes(), 2, &mut rng), [1, 2, 3]);
+        // Inside an OSC string: after `]` and after the `;`.
+        assert_eq!(cuts(b"\x1b]0;t\x07", 2, &mut rng), [1, 2, 4]);
+    }
+
+    #[test]
+    fn mode_one_cuts_everywhere_and_so_before_a_pending_wrap() {
+        let mut rng = Rng::new(1);
+        // On four columns "abcd" leaves the wrap pending; the cut at 4 falls just before the next character.
+        assert!(cuts(b"abcde", 1, &mut rng).contains(&4));
+        assert_eq!(cuts(b"abcde", 1, &mut rng), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn mode_zero_cuts_inside_the_stream_at_seeded_points() {
+        let bytes = [b'a'; 50];
+        let mut any = false;
+        for seed in 0..20 {
+            let points = cuts(&bytes, 0, &mut Rng::new(seed));
+            assert!(points.windows(2).all(|w| w[0] < w[1]), "{points:?}");
+            assert!(points.iter().all(|p| (1..50).contains(p)), "{points:?}");
+            any |= !points.is_empty();
+        }
+        assert!(any, "no seed produced a cut");
+        assert_eq!(cuts(b"a", 0, &mut Rng::new(1)), Vec::<usize>::new());
+    }
+}
