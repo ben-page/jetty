@@ -4,7 +4,7 @@ use std::fs;
 
 #[test]
 fn the_json_client_state_store_meets_the_store_contract() {
-    use jetty_core::ports::store_conformance::{Retention, client_state_store_conformance};
+    use jetty_core::conformance::{Retention, client_state_store_conformance};
     let mut dirs = Vec::new();
     client_state_store_conformance(
         || {

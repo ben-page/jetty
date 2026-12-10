@@ -20,14 +20,14 @@ use jetty_agents::{
     ClaudeCodeAdapter, ClaudeConfig, GenericAdapter, MAX_COMMAND_TEXT_CHARS, MAX_OUTPUT_BYTES,
     MAX_TITLE_CHARS, ProcessLookup,
 };
-use jetty_core::agent::{
+use jetty_core::TerminalId;
+use jetty_core::{
     ActivityEvent, ActivityKey, AdapterId, AgentAdapter, AgentInput, AgentIntegration,
     AgentMonitor, AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext,
     Detection, ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
     MonitorContext,
 };
-use jetty_core::ids::TerminalId;
-use jetty_core::ports::{ConsentState, ConsentStore, StoreError};
+use jetty_core::{ConsentState, ConsentStore, StoreError};
 
 /// Generous: the machine running the suite is often heavily loaded.
 const WAIT: Duration = Duration::from_secs(15);
@@ -1091,7 +1091,7 @@ fn an_old_global_hook_asks_once_and_add_leaves_one_entry_per_event() {
 fn launch_plan_comes_from_the_named_adapter() {
     let fx = fixture();
     let h = fx.start(&MemStore::default(), None, procs("bash"));
-    let req = jetty_core::agent::LaunchRequest {
+    let req = jetty_core::LaunchRequest {
         terminal: t(1),
         argv: vec!["claude".into()],
     };
@@ -2299,6 +2299,6 @@ fn the_new_backup_survives_pruning_behind_far_future_backups() {
 
 #[test]
 fn the_memory_consent_store_meets_the_store_contract() {
-    use jetty_core::ports::store_conformance::{Retention, consent_store_conformance};
+    use jetty_core::conformance::{Retention, consent_store_conformance};
     consent_store_conformance(MemStore::default, Retention::Keeps);
 }

@@ -1,8 +1,8 @@
 //! The agent host cuts agent text above the router's own cuts, so the router's cut (and the
 //! `truncated` flag it sets) still happens.
 
+use jetty_core::ActivityLimits;
 use jetty_core::MAX_COMMAND_CHARS;
-use jetty_core::activity::ActivityLimits;
 use jetty_protocol::{MAX_ACTIVITY_OUTPUT, MAX_TITLE};
 
 #[test]

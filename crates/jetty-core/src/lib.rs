@@ -1,21 +1,21 @@
 //! Jetty core: pure domain. Must not depend on I/O, threads, OS, GUI or serde.
 #![forbid(unsafe_code)]
 
-pub mod activity;
-pub mod agent;
-pub mod client_state;
-pub mod command;
-pub mod context;
-pub mod ids;
-pub mod layout;
-pub mod lifecycle;
-pub mod model;
-pub mod notify;
-pub mod pacer;
-pub mod ports;
-pub mod session;
-pub mod status;
-pub mod text;
+mod activity;
+mod agent;
+mod client_state;
+mod command;
+mod context;
+mod ids;
+mod layout;
+mod lifecycle;
+mod model;
+mod notify;
+mod pacer;
+mod ports;
+mod session;
+mod status;
+mod text;
 
 pub use activity::{
     ActivityEntry, ActivityEntryId, ActivityLimits, ActivityLog, EntryState, MAX_COMMAND_CHARS,
@@ -24,7 +24,7 @@ pub use agent::{
     ActivityEvent, ActivityKey, AdapterId, AgentAdapter, AgentError, AgentInput, AgentIntegration,
     AgentMonitor, AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext,
     Detection, ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
-    MonitorContext,
+    MAX_HOOK_PAYLOAD, MonitorContext,
 };
 pub use client_state::{
     ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,
@@ -55,3 +55,14 @@ pub use status::{
     MAX_RECORDS, ReportState, Status, StatusEngine, StatusInput, StatusReport, StatusThresholds,
     loudest,
 };
+pub use text::{truncate_bytes, truncate_chars};
+
+/// The contract suites for adapter crates' tests: the one public path to them.
+#[cfg(any(test, feature = "conformance"))]
+pub mod conformance {
+    pub use crate::agent::conformance::adapter_conformance;
+    pub use crate::ports::store_conformance::{
+        Retention, client_state_store_conformance, consent_store_conformance,
+        session_store_conformance,
+    };
+}

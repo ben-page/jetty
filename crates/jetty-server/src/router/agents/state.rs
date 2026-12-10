@@ -8,9 +8,9 @@ use std::sync::{Arc, OnceLock};
 
 use crossbeam_channel::Sender;
 use jetty_agents::{AgentCmd, AgentEvent, AgentService, AgentSink};
-use jetty_core::agent::{ActivityEvent, AdapterId, LaunchPlan, LaunchRequest};
-use jetty_core::text::truncate_bytes;
+use jetty_core::truncate_bytes;
 use jetty_core::{ActivityEntryId, ActivityLimits, ActivityLog, TerminalId};
+use jetty_core::{ActivityEvent, AdapterId, LaunchPlan, LaunchRequest};
 use jetty_protocol::{ActivityEntryView, ConsentView, MAX_ACTIVITY_OUTPUT};
 
 use crate::router::RouterMsg;
@@ -247,7 +247,7 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::agent::ActivityKey;
+    use jetty_core::ActivityKey;
     use parking_lot::Mutex;
 
     /// Records the commands sent to the host.

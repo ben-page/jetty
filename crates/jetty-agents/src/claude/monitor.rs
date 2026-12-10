@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use jetty_core::agent::{
+use jetty_core::{
     ActivityEvent, ActivityKey, AgentInput, AgentMonitor, AgentOutput, AgentSessionId,
     CommandOutcome, Detection, ForegroundProcess, MonitorContext,
 };
@@ -490,10 +490,10 @@ fn inside(projects: &Path, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::agent::{
+    use jetty_core::TerminalId;
+    use jetty_core::{
         ActivityEvent, ActivityKey, AgentSessionId, CommandOutcome, Detection, ForegroundProcess,
     };
-    use jetty_core::ids::TerminalId;
 
     const CFG: &str = "/home/u/.claude";
     const BASH: &[u8] = include_bytes!("../../tests/fixtures/claude/bash.jsonl");

@@ -315,12 +315,9 @@ mod wire_cap_pins {
     fn notification_caps_match_core() {
         assert_eq!(
             jetty_protocol::MAX_NOTIFY_TITLE,
-            jetty_core::notify::MAX_NOTIFY_TITLE
+            jetty_core::MAX_NOTIFY_TITLE
         );
-        assert_eq!(
-            jetty_protocol::MAX_NOTIFY_BODY,
-            jetty_core::notify::MAX_NOTIFY_BODY
-        );
+        assert_eq!(jetty_protocol::MAX_NOTIFY_BODY, jetty_core::MAX_NOTIFY_BODY);
     }
 
     /// The session store's profile-name cap equals the wire's, so a profile

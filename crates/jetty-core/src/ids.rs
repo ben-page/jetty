@@ -50,7 +50,7 @@ pub const ID_LIMIT: u64 = 1 << 62;
 /// Generates ids, starting at 1. One generator is shared by all id types;
 /// ids are never reused.
 ///
-/// Invariant: `next` stays below [`ID_LIMIT`] plus the ids issued since
+/// Invariant: `next` stays below `ID_LIMIT` plus the ids issued since
 /// creation. [`IdGen::starting_after`] clamps to the limit, and issuing the
 /// remaining 2^62 ids is unreachable, so the increment in
 /// [`IdGen::next`] never overflows.
@@ -68,7 +68,7 @@ impl IdGen {
 
     /// Creates a generator whose first id is `last + 1`, so ids loaded from
     /// storage (up to `last`) are never reissued. A `last` at or above
-    /// [`ID_LIMIT`] is clamped to just below it.
+    /// `ID_LIMIT` is clamped to just below it.
     #[must_use]
     pub fn starting_after(last: u64) -> Self {
         Self {

@@ -2,8 +2,8 @@
 //! adapter, and the agent host that runs them.
 //!
 //! Adapters are pure logic. They never touch the filesystem: a monitor asks the agent host for
-//! reads and watches with [`AgentOutput`](jetty_core::agent::AgentOutput) messages and gets the
-//! answers back as [`AgentInput`](jetty_core::agent::AgentInput)s. The [`AgentHost`] is the one
+//! reads and watches with [`AgentOutput`](jetty_core::AgentOutput) messages and gets the
+//! answers back as [`AgentInput`](jetty_core::AgentInput)s. The [`AgentHost`] is the one
 //! thread that does that I/O, takes hook events from the hook socket, and writes an adapter's
 //! global integration after the user's consent. The server sees it as an [`AgentService`] and
 //! hears from it through an [`AgentSink`]. This crate depends on `jetty-core` and
@@ -44,7 +44,7 @@ pub use generic::GenericAdapter;
 pub use host::{AgentHost, AgentHostConfig, AgentHostError, ProcessLookup};
 pub use service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 
-/// How often the host sends [`AgentInput::Tick`](jetty_core::agent::AgentInput::Tick) by default
+/// How often the host sends [`AgentInput::Tick`](jetty_core::AgentInput::Tick) by default
 /// ([`AgentHostConfig`]). The Claude Code monitor re-reads its pidfile on every tick.
 pub(crate) const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jetty_core::agent::{AgentIntegration, IntegrationError};
+use jetty_core::{AgentIntegration, IntegrationError};
 use jetty_platform::{create_new_private_file, file_change_time, file_identity};
 
 use crate::files::{MAX_READ, Symlink, open_regular, read_capped, read_regular};

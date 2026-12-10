@@ -1,7 +1,7 @@
 //! Claude Code hooks: the settings block Jetty registers, merging it into a settings file, and
 //! reducing a hook's payload to the fields the monitor reads.
 
-use jetty_core::agent::IntegrationError;
+use jetty_core::IntegrationError;
 use serde_json::{Map, Value, json};
 
 /// Every Jetty hook command contains this text; it marks Jetty's entries in a settings file.
@@ -348,7 +348,7 @@ pub(crate) fn parse_hook(json: &[u8]) -> Option<HookPayload> {
 mod tests {
     use super::*;
     use crate::claude::{ClaudeCodeAdapter, ClaudeConfig};
-    use jetty_core::agent::AgentIntegration;
+    use jetty_core::AgentIntegration;
     use serde_json::Value;
 
     fn cmd() -> Vec<String> {

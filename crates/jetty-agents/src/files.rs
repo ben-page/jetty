@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::paths::lexical;
-use jetty_core::agent::AgentInput;
+use jetty_core::AgentInput;
 use jetty_platform::{file_identity, open_read_no_follow, open_read_nonblocking, utf8_entry_names};
 
 /// Most bytes a `Read` answers with: a longer file is cut, a longer listing loses its last names.
@@ -71,7 +71,7 @@ pub(crate) fn confine(roots: &[String], path: &str) -> Option<PathBuf> {
         .then_some(norm)
 }
 
-/// Answers [`AgentOutput::Read`](jetty_core::agent::AgentOutput::Read): a file's bytes, a folder's
+/// Answers [`AgentOutput::Read`](jetty_core::AgentOutput::Read): a file's bytes, a folder's
 /// sorted entry names one per line, or `FileMissing` for anything else (missing, unreadable, a
 /// symlink, not a regular file or folder, a file larger than the read's cap). The cap is the
 /// monitor's `max_bytes` or [`MAX_READ`], whichever is smaller; a folder's listing loses its last

@@ -4,11 +4,11 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use jetty_core::agent::{
+use jetty_core::TerminalId;
+use jetty_core::{
     ActivityEvent, AdapterId, AgentInput, AgentMonitor, AgentOutput, Detection, ForegroundProcess,
 };
-use jetty_core::ids::TerminalId;
-use jetty_core::text::{truncate_bytes, truncate_chars};
+use jetty_core::{truncate_bytes, truncate_chars};
 
 use crate::files::{self, Watch};
 use crate::service::{AgentEvent, AgentSink};

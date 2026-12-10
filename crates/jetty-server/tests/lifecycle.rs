@@ -251,7 +251,7 @@ fn slow_store_does_not_stall_commands() {
 
 #[test]
 fn the_gated_store_meets_the_store_contract_once_released() {
-    use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+    use jetty_core::conformance::{Retention, session_store_conformance};
     // `save` holds until released: that is the fake's purpose, so the suite runs after the release.
     let (store, gate) = GatedStore::new();
     gate.release();

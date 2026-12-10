@@ -43,10 +43,10 @@ pub const MAX_ACTIVITY_OUTPUT: usize = 1_048_576;
 /// Longest consent path or addition, in bytes.
 pub const MAX_CONSENT_TEXT: usize = 16_384;
 /// Longest notification title, in characters; the server pins it equal to
-/// `jetty_core::notify::MAX_NOTIFY_TITLE`.
+/// `jetty_core::MAX_NOTIFY_TITLE`.
 pub const MAX_NOTIFY_TITLE: usize = MAX_TITLE;
 /// Longest notification body, in characters; the server pins it equal to
-/// `jetty_core::notify::MAX_NOTIFY_BODY`.
+/// `jetty_core::MAX_NOTIFY_BODY`.
 pub const MAX_NOTIFY_BODY: usize = 2048;
 /// Longest desktop activation token, in bytes.
 pub const MAX_ACTIVATION_TOKEN: usize = 256;

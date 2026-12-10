@@ -1,7 +1,7 @@
 //! The JSON-backed [`ConsentStore`].
 
 use crate::versioned::{JsonFormat, VersionedJsonFile, no_older_version};
-use jetty_core::agent::AdapterId;
+use jetty_core::AdapterId;
 use jetty_core::{ConsentState, ConsentStore, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

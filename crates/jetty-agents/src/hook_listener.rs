@@ -12,8 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
-use jetty_core::agent::AdapterId;
-use jetty_core::ids::TerminalId;
+use jetty_core::AdapterId;
+use jetty_core::TerminalId;
 use jetty_platform::{
     Listener, Stream, accept, listen_at, peer_is_us, set_read_timeout, shutdown_listener,
 };

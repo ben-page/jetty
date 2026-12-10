@@ -241,7 +241,7 @@ fn rerun_preloaded_in(
 
 #[test]
 fn the_preloaded_store_meets_the_store_contract() {
-    use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+    use jetty_core::conformance::{Retention, session_store_conformance};
     session_store_conformance(|| Preloaded("make".into()), Retention::DiscardsPreloaded);
 }
 

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use jetty_core::agent::{ActivityEvent, ActivityKey, CommandOutcome};
+use jetty_core::{ActivityEvent, ActivityKey, CommandOutcome};
 use serde_json::Value;
 
 /// Longest line kept; a longer one is skipped up to its newline.
@@ -300,7 +300,7 @@ fn parse_timestamp(s: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::agent::{ActivityKey, CommandOutcome};
+    use jetty_core::{ActivityKey, CommandOutcome};
 
     const BASH: &[u8] = include_bytes!("../../tests/fixtures/claude/bash.jsonl");
     const SIDECHAIN: &[u8] = include_bytes!("../../tests/fixtures/claude/sidechain.jsonl");

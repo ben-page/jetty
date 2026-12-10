@@ -1,11 +1,11 @@
 use super::*;
-use jetty_core::agent::AdapterId;
+use jetty_core::AdapterId;
 use jetty_core::{ConsentState, ConsentStore, StoreError};
 use std::fs;
 
 #[test]
 fn the_json_consent_store_meets_the_store_contract() {
-    use jetty_core::ports::store_conformance::{Retention, consent_store_conformance};
+    use jetty_core::conformance::{Retention, consent_store_conformance};
     let mut dirs = Vec::new();
     consent_store_conformance(
         || {

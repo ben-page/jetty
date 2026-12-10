@@ -1,6 +1,6 @@
 //! Claude Code's undocumented `sessions/<pid>.json`, read tolerantly.
 
-use jetty_core::agent::AgentSessionId;
+use jetty_core::AgentSessionId;
 use serde_json::Value;
 
 /// What a pidfile says about one running claude.

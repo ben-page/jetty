@@ -6,8 +6,8 @@
 mod state;
 
 use jetty_agents::{AgentCmd, AgentEvent};
-use jetty_core::agent::{AdapterId, ConsentChoiceCore, GlobalIntegration, LaunchRequest};
-use jetty_core::text::truncate_chars;
+use jetty_core::truncate_chars;
+use jetty_core::{AdapterId, ConsentChoiceCore, GlobalIntegration, LaunchRequest};
 use jetty_core::{AgentInfo, TerminalId, WindowId};
 use jetty_protocol::{
     ActivityEntryView, ConsentChoice, ConsentView, MAX_ACTIVITY_ENTRIES, MAX_CONSENT_TEXT,

@@ -17,12 +17,12 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, never, select, tick, unbounded};
-use jetty_core::agent::{
+use jetty_core::TerminalId;
+use jetty_core::{
     AdapterId, AgentAdapter, AgentInput, ConsentChoiceCore, DetectContext, Detection,
     ForegroundProcess, LaunchPlan, LaunchRequest, MonitorContext,
 };
-use jetty_core::ids::TerminalId;
-use jetty_core::ports::{ConsentState, ConsentStore};
+use jetty_core::{ConsentState, ConsentStore};
 use jetty_platform::PlatformError;
 
 use self::consent::Consent;

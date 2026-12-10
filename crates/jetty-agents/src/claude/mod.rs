@@ -8,7 +8,7 @@ pub(crate) mod transcript;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use jetty_core::agent::{
+use jetty_core::{
     AdapterId, AgentAdapter, AgentIntegration, AgentMonitor, AgentOutput, DetectContext, Detection,
     ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
     MonitorContext,
@@ -226,7 +226,7 @@ impl AgentIntegration for ClaudeCodeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::ids::TerminalId;
+    use jetty_core::TerminalId;
     use serde_json::Value;
 
     #[test]

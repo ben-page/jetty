@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use jetty_core::agent::AdapterId;
-use jetty_core::ids::TerminalId;
-use jetty_core::ports::{ConsentState, ConsentStore};
+use jetty_core::AdapterId;
+use jetty_core::TerminalId;
+use jetty_core::{ConsentState, ConsentStore};
 
 use super::Registered;
 use super::terminal::guarded;

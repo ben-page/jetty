@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use jetty_agents::{AgentHost, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter};
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
-use jetty_core::agent::AgentAdapter;
+use jetty_core::AgentAdapter;
 use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{Stream, connect_at, listen_at, runtime_dir_in, socket_path_in};
 use jetty_protocol::{

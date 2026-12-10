@@ -1,6 +1,6 @@
 //! The generic adapter: any program that reports OSC 7501 status.
 
-use jetty_core::agent::{
+use jetty_core::{
     AdapterId, AgentAdapter, AgentInput, AgentMonitor, AgentOutput, DetectContext, Detection,
     MonitorContext,
 };

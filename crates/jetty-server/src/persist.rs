@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_recording_store_meets_the_store_contract() {
-        use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+        use jetty_core::conformance::{Retention, session_store_conformance};
         session_store_conformance(
             || {
                 let (store, _seen, _started, gate) = store();

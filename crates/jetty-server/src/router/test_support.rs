@@ -76,7 +76,7 @@ pub(super) fn router() -> Router {
 
 #[cfg(test)]
 mod tests {
-    use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+    use jetty_core::conformance::{Retention, session_store_conformance};
 
     use super::NullStore;
 

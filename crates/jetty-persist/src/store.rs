@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn the_json_session_store_meets_the_store_contract() {
-        use jetty_core::ports::store_conformance::{Retention, session_store_conformance};
+        use jetty_core::conformance::{Retention, session_store_conformance};
         let mut dirs = Vec::new();
         session_store_conformance(
             || {

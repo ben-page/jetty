@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use jetty_agents::{ClaudeCodeAdapter, ClaudeConfig, GenericAdapter};
-use jetty_core::agent::conformance::adapter_conformance;
-use jetty_core::agent::{AdapterId, DetectContext, ForegroundProcess};
+use jetty_core::conformance::adapter_conformance;
+use jetty_core::{AdapterId, DetectContext, ForegroundProcess};
 
 fn samples() -> Vec<DetectContext> {
     let fg = |name: &str, argv: &[&str]| ForegroundProcess {

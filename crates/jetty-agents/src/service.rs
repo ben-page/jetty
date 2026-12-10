@@ -1,10 +1,10 @@
 //! What the server and the agent host say to each other.
 
-use jetty_core::agent::{
+use jetty_core::TerminalId;
+use jetty_core::{
     ActivityEvent, AdapterId, AgentSessionId, ConsentChoiceCore, GlobalIntegration, LaunchPlan,
     LaunchRequest,
 };
-use jetty_core::ids::TerminalId;
 
 /// A fact or request the server sends the agent host.
 #[derive(Clone, Debug, PartialEq, Eq)]

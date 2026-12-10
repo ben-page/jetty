@@ -45,7 +45,7 @@ use jetty_agents::{
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
 use jetty_core::StatusThresholds;
-use jetty_core::agent::{AdapterId, AgentAdapter, AgentError, MAX_HOOK_PAYLOAD};
+use jetty_core::{AdapterId, AgentAdapter, AgentError, MAX_HOOK_PAYLOAD};
 use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{
     PlatformError, config_path, connect_at, create_private_dir_all, listen_at, lock_server,
@@ -591,7 +591,7 @@ fn serve() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jetty_core::agent::AgentIntegration;
+    use jetty_core::AgentIntegration;
     use std::io::{BufRead, BufReader, Cursor};
     use std::time::Instant;
 
@@ -828,11 +828,8 @@ mod tests {
 
     struct Silent;
 
-    impl jetty_core::agent::AgentMonitor for Silent {
-        fn handle(
-            &mut self,
-            _: jetty_core::agent::AgentInput,
-        ) -> Vec<jetty_core::agent::AgentOutput> {
+    impl jetty_core::AgentMonitor for Silent {
+        fn handle(&mut self, _: jetty_core::AgentInput) -> Vec<jetty_core::AgentOutput> {
             Vec::new()
         }
     }
@@ -844,15 +841,15 @@ mod tests {
         fn display_name(&self) -> String {
             self.id.to_owned()
         }
-        fn detect(&self, _: &jetty_core::agent::DetectContext) -> jetty_core::agent::Detection {
-            jetty_core::agent::Detection::No
+        fn detect(&self, _: &jetty_core::DetectContext) -> jetty_core::Detection {
+            jetty_core::Detection::No
         }
         fn monitor(
             &self,
-            _: jetty_core::agent::MonitorContext,
+            _: jetty_core::MonitorContext,
         ) -> (
-            Box<dyn jetty_core::agent::AgentMonitor>,
-            Vec<jetty_core::agent::AgentOutput>,
+            Box<dyn jetty_core::AgentMonitor>,
+            Vec<jetty_core::AgentOutput>,
         ) {
             (Box::new(Silent), Vec::new())
         }
@@ -862,7 +859,7 @@ mod tests {
     }
 
     impl AgentIntegration for Named {
-        fn global_integration(&self) -> Option<jetty_core::agent::GlobalIntegration> {
+        fn global_integration(&self) -> Option<jetty_core::GlobalIntegration> {
             None
         }
         fn integration_present(&self, _: Option<&[u8]>) -> bool {
@@ -871,10 +868,8 @@ mod tests {
         fn apply_integration(
             &self,
             _: Option<&[u8]>,
-        ) -> Result<Vec<u8>, jetty_core::agent::IntegrationError> {
-            Err(jetty_core::agent::IntegrationError::Unsupported(
-                "test".into(),
-            ))
+        ) -> Result<Vec<u8>, jetty_core::IntegrationError> {
+            Err(jetty_core::IntegrationError::Unsupported("test".into()))
         }
         fn reduce_hook(&self, _: &[u8]) -> Option<Vec<u8>> {
             assert!(!self.panics, "a panicking reduce_hook");
