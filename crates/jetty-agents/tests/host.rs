@@ -1156,6 +1156,8 @@ struct Scripted {
     roots: Vec<String>,
     /// What the monitor asks for as it starts.
     asks: Vec<AgentOutput>,
+    /// The status app it claims a terminal by, when its process is not in the foreground.
+    app: Option<String>,
     /// Run inside `apply_integration`, the moment between the host's read of the settings file
     /// and its write: another writer's change.
     on_apply: Option<Box<dyn Fn() + Send + Sync>>,
@@ -1171,8 +1173,15 @@ impl Scripted {
             calls: Mutex::default(),
             roots: Vec::new(),
             asks: Vec::new(),
+            app: None,
             on_apply: None,
         }
+    }
+
+    /// Claims a terminal whose status app is `app` (by status app), as well as by process.
+    fn claiming_app(mut self, app: &str) -> Self {
+        self.app = Some(app.to_owned());
+        self
     }
 
     /// Runs `action` inside `apply_integration`, once: the other writer between read and write.
@@ -1271,6 +1280,7 @@ impl AgentAdapter for Scripted {
         self.enter(Call::Detect);
         match &cx.foreground {
             Some(p) if p.name == "scripted" => Detection::ByProcess,
+            _ if self.app.is_some() && cx.status_app == self.app => Detection::ByStatusApp,
             _ => Detection::No,
         }
     }
@@ -1356,6 +1366,52 @@ fn detection_follows_registration_order() {
 
 fn is_detected(ev: &AgentEvent) -> bool {
     matches!(ev, AgentEvent::Detected { .. })
+}
+
+/// A monitor is kept across a change to a status-app claim only when the same adapter makes it:
+/// adapter A runs a terminal by process, the process exits, and adapter B claims the terminal by
+/// its status app, so A's monitor is replaced by B's.
+#[test]
+fn a_status_app_claim_by_another_adapter_replaces_the_monitor() {
+    let p = procs("scripted");
+    let mut h = start_adapters(
+        vec![
+            Arc::new(Scripted::new("s1")),
+            Arc::new(Scripted::new("s2").claiming_app("s2-app")),
+            Arc::new(GenericAdapter::new()),
+        ],
+        &MemStore::default(),
+        None,
+        Box::new(p.clone()),
+        SHORT,
+    );
+    h.claude_in(1);
+    let detected = h.expect("Detected", is_detected);
+    assert!(
+        matches!(&detected, AgentEvent::Detected { adapter, .. } if adapter.as_str() == "s1"),
+        "{detected:?}"
+    );
+    h.send(AgentCmd::StatusApp {
+        terminal: t(1),
+        app: "s2-app".into(),
+    });
+    p.exec("bash");
+    h.send(AgentCmd::Foreground {
+        terminal: t(1),
+        pid: Some(std::process::id()),
+    });
+    let seen = h.barrier();
+    let reset = seen
+        .iter()
+        .position(|e| matches!(e, AgentEvent::ActivityReset { terminal } if *terminal == t(1)));
+    let by_b = seen.iter().position(|e| {
+        matches!(e, AgentEvent::Detected { terminal, adapter, .. }
+            if *terminal == t(1) && adapter.as_str() == "s2")
+    });
+    assert!(
+        matches!((reset, by_b), (Some(r), Some(b)) if r < b),
+        "A's monitor was kept: {seen:?}"
+    );
 }
 
 fn is_notice(ev: &AgentEvent) -> bool {
