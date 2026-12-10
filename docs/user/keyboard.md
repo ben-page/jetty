@@ -85,6 +85,8 @@ A selection larger than 63 MiB, made with the keyboard or the mouse, is not copi
 
 - **Click** a pane to give it the keyboard.
 - **Drag** to select text. **Double-click** selects a word, **triple-click** a whole line.
+- **Ctrl+Alt+drag** selects a block: the rectangle between where you press and where you let go. It copies one line
+  per row, cut at the block's columns; a wide character cut by an edge is copied whole.
 - **A finished mouse selection** becomes the primary selection, and a **middle click** pastes the primary selection.
 - **Programs that use the mouse** (vim with `mouse=a`, htop, tmux) get your clicks, drags and the wheel. Hold
   **Shift** to select or middle-click paste yourself.

@@ -208,6 +208,23 @@ fn sel_range_clips_at_the_viewport() {
 }
 
 #[test]
+fn sel_range_of_a_block_keeps_each_corners_column() {
+    let s = sel(p(7, 3), p(8, 1), SelKind::Block);
+    let got = sel_range(&s, &starts(), 5).unwrap();
+    assert_eq!((got.start, got.end, got.block), ((0, 3), (2, 1), true));
+    // A corner above the viewport keeps its column (offset 4 of a 5-wide
+    // row), not the first column a stream would start at.
+    let s = sel(p(2, 4), p(7, 6), SelKind::Block);
+    let got = sel_range(&s, &starts(), 5).unwrap();
+    assert_eq!((got.start, got.end, got.block), ((0, 4), (1, 1), true));
+    // One below it keeps its column too (offset 7 is column 2).
+    let s = sel(p(8, 3), p(20, 7), SelKind::Block);
+    let got = sel_range(&s, &starts(), 5).unwrap();
+    assert_eq!((got.start, got.end, got.block), ((2, 3), (2, 2), true));
+    assert!(sel_range(&sel(p(7, 1), p(7, 1), SelKind::Block), &starts(), 5).is_none());
+}
+
+#[test]
 fn sel_range_of_another_screen_is_none() {
     let alt = |line, offset| Pos::new(ScreenView::Alternate, line, offset);
     let s = sel(alt(7, 0), alt(8, 2), SelKind::Cell);

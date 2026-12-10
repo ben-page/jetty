@@ -1,5 +1,5 @@
 //! Mouse input over the panes: focus on click, selection (click, drag,
-//! double-click word, triple-click line), mouse reporting to programs that
+//! double-click word, triple-click line, Ctrl+Alt+drag block), mouse reporting to programs that
 //! ask for it (Shift forces a selection instead), the wheel, and routing
 //! presses and motion to the drags (separators and the activity panel's
 //! edge in `drags`, the scratch terminal's bottom edge in `scratch`,
@@ -11,7 +11,7 @@ use jetty_protocol::{ClientMsg, MouseEvent, MouseKind, MouseMode, Pos, TabId, Te
 
 use super::{ClientApp, CopyTarget, ReportedPress, SepDrag};
 use crate::input::mouse_mods;
-use crate::input_router::{WheelAction, cell_at, middle_paste_target, wheel_action};
+use crate::input_router::{WheelAction, cell_at, middle_paste_target, press_kind, wheel_action};
 use crate::panes::{Separator, drag_ratio};
 use crate::selection::{SelKind, Selection};
 
@@ -284,13 +284,9 @@ impl ClientApp {
         };
         let mut sel = Selection::new(term, at);
         self.pending_span = None;
-        match self.clicks.press(time, at) {
-            2 => {
-                sel.kind = SelKind::Word;
-                self.request_span(term, at);
-            }
-            3 => sel.kind = SelKind::Line,
-            _ => {}
+        sel.kind = press_kind(self.clicks.press(time, at), mods);
+        if sel.kind == SelKind::Word {
+            self.request_span(term, at);
         }
         self.selection = Some(sel);
         self.sel_drag = Some(term);

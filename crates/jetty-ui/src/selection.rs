@@ -17,6 +17,8 @@ pub enum SelKind {
     Word,
     /// Whole lines.
     Line,
+    /// The rectangle with the anchor and the head as corners (Ctrl+Alt+drag).
+    Block,
 }
 
 /// A selection in one terminal. Ends are [`Pos`]itions: they name the same
@@ -69,10 +71,17 @@ impl Selection {
         };
     }
 
-    /// True for a cell selection that has not moved off its anchor.
+    /// True for a cell or block selection that has not moved off its anchor.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.kind == SelKind::Cell && self.anchor == self.head
+        matches!(self.kind, SelKind::Cell | SelKind::Block) && self.anchor == self.head
+    }
+
+    /// True for a rectangular selection: its text is one line per row, cut
+    /// at the corners' columns.
+    #[must_use]
+    pub fn is_block(&self) -> bool {
+        self.kind == SelKind::Block
     }
 
     /// The selected span, ordered, both ends included. A line selection
@@ -194,6 +203,17 @@ mod tests {
         assert_eq!(s.range(), PosRange::new(p(7, 1), p(7, 6)), "by cell");
         s.apply_span(PosRange::new(p(7, 4), p(7, 10)));
         assert_eq!(s.range(), PosRange::new(p(7, 1), p(7, 10)));
+    }
+
+    #[test]
+    fn block_click_without_drag_is_empty() {
+        let mut s = sel(p(0, 3), p(0, 3), SelKind::Block);
+        assert!(s.is_empty() && s.is_block());
+        s.head = p(2, 1);
+        assert!(!s.is_empty());
+        // A block's range orders its corners like any other selection; the
+        // columns stay each corner's own.
+        assert_eq!(s.range(), PosRange::new(p(0, 3), p(2, 1)));
     }
 
     #[test]

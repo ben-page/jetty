@@ -1215,3 +1215,64 @@ fn a_held_press_whose_terminal_closes_is_forgotten() {
     app.release_at(over_1);
     assert_eq!(reports(&app.take_sent()), []);
 }
+
+#[test]
+fn ctrl_alt_drag_selects_a_block_and_copies_it_as_one() {
+    use crate::selection::SelKind;
+    use jetty_protocol::{Pos, PosRange, ScreenView};
+    let mut app = stacked_with_panel();
+    let inner = app.pane_rects(term(1)).0;
+    // The cell (col, row) of terminal 1 at `CELL_PX` (8 × 16 points).
+    let at = |col: f32, row: f32| {
+        pos2(
+            inner.left() + col * 8.0 + 4.0,
+            inner.top() + row * 16.0 + 8.0,
+        )
+    };
+    app.press_with(at(10.0, 1.0), egui::Modifiers::CTRL | egui::Modifiers::ALT);
+    assert_eq!(app.selection.as_ref().map(|s| s.kind), Some(SelKind::Block));
+    app.move_to(at(3.0, 4.0));
+    app.take_sent();
+    app.release_at(at(3.0, 4.0));
+    let p = |line, offset| Pos::new(ScreenView::Primary, line, offset);
+    assert_eq!(
+        app.take_sent(),
+        [ClientMsg::SelectRange {
+            term: term(1),
+            range: PosRange::new(p(1, 10), p(4, 3)),
+            block: true,
+        }]
+    );
+    // The highlight is the rectangle: columns 3 to 10 on rows 1 to 4.
+    let sel = app.selection.clone().expect("a selection");
+    let v = &app.terms[&term(1)];
+    let cells = crate::term_view::sel_range(&sel, &v.row_starts, v.grid.cols()).expect("visible");
+    assert!(cells.block);
+    assert_eq!(cells.cols_on_row(2, v.grid.cols()), Some((3, 11)));
+}
+
+#[test]
+fn a_plain_drag_still_copies_a_stream() {
+    use jetty_protocol::{Pos, PosRange, ScreenView};
+    let mut app = stacked_with_panel();
+    let inner = app.pane_rects(term(1)).0;
+    let at = |col: f32, row: f32| {
+        pos2(
+            inner.left() + col * 8.0 + 4.0,
+            inner.top() + row * 16.0 + 8.0,
+        )
+    };
+    app.press_at(at(10.0, 1.0));
+    app.move_to(at(3.0, 4.0));
+    app.take_sent();
+    app.release_at(at(3.0, 4.0));
+    let p = |line, offset| Pos::new(ScreenView::Primary, line, offset);
+    assert_eq!(
+        app.take_sent(),
+        [ClientMsg::SelectRange {
+            term: term(1),
+            range: PosRange::new(p(1, 10), p(4, 3)),
+            block: false,
+        }]
+    );
+}

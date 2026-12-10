@@ -441,6 +441,16 @@ impl ClientApp {
         }]);
     }
 
+    /// A primary press at `pos` with `modifiers` held.
+    pub(super) fn press_with(&mut self, pos: Pos2, modifiers: Modifiers) {
+        self.feed(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers,
+        }]);
+    }
+
     /// A primary press at `pos`.
     pub(super) fn press_at(&mut self, pos: Pos2) {
         self.press_button(pos, PointerButton::Primary);

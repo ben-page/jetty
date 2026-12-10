@@ -283,7 +283,7 @@ impl ClientApp {
         self.send(ClientMsg::SelectRange {
             term: sel.term,
             range,
-            block: false,
+            block: sel.is_block(),
         });
     }
 

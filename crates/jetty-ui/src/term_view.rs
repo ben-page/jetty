@@ -328,13 +328,29 @@ pub fn range_cells(range: PosRange, row_starts: &[Pos], cols: u16) -> Option<Sel
 
 /// The part of `sel` visible in a viewport of `cols` columns whose rows start
 /// at `row_starts`, in viewport cells; `None` if nothing of it is visible or
-/// it is empty.
+/// it is empty. A block keeps each corner's column, also for a corner
+/// scrolled out of view: its offset into its line, modulo `cols` (rows of a
+/// wrapped line are `cols` cells each, except where a wide character wrapped
+/// early).
 #[must_use]
 pub fn sel_range(sel: &Selection, row_starts: &[Pos], cols: u16) -> Option<SelRange> {
     if sel.is_empty() {
         return None;
     }
-    range_cells(sel.range(), row_starts, cols)
+    let range = sel.range();
+    let mut cells = range_cells(range, row_starts, cols)?;
+    if sel.is_block() {
+        let column = |pos: Pos| {
+            cell_of(pos, row_starts, cols).map_or_else(
+                || u16::try_from(pos.offset % u32::from(cols)).unwrap_or(0),
+                |(_, col)| col,
+            )
+        };
+        cells.start.1 = column(range.start);
+        cells.end.1 = column(range.end);
+        cells.block = true;
+    }
+    Some(cells)
 }
 
 /// How much to grow (or shrink, if negative) a pane's grid area, in
