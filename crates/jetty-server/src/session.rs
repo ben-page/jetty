@@ -10,16 +10,22 @@
 //! With the latency trace on, the push also logs which update answered a
 //! key (see `crate::latency`).
 //!
+//! A panic in one terminal's snapshot or encode is contained (standards §2):
+//! the push skips that terminal and sends the others, the session never
+//! reads it again, and the router is told once, so it stops the terminal.
+//!
 //! A stuck client stalls only this thread: the router and the PTY readers
 //! never wait for it. Conversely, a terminal whose PTY reader holds its lock
 //! for a long batch does not hold up this client's other messages: the lock
 //! is awaited in short slices, writing queued router messages in between.
 
+use std::any::Any;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvError, select};
+use crossbeam_channel::{Receiver, RecvError, Sender, select};
 use jetty_core::{PushPacer, TerminalId, WindowId};
 use jetty_protocol::{EncodedRow, Pos, RowBuilder, ServerMsg, TermUpdate, write_msg};
 use jetty_term::{DamageKind, RawRows, TermState, encode_rows};
@@ -29,6 +35,7 @@ use parking_lot::MutexGuard;
 use crate::client::{Control, Inbox, Latest, Outgoing, SharedStream, Shown};
 use crate::damage::ClientDamage;
 use crate::latency::KeyStamps;
+use crate::router::{RouterMsg, panic_text};
 
 /// How long one attempt to take a terminal lock waits before queued router
 /// messages are written.
@@ -61,6 +68,18 @@ struct Scratch {
     row_starts: Vec<Pos>,
 }
 
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            raw: RawRows::new(),
+            builder: RowBuilder::new(),
+            encoded: Vec::new(),
+            row_starts: Vec::new(),
+        }
+    }
+}
+
 enum Event {
     Out(Result<Outgoing, RecvError>),
     Ctl(Result<Control, RecvError>),
@@ -88,6 +107,11 @@ pub(crate) struct Session {
     scratch: Scratch,
     /// The latency trace's key stamps, shared with the router.
     latency: Arc<KeyStamps>,
+    /// The router's inbox, for reporting a terminal whose snapshot panicked.
+    router: Sender<RouterMsg>,
+    /// Terminals whose snapshot panicked: never shown or read again (the
+    /// router stops them).
+    panicked: Vec<TerminalId>,
 }
 
 impl Session {
@@ -104,6 +128,7 @@ impl Session {
         damage: Arc<ClientDamage>,
         epoch: Instant,
         latency: Arc<KeyStamps>,
+        router: Sender<RouterMsg>,
     ) -> Self {
         Self {
             window,
@@ -118,14 +143,10 @@ impl Session {
             visible: Vec::new(),
             pending: Vec::new(),
             deferred: Vec::new(),
-            scratch: Scratch {
-                rows: Vec::new(),
-                raw: RawRows::new(),
-                builder: RowBuilder::new(),
-                encoded: Vec::new(),
-                row_starts: Vec::new(),
-            },
+            scratch: Scratch::new(),
             latency,
+            router,
+            panicked: Vec::new(),
         }
     }
 
@@ -215,9 +236,13 @@ impl Session {
     }
 
     /// Replaces the visible set; newly visible terminals get a full update.
+    /// A terminal whose snapshot panicked stays out of it.
     fn show(&mut self, list: Vec<Shown>) {
         let old = std::mem::take(&mut self.visible);
         for s in list {
+            if self.panicked.contains(&s.id) {
+                continue;
+            }
             let before = old.iter().find(|v| v.id == s.id);
             if before.is_none() && !self.pending.contains(&s.id) {
                 self.pending.push(s.id);
@@ -236,6 +261,12 @@ impl Session {
 
     /// Pushes every pending terminal as one paced batch sharing `seq`.
     fn push(&mut self, now: Duration) -> io::Result<()> {
+        self.push_with(now, &mut snapshot)
+    }
+
+    /// [`push`](Self::push) with any snapshot of one terminal, so a panic in
+    /// it can be tested.
+    fn push_with(&mut self, now: Duration, snap: &mut impl Snapshot) -> io::Result<()> {
         let seq = self.seq + 1;
         let mut sent = false;
         let mut result = Ok(());
@@ -262,8 +293,23 @@ impl Session {
             // Under the terminal's lock, before its state is read.
             let queued = self.latency.on().then(jetty_platform::monotonic_ns);
             let now = Instant::now();
-            let Some(update) = snapshot(guard, v.id, full, seq, now, &mut self.scratch) else {
-                continue;
+            let id = v.id;
+            // Contained so one terminal's bug does not end this window's
+            // session. What a panic leaves is safe to touch: the terminal's
+            // lock is a `parking_lot` mutex, which unlocks on unwind and does
+            // not poison, and this session never reads the terminal again;
+            // `needs_full` belongs to its entry, which is dropped; and the
+            // reused buffers are replaced (`skip_panicked`).
+            let snapped = panic::catch_unwind(AssertUnwindSafe(|| {
+                snap(guard, id, full, seq, now, &mut self.scratch)
+            }));
+            let update = match snapped {
+                Ok(Some(update)) => update,
+                Ok(None) => continue,
+                Err(p) => {
+                    self.skip_panicked(id, &*p);
+                    continue;
+                }
             };
             let mut out = WriteOutcome::default();
             match write_update(&mut self.stream, update, &mut out, &mut |w, m| {
@@ -296,6 +342,25 @@ impl Session {
             self.pacer.pushed(seq, now);
         }
         result
+    }
+
+    /// After terminal `t`'s snapshot panicked: logs it, stops showing `t`
+    /// for good and reports it to the router, which stops the terminal.
+    fn skip_panicked(&mut self, t: TerminalId, panic: &(dyn Any + Send)) {
+        tracing::error!(
+            terminal = t.get(),
+            panic = panic_text(panic),
+            "a terminal's snapshot panicked; skipping it"
+        );
+        // The panic may have left any reused buffer half-written (rows
+        // taken, a builder in the middle of a row): the next snapshot starts
+        // from empty ones, as the first push did.
+        self.scratch = Scratch::new();
+        self.visible.retain(|v| v.id != t);
+        self.panicked.push(t);
+        // The inbox is unbounded, so this never blocks; it fails only once
+        // the router has ended, when the server is exiting anyway.
+        let _ = self.router.send(RouterMsg::TermPanicked(t, "snapshot"));
     }
 }
 
@@ -453,6 +518,31 @@ fn lock_responsive<'a>(
     }
 }
 
+/// One terminal's snapshot, as [`snapshot`] takes it.
+trait Snapshot:
+    FnMut(
+    MutexGuard<'_, TermState>,
+    TerminalId,
+    (&mut bool, &mut u64, bool),
+    u64,
+    Instant,
+    &mut Scratch,
+) -> Option<TermUpdate>
+{
+}
+
+impl<F> Snapshot for F where
+    F: FnMut(
+        MutexGuard<'_, TermState>,
+        TerminalId,
+        (&mut bool, &mut u64, bool),
+        u64,
+        Instant,
+        &mut Scratch,
+    ) -> Option<TermUpdate>
+{
+}
+
 /// Takes the terminal's damage and copies the changed rows under its lock
 /// (`st`), then encodes them outside it. `None` if nothing changed. A
 /// session that is not the terminal's damage consumer (`primary`, see
@@ -519,19 +609,13 @@ fn snapshot(
 mod tests {
     use super::*;
     use crate::client::{QueueBudget, outbox};
-    use crossbeam_channel::bounded;
+    use crossbeam_channel::{bounded, unbounded};
     use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
     use jetty_protocol::FrameReader;
     use jetty_term::EventBatch;
 
     fn scratch() -> Scratch {
-        Scratch {
-            rows: Vec::new(),
-            raw: RawRows::new(),
-            builder: RowBuilder::new(),
-            encoded: Vec::new(),
-            row_starts: Vec::new(),
-        }
+        Scratch::new()
     }
 
     #[test]
@@ -818,6 +902,7 @@ mod tests {
             Arc::new(ClientDamage::new(wake_tx)),
             Instant::now(),
             Arc::clone(&latency),
+            unbounded().0,
         );
         let t = TerminalId::from(4);
         let state = Arc::new(Mutex::new(TermState::new(10, 3, 0)));
@@ -830,6 +915,108 @@ mod tests {
             "{got:?}"
         );
         assert_eq!(latency.answer(t, u64::MAX), None, "the push answered it");
+    }
+
+    /// Standards §2: a panic in one terminal's snapshot ends that terminal,
+    /// not the session. The panicking terminal comes first in the push, and
+    /// it panics after the row buffers were taken, leaving junk in them as a
+    /// panic in the middle of encoding might.
+    #[test]
+    fn a_panicking_snapshot_skips_that_terminal_and_reports_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let listener = listen_at(&path).expect("listen");
+        let peer = connect_at(&path).expect("connect");
+        set_read_timeout(&peer, Some(Duration::from_secs(5))).expect("timeout");
+        let stream = SharedStream::new(accept(&listener).expect("accept"));
+        let (_out, inbox) = outbox(QueueBudget::default());
+        let (_ctl_tx, ctl_rx) = bounded(1);
+        let (wake_tx, wake_rx) = bounded(1);
+        let (router_tx, router_rx) = unbounded();
+        let damage = Arc::new(ClientDamage::new(wake_tx));
+        let mut session = Session::new(
+            WindowId::from(1),
+            stream,
+            inbox,
+            ctl_rx,
+            wake_rx,
+            Arc::clone(&damage),
+            Instant::now(),
+            Arc::new(KeyStamps::new(false)),
+            router_tx,
+        );
+        let (bad, good) = (TerminalId::from(1), TerminalId::from(2));
+        let bad_state = Arc::new(Mutex::new(TermState::new(10, 3, 0)));
+        let good_state = Arc::new(Mutex::new(TermState::new(10, 3, 0)));
+        let shown = || {
+            vec![
+                Shown {
+                    id: bad,
+                    state: Arc::clone(&bad_state),
+                },
+                Shown {
+                    id: good,
+                    state: Arc::clone(&good_state),
+                },
+            ]
+        };
+        let reads = std::cell::Cell::new(0_u32);
+        let mut snap = |g: MutexGuard<'_, TermState>,
+                        id: TerminalId,
+                        full: (&mut bool, &mut u64, bool),
+                        seq: u64,
+                        now: Instant,
+                        s: &mut Scratch| {
+            let u = snapshot(g, id, full, seq, now, s);
+            if id == bad {
+                reads.set(reads.get() + 1);
+                s.rows.extend([7, 8, 9]);
+                s.encoded.push(EncodedRow::default());
+                s.row_starts.push(Pos::default());
+                panic!("deliberate panic in snapshot");
+            }
+            u
+        };
+        let mut reader = FrameReader::new(&peer);
+        let mut next_update = || match reader.read_msg::<ServerMsg>() {
+            Ok(Some(ServerMsg::TermUpdate(u))) => u,
+            other => panic!("expected a TermUpdate, got {other:?}"),
+        };
+        let indices = |u: &TermUpdate| u.changed.iter().map(|r| r.index).collect::<Vec<_>>();
+
+        session.show(shown());
+        session.push_with(Duration::ZERO, &mut snap).expect("push");
+        let u = next_update();
+        assert_eq!((u.term, u.seq, u.full), (good.into(), 1, true), "{u:?}");
+        assert_eq!(indices(&u), vec![0, 1, 2], "every row, nothing left over");
+        assert_eq!(u.row_starts.len(), 3);
+        assert_eq!(session.seq, 1, "the push counts once");
+        assert!(
+            matches!(router_rx.try_recv(), Ok(RouterMsg::TermPanicked(t, _)) if t == bad),
+            "the terminal is reported"
+        );
+
+        // Before the router reacts, its view still shows the terminal, and
+        // both terminals are damaged again.
+        session.show(shown());
+        good_state
+            .lock()
+            .feed(b"hi", Instant::now(), &mut EventBatch::new());
+        damage.mark(bad);
+        damage.mark(good);
+        session.collect_damage();
+        session
+            .push_with(Duration::from_millis(1), &mut snap)
+            .expect("push");
+        let u = next_update();
+        assert_eq!((u.term, u.seq), (good.into(), 2), "{u:?}");
+        assert_eq!(
+            indices(&u),
+            vec![0, 1, 2],
+            "the next push carries every row"
+        );
+        assert_eq!(reads.get(), 1, "the terminal is not read again");
+        assert!(router_rx.try_recv().is_err(), "reported once");
     }
 
     #[test]
@@ -872,6 +1059,7 @@ mod tests {
             Arc::new(ClientDamage::new(wake_tx)),
             Instant::now(),
             Arc::new(KeyStamps::new(false)),
+            unbounded().0,
         );
         let runner = std::thread::spawn(move || session.run());
         let mut reader = FrameReader::new(&peer);

@@ -3,11 +3,14 @@
 //! status board directly.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{never, unbounded};
 use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError, TerminalId};
 use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
+use jetty_term::TermState;
+use parking_lot::Mutex;
 
 use super::Router;
 use crate::damage::DamageMap;
@@ -36,6 +39,47 @@ impl TerminalSpawner for NoSpawner {
         _sink: Arc<dyn TerminalSink>,
     ) -> Result<Box<dyn TerminalIo>, PtyError> {
         Err(PtyError::EmptyShell { id })
+    }
+}
+
+/// A terminal handle that counts its `kill`s and does nothing else.
+struct KillCounting {
+    state: Arc<Mutex<TermState>>,
+    kills: Arc<AtomicUsize>,
+}
+
+/// A [`KillCounting`] handle, and the count of its kills.
+pub(super) fn kill_counting() -> (Box<dyn TerminalIo>, Arc<AtomicUsize>) {
+    let kills = Arc::new(AtomicUsize::new(0));
+    let io = KillCounting {
+        state: Arc::new(Mutex::new(TermState::new(10, 3, 0))),
+        kills: Arc::clone(&kills),
+    };
+    (Box::new(io), kills)
+}
+
+impl TerminalIo for KillCounting {
+    fn state(&self) -> &Arc<Mutex<TermState>> {
+        &self.state
+    }
+    fn write(&self, _bytes: Vec<u8>) {}
+    fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
+        Ok(())
+    }
+    fn foreground_is_shell(&self) -> bool {
+        true
+    }
+    fn foreground_pid(&self) -> Option<u32> {
+        None
+    }
+    fn shell_pid(&self) -> u32 {
+        0
+    }
+    fn cwd(&self) -> Option<String> {
+        None
+    }
+    fn kill(&self) {
+        self.kills.fetch_add(1, Ordering::SeqCst);
     }
 }
 

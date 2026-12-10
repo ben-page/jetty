@@ -46,6 +46,7 @@ mod workspaces;
 
 use agents::Agents;
 pub use agents::{AgentEvents, NoAgents};
+pub(crate) use panics::panic_text;
 pub(crate) use status::StatusBoard;
 use status::publish_visibility;
 
@@ -95,6 +96,10 @@ pub(crate) enum RouterMsg {
     Agent(jetty_agents::AgentEvent),
     /// The tray helper process of a launch ended.
     HelperEnded(u64, HelperEnd),
+    /// Work on a terminal off the router thread panicked (a session's
+    /// snapshot, say what): the terminal is stopped as after a router-side
+    /// panic (see `panics`).
+    TermPanicked(TerminalId, &'static str),
 }
 
 /// How [`Router::run`] ended.
@@ -530,6 +535,7 @@ impl Router {
             RouterMsg::Context(key, ctx) => self.on_context(key, ctx),
             RouterMsg::Agent(ev) => self.agent_event(ev),
             RouterMsg::HelperEnded(launch, end) => self.helper.ended(launch, end, Instant::now()),
+            RouterMsg::TermPanicked(t, what) => self.term_panicked(t, what),
         }
     }
 

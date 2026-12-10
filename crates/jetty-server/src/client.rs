@@ -402,6 +402,7 @@ pub(crate) fn start(
         Arc::clone(&damage),
         epoch,
         latency,
+        router.clone(),
     );
     let session = thread::Builder::new()
         .name(format!("jetty-session-{}", window.get()))

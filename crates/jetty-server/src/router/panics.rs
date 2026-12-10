@@ -3,7 +3,9 @@
 //! terminal the router holds stops that terminal: it is killed (its reader
 //! then reports the exit as usual), every window is told once, and its later
 //! events are dropped until that exit. Any other panic ends everything in
-//! order and the router reports that it ended after a panic.
+//! order and the router reports that it ended after a panic. A session that
+//! panics on a terminal reports it (`RouterMsg::TermPanicked`), and the
+//! terminal is stopped the same way.
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -37,6 +39,11 @@ pub(super) fn blamed(msg: &RouterMsg) -> Option<Blame> {
         RouterMsg::Context(ContextKey::Terminal(t), _) => (*t, "context answer", true),
         RouterMsg::Agent(ev) => (agent_terminal(ev)?, "agent event", true),
         RouterMsg::FromClient(_, m) => (command_terminal(m)?, "client command", false),
+        // A report is the terminal's own: once it is stopped, later reports
+        // (another session's, or the same terminal damaged again) are
+        // dropped. A panic while stopping it stops it again, which is
+        // idempotent.
+        RouterMsg::TermPanicked(t, _) => (*t, "panic report", true),
         RouterMsg::TermExited(..)
         | RouterMsg::Context(ContextKey::Probe(_), _)
         | RouterMsg::Attach(_)
@@ -109,7 +116,7 @@ fn command_terminal(msg: &ClientMsg) -> Option<TerminalId> {
 }
 
 /// A panic's message, when it carries one.
-pub(super) fn panic_text(panic: &(dyn Any + Send)) -> &str {
+pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
     panic
         .downcast_ref::<&'static str>()
         .copied()
@@ -176,6 +183,17 @@ impl Router {
             self.broadcast(&ServerMsg::Notice {
                 text: STOPPED_NOTICE.to_owned(),
             });
+        }
+    }
+
+    /// A report that work on terminal `t` off the router thread (`what`)
+    /// panicked: stops it as [`stop_after_panic`](Self::stop_after_panic)
+    /// does. A report for a terminal that has exited, or one already
+    /// stopped, does nothing: there is nothing left to kill, and every window
+    /// was told once.
+    pub(super) fn term_panicked(&mut self, t: TerminalId, what: &'static str) {
+        if self.terms.contains_key(&t) && !self.stopped.contains(&t) {
+            self.stop_after_panic(t, what, "(logged by the thread that panicked)");
         }
     }
 
@@ -357,6 +375,35 @@ mod tests {
         );
         let title = r.model.terminal(term).map(|i| i.title.clone());
         assert_eq!(title.as_deref(), Some("applied"));
+    }
+
+    /// A session reports a terminal whose snapshot panicked: stopped like a
+    /// router-side panic, once, however many sessions report it.
+    #[test]
+    fn a_reported_terminal_is_killed_once() {
+        use std::sync::atomic::Ordering;
+
+        let mut r = crate::router::test_support::router();
+        let mut poll = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let (term, gone) = (t(5), t(6));
+        let (io, kills) = crate::router::test_support::kill_counting();
+        r.terms.insert(term, io);
+        let report = |t| Wake::Msg(RouterMsg::TermPanicked(t, "snapshot"));
+
+        r.turn(report(term), &mut None, &mut poll);
+        assert_eq!(kills.load(Ordering::SeqCst), 1);
+        assert!(r.stopped.contains(&term), "stopped, so told once");
+        r.turn(report(term), &mut None, &mut poll);
+        assert_eq!(
+            kills.load(Ordering::SeqCst),
+            1,
+            "a second report kills nothing"
+        );
+
+        // A report that arrives after the terminal's exit: nothing to stop,
+        // and nobody is told.
+        r.turn(report(gone), &mut None, &mut poll);
+        assert!(!r.stopped.contains(&gone));
     }
 
     #[test]
