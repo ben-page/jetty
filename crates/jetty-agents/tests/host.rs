@@ -1112,7 +1112,7 @@ fn a_panic_in_apply_is_a_failed_add() {
 }
 
 /// The second `global_integration` call is the one the consent answer makes: its panic leaves
-/// the answer unanswered, not the host dead.
+/// a failed Add with its Notice, not a dead host or a silent one.
 #[test]
 fn a_panic_on_the_second_call_only_does_not_end_the_host() {
     let dir = tempfile::tempdir().unwrap();
@@ -1126,8 +1126,16 @@ fn a_panic_on_the_second_call_only_does_not_end_the_host() {
         adapter: AdapterId::new("s1").unwrap(),
         choice: ConsentChoiceCore::Add,
     });
-    h.barrier();
+    let AgentEvent::Notice(text) = h.expect("a Notice", is_notice) else {
+        unreachable!()
+    };
+    assert!(text.contains("Could not add"), "{text}");
     assert!(!path.exists());
+    let seen = h.barrier();
+    assert!(
+        seen.iter().all(|e| !is_notice(e)),
+        "one Notice only: {seen:?}"
+    );
 }
 
 #[test]

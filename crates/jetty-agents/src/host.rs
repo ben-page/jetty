@@ -437,17 +437,24 @@ impl HostThread {
                     tracing::warn!(adapter = %id, "consent for an unknown adapter ignored");
                     return;
                 };
-                let Some(integration) = guarded("global integration", || {
+                // A panic in `global_integration` and a failed write are the same failed Add.
+                let result = match guarded("global integration", || {
                     adapter.adapter.global_integration()
-                })
-                .flatten() else {
-                    tracing::warn!(adapter = %id, "consent for an adapter with no integration");
-                    return;
+                }) {
+                    Some(Some(integration)) => settings_write::apply(
+                        Path::new(&integration.path),
+                        adapter.adapter.as_ref(),
+                    )
+                    .map(|()| integration.path),
+                    Some(None) => {
+                        tracing::warn!(adapter = %id, "consent for an adapter with no integration");
+                        return;
+                    }
+                    None => Err(settings_write::WriteError::AdapterPanicked),
                 };
-                match settings_write::apply(Path::new(&integration.path), adapter.adapter.as_ref())
-                {
-                    Ok(()) => {
-                        tracing::info!(adapter = %id, path = %integration.path, "agent integration added");
+                match result {
+                    Ok(path) => {
+                        tracing::info!(adapter = %id, %path, "agent integration added");
                         self.consent.added(id);
                     }
                     Err(e) => {
