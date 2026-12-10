@@ -99,8 +99,10 @@ pub struct TestServer {
     /// The socket path.
     pub sock: PathBuf,
     /// Ends the server and its terminals; `Drop` signals it, which no queue
-    /// budget can lose (a window's `QuitAll` can be).
-    shutdown: Sender<()>,
+    /// budget can lose (a window's `QuitAll` can be). `None` for a server
+    /// whose caller holds the only sender (`start_with_shutdown`), so that
+    /// dropping it really disconnects the channel.
+    shutdown: Option<Sender<()>>,
     done: Receiver<Result<(), ServerError>>,
     exited: bool,
 }
@@ -116,7 +118,7 @@ impl TestServer {
 
     /// A server with a fresh runtime dir and the given state dir.
     pub fn start_with_state(state: &Path) -> Self {
-        Self::start_inner(state, |_| {}, ExitWaits::default())
+        Self::start_inner(state, |_| {}, ExitWaits::default(), None)
     }
 
     /// A server with fresh dirs that ends everything, as on `SIGTERM`, when
@@ -132,9 +134,9 @@ impl TestServer {
         waits: ExitWaits,
     ) -> (Self, Sender<()>) {
         let state = tempfile::tempdir().expect("state dir");
-        let mut s = Self::start_inner(state.path(), tweak, waits);
+        let (tx, rx) = bounded(1);
+        let mut s = Self::start_inner(state.path(), tweak, waits, Some(rx));
         s.state_tmp = Some(state);
-        let tx = s.shutdown.clone();
         (s, tx)
     }
 
@@ -149,7 +151,7 @@ impl TestServer {
     /// while a [`GatedStore`] is closed).
     pub fn start_with_waits(tweak: impl FnOnce(&mut ServerConfig), waits: ExitWaits) -> Self {
         let state = tempfile::tempdir().expect("state dir");
-        let mut s = Self::start_inner(state.path(), tweak, waits);
+        let mut s = Self::start_inner(state.path(), tweak, waits, None);
         s.state_tmp = Some(state);
         s
     }
@@ -167,13 +169,24 @@ impl TestServer {
                 cfg.live = rx;
             },
             ExitWaits::default(),
+            None,
         );
         s.state_tmp = Some(state);
         (s, tx)
     }
 
-    fn start_inner(state: &Path, tweak: impl FnOnce(&mut ServerConfig), waits: ExitWaits) -> Self {
-        let (shutdown_tx, shutdown) = bounded(1);
+    fn start_inner(
+        state: &Path,
+        tweak: impl FnOnce(&mut ServerConfig),
+        waits: ExitWaits,
+        caller_shutdown: Option<Receiver<()>>,
+    ) -> Self {
+        let (shutdown_tx, shutdown) = if let Some(rx) = caller_shutdown {
+            (None, rx)
+        } else {
+            let (tx, rx) = bounded(1);
+            (Some(tx), rx)
+        };
         let runtime = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir()
@@ -264,12 +277,26 @@ impl Drop for TestServer {
         if self.exited {
             return;
         }
-        // End every terminal so no shell outlives the test. Not a window's
-        // `QuitAll`: under a tiny `queue_budget.msgs` the server drops that
-        // window for overflow before it handles the quit, and the drop would
-        // wait out `LIVENESS`.
-        let _ = self.shutdown.try_send(());
-        let _ = self.done.recv_timeout(LIVENESS);
+        // End every terminal so no shell outlives the test, and wait for the
+        // server to return: a test that holds the server in its exit (a closed
+        // gate) must release it before the server drops.
+        if let Some(shutdown) = &self.shutdown {
+            // Not a window's `QuitAll`: under a tiny queue budget the server
+            // drops that window for overflow before it handles the quit, and
+            // the drop would wait out `LIVENESS`.
+            let _ = shutdown.try_send(());
+            let _ = self.done.recv_timeout(LIVENESS);
+        } else if let Ok(s) = connect_at(&self.sock) {
+            // The caller holds the shutdown sender: end it as a window would.
+            let _ = write_msg(&mut &s, &hello());
+            let attach = ClientMsg::Attach {
+                to: AttachTo::Default,
+                launch: None,
+            };
+            let _ = write_msg(&mut &s, &attach);
+            let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
+            let _ = self.done.recv_timeout(LIVENESS);
+        }
     }
 }
 
