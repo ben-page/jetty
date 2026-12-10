@@ -23,12 +23,12 @@
 //!   started.
 //! - `Watch` of a file that does not exist yet keeps watching: the host delivers its bytes once it
 //!   appears (Claude Code writes a new session's transcript only after the first message).
-//!   Watched files are opened without following a symlink and checked every
-//!   the poll interval: growth arrives as `FileAppended` (new bytes only), a shrink or a
-//!   replacement as `FileReset` followed by the bytes from the start.
+//!   Watched files are opened without following a symlink and checked every poll interval
+//!   ([`AgentHostConfig`], 250 ms by default): growth arrives as `FileAppended` (new bytes
+//!   only), a shrink or a replacement as `FileReset` followed by the bytes from the start.
 //! - Agent text is cut before the sink: a title to [`MAX_TITLE_CHARS`], command text to
 //!   [`MAX_COMMAND_TEXT_CHARS`], command output to [`MAX_OUTPUT_BYTES`], on a character boundary.
-//! - `Tick` arrives every [`TICK_INTERVAL`].
+//! - `Tick` arrives every tick interval ([`AgentHostConfig`], 2 s by default).
 
 mod claude;
 mod files;
@@ -44,9 +44,9 @@ pub use generic::GenericAdapter;
 pub use host::{AgentHost, AgentHostConfig, AgentHostError, ProcessLookup};
 pub use service::{AgentCmd, AgentEvent, AgentService, AgentSink};
 
-/// How often the host sends [`AgentInput::Tick`](jetty_core::agent::AgentInput::Tick). The Claude
-/// Code monitor re-reads its pidfile on every tick.
-pub const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often the host sends [`AgentInput::Tick`](jetty_core::agent::AgentInput::Tick) by default
+/// ([`AgentHostConfig`]). The Claude Code monitor re-reads its pidfile on every tick.
+pub(crate) const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Longest title the host passes on, in characters. Larger than the router's own cut
 /// (`MAX_TITLE`), so the router's cut still happens.

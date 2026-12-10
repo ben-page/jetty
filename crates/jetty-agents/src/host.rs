@@ -71,8 +71,7 @@ impl AgentHostConfig {
 }
 
 impl Default for AgentHostConfig {
-    /// Polls every [`POLL_INTERVAL`] (250 ms), ticks every [`TICK_INTERVAL`] (2 s) and gives a
-    /// hook peer 2 s for its line.
+    /// Polls every 250 ms, ticks every 2 s and gives a hook peer 2 s for its line.
     fn default() -> Self {
         Self::new(POLL_INTERVAL, TICK_INTERVAL, HOOK_LINE_TIMEOUT)
     }
@@ -132,7 +131,8 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
-    /// Reads `adapter`'s id and name; `None` (logged) if it panics doing so.
+    /// Reads `adapter`'s id, name and file roots; `None` (logged) if it panics reading the id or
+    /// the name. A panic reading the roots leaves it with none.
     fn read(adapter: Arc<dyn AgentAdapter>) -> Option<Self> {
         let (id, name) = guarded("adapter identity", || {
             (adapter.id(), adapter.display_name())

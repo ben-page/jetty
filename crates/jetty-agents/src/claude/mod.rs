@@ -163,8 +163,8 @@ impl AgentAdapter for ClaudeCodeAdapter {
         monitor::ClaudeMonitor::start(&self.config.config_dir, cx)
     }
 
-    /// The `projects` and `sessions` folders of the config folder; `None` for a path that is
-    /// not UTF-8 (nothing readable then).
+    /// The `projects` and `sessions` folders of the config folder; an empty list for a path that
+    /// is not UTF-8 (nothing readable then).
     fn file_roots(&self) -> Vec<String> {
         ["projects", "sessions"]
             .iter()
