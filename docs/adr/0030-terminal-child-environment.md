@@ -1,6 +1,6 @@
 # 0030. The terminal child's environment is defined in one function
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-10 (#304, protocol 18): windows send the four session variables on `Attach`; shells still ignore them (#294)
 - Date: 2026-12-10
 - Deciders: owner, Claude session
 
@@ -39,7 +39,9 @@ non-UTF-8 data passes untouched.
   test seams `JETTY_DBUS_SEED` and `JETTY_SMOKE_DUMP`. They are not listed in the code.
 - **Session variables pass through as the server has them:** `DISPLAY`, `WAYLAND_DISPLAY`, `SSH_AUTH_SOCK`,
   `DBUS_SESSION_BUS_ADDRESS`. Taking them from the launching client (they differ per window) needs a wire change and is
-  deferred to a follow-up issue.
+  deferred to a follow-up issue. Amended 2026-12-10 (#304): the wire change is made. A window sends its own four
+  variables in `Attach.env` (`ClientEnv`, protocol 18; empty or invalid values are dropped). Only the tray helper uses
+  one, the bus address (ADR-0026); shells still take the server's, and applying the rest is #294.
 
 **Rule for adding to the lists.** The lists are explicit, not a `JETTY_` prefix, so a new process knob is not stripped
 silently. A new variable Jetty sets for one terminal goes in `JETTY_PER_TERMINAL`; a new terminal or launcher variable
