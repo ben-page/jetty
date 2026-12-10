@@ -148,7 +148,7 @@ pub struct KeyRecord {
 /// and never blocks or touches the OS; a second `drain` with nothing new appends nothing. `mods_now` is `None` while
 /// the platform cannot tell, and a `drain` does not change it. Neither method requires `Send`.
 pub trait KeyTap {
-    /// Appends the records that arrived since the last call, oldest first.
+    /// Appends the records that arrived since the last call, oldest first. Never blocks and never touches the OS.
     fn drain(&mut self, out: &mut Vec<KeyRecord>);
     /// The modifiers held now, or `None` while the platform cannot tell.
     fn mods_now(&self) -> Option<KeyMods>;

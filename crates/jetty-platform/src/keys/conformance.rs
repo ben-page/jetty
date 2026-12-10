@@ -8,7 +8,8 @@ use crate::keys::{KeyAction, KeyMods, KeyRecord, KeyTap, KeypadKey, MAX_KEY_RECO
 /// # Panics
 ///
 /// When the tap appends out of order, clears or reorders what `out` held, returns anything again on a second
-/// `drain`, appends more than [`MAX_KEY_RECORDS`] or changes `mods_now` by draining.
+/// `drain`, or changes `mods_now` by draining; also when `expected` is longer than [`MAX_KEY_RECORDS`] (no tap may
+/// append more).
 pub fn key_tap_conformance<T: KeyTap>(mut primed: T, expected: &[KeyRecord]) {
     assert!(
         expected.len() <= MAX_KEY_RECORDS,
@@ -34,10 +35,6 @@ pub fn key_tap_conformance<T: KeyTap>(mut primed: T, expected: &[KeyRecord]) {
         &out[1..],
         expected,
         "drain must append the records in arrival order, each once"
-    );
-    assert!(
-        out.len() - 1 <= MAX_KEY_RECORDS,
-        "drain must append at most MAX_KEY_RECORDS"
     );
     assert_eq!(primed.mods_now(), before, "drain must not change mods_now");
 
