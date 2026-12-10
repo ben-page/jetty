@@ -4,7 +4,8 @@
 //! under `cfg(test)` and the `conformance` feature, for adapter crates' own tests.
 
 use super::{
-    AdapterId, AgentAdapter, AgentInput, AgentOutput, DetectContext, Detection, MonitorContext,
+    AdapterId, AgentAdapter, AgentInput, AgentIntegration, AgentOutput, DetectContext, Detection,
+    MonitorContext,
 };
 use crate::ids::TerminalId;
 
@@ -29,8 +30,9 @@ fn assert_no_activity(outs: &[AgentOutput], what: &str) {
 /// Asserts that `a` meets the adapter contract.
 ///
 /// Checks that the id round-trips, an empty context detects `No`, `detect` accepts every one of
-/// `samples`, a monitor survives a fixed stream of garbage inputs without emitting `Activity`,
-/// and `apply_integration` refuses unparsable bytes.
+/// `samples`, and a monitor survives a fixed stream of garbage inputs without emitting
+/// `Activity`. An adapter with an [`integration`](AgentAdapter::integration) is also held to
+/// the integration's contract.
 ///
 /// # Panics
 /// On any contract violation.
@@ -50,7 +52,6 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
         terminal: TerminalId::from(1),
         cwd: None,
         detection: Detection::ByProfile,
-        hooks_per_process: false,
         foreground: None,
     };
     let (mut monitor, initial) = a.monitor(cx);
@@ -105,22 +106,49 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
         assert_no_activity(&monitor.handle(input), &what);
     }
 
+    if let Some(i) = a.integration() {
+        integration_conformance(i);
+    }
+}
+
+/// Asserts that an adapter's integration meets its contract: `global_integration` answers the
+/// same on every call, `apply_integration` refuses unparsable bytes, and what it returns has the
+/// integration (`integration_present`).
+fn integration_conformance(i: &dyn AgentIntegration) {
+    let first = i.global_integration();
+    for _ in 0..3 {
+        assert_eq!(
+            i.global_integration(),
+            first,
+            "global_integration must answer the same on every call"
+        );
+    }
     assert!(
-        a.apply_integration(Some(b"not json")).is_err(),
+        i.apply_integration(Some(b"not json")).is_err(),
         "apply_integration must refuse unparsable input"
     );
-    let _ = a.global_integration();
-    let _ = a.integration_present(None);
-    let _ = a.integration_present(Some(b"not json"));
+    let mut current: Option<Vec<u8>> = None;
+    for _ in 0..2 {
+        // Absent, then the integration's own output applied again.
+        let Ok(applied) = i.apply_integration(current.as_deref()) else {
+            break;
+        };
+        assert!(
+            i.integration_present(Some(&applied)),
+            "the output of apply_integration must satisfy integration_present"
+        );
+        current = Some(applied);
+    }
+    let _ = i.integration_present(None);
+    let _ = i.integration_present(Some(b"not json"));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
-    use crate::agent::{
-        AgentMonitor, AgentSessionId, GlobalIntegration, IntegrationError, LaunchPlan,
-        LaunchRequest,
-    };
+    use crate::agent::{AgentMonitor, GlobalIntegration, IntegrationError};
 
     struct Quiet;
     struct QuietMonitor;
@@ -148,21 +176,6 @@ mod tests {
         fn monitor(&self, _: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
             (Box::new(QuietMonitor), Vec::new())
         }
-        fn launch_plan(&self, _: &LaunchRequest) -> Option<LaunchPlan> {
-            None
-        }
-        fn resume_command(&self, _: &AgentSessionId) -> Option<Vec<String>> {
-            None
-        }
-        fn global_integration(&self) -> Option<GlobalIntegration> {
-            None
-        }
-        fn integration_present(&self, _: Option<&[u8]>) -> bool {
-            false
-        }
-        fn apply_integration(&self, _: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
-            Err(IntegrationError::Unsupported("none".into()))
-        }
     }
 
     #[test]
@@ -174,14 +187,35 @@ mod tests {
         adapter_conformance(&Quiet, &[sample]);
     }
 
-    #[derive(Clone, Copy)]
+    /// The word the fake integration adds to a file of one word per line: present when a line is
+    /// it. A line holding a space is unparsable.
+    const MARK: &[u8] = b"jetty";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum Flaw {
+        /// None: a correct adapter with an integration.
+        No,
         AcceptsGarbageIntegration,
         DetectsEmptyContext,
         ChattyMonitor,
+        /// `global_integration` names another file on each call.
+        UnsteadyIntegration,
+        /// `apply_integration` returns contents `integration_present` does not accept.
+        AppliesWithoutPresence,
     }
 
-    struct Flawed(Flaw);
+    struct Flawed {
+        flaw: Flaw,
+        calls: AtomicU32,
+    }
+
+    fn flawed(flaw: Flaw) -> Flawed {
+        Flawed {
+            flaw,
+            calls: AtomicU32::new(0),
+        }
+    }
+
     struct ChattyMonitor;
 
     impl AgentMonitor for ChattyMonitor {
@@ -204,55 +238,87 @@ mod tests {
             String::new()
         }
         fn detect(&self, _: &DetectContext) -> Detection {
-            if matches!(self.0, Flaw::DetectsEmptyContext) {
+            if self.flaw == Flaw::DetectsEmptyContext {
                 Detection::ByProfile
             } else {
                 Detection::No
             }
         }
         fn monitor(&self, _: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
-            if matches!(self.0, Flaw::ChattyMonitor) {
+            if self.flaw == Flaw::ChattyMonitor {
                 (Box::new(ChattyMonitor), Vec::new())
             } else {
                 (Box::new(QuietMonitor), Vec::new())
             }
         }
-        fn launch_plan(&self, _: &LaunchRequest) -> Option<LaunchPlan> {
-            None
+        fn integration(&self) -> Option<&dyn AgentIntegration> {
+            Some(self)
         }
-        fn resume_command(&self, _: &AgentSessionId) -> Option<Vec<String>> {
-            None
-        }
+    }
+
+    impl AgentIntegration for Flawed {
         fn global_integration(&self) -> Option<GlobalIntegration> {
-            None
-        }
-        fn integration_present(&self, _: Option<&[u8]>) -> bool {
-            false
-        }
-        fn apply_integration(&self, c: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
-            if matches!(self.0, Flaw::AcceptsGarbageIntegration) {
-                Ok(c.unwrap_or_default().to_vec())
+            let n = if self.flaw == Flaw::UnsteadyIntegration {
+                self.calls.fetch_add(1, Ordering::Relaxed)
             } else {
-                Err(IntegrationError::Unsupported("none".into()))
-            }
+                0
+            };
+            Some(GlobalIntegration {
+                path: format!("/no/such/settings-{n}"),
+                addition: "jetty".into(),
+            })
         }
+        fn integration_present(&self, current: Option<&[u8]>) -> bool {
+            current.is_some_and(|c| c.split(|&b| b == b'\n').any(|line| line == MARK))
+        }
+        fn apply_integration(&self, current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
+            let current = current.unwrap_or_default();
+            if self.flaw != Flaw::AcceptsGarbageIntegration && current.contains(&b' ') {
+                return Err(IntegrationError::Unparsable("not one word per line".into()));
+            }
+            if self.flaw == Flaw::AppliesWithoutPresence || self.integration_present(Some(current))
+            {
+                return Ok(current.to_vec());
+            }
+            let mut out = current.to_vec();
+            out.extend_from_slice(MARK);
+            out.push(b'\n');
+            Ok(out)
+        }
+    }
+
+    #[test]
+    fn adapter_with_an_integration_conforms() {
+        adapter_conformance(&flawed(Flaw::No), &[]);
     }
 
     #[test]
     #[should_panic(expected = "refuse unparsable")]
     fn accepting_garbage_integration_fails_conformance() {
-        adapter_conformance(&Flawed(Flaw::AcceptsGarbageIntegration), &[]);
+        adapter_conformance(&flawed(Flaw::AcceptsGarbageIntegration), &[]);
     }
 
     #[test]
     #[should_panic(expected = "must not detect")]
     fn detecting_an_empty_context_fails_conformance() {
-        adapter_conformance(&Flawed(Flaw::DetectsEmptyContext), &[]);
+        adapter_conformance(&flawed(Flaw::DetectsEmptyContext), &[]);
     }
 
     #[test]
     #[should_panic(expected = "Activity from garbage")]
     fn activity_from_garbage_fails_conformance() {
-        adapter_conformance(&Flawed(Flaw::ChattyMonitor), &[]);
+        adapter_conformance(&flawed(Flaw::ChattyMonitor), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "same on every call")]
+    fn an_unsteady_global_integration_fails_conformance() {
+        adapter_conformance(&flawed(Flaw::UnsteadyIntegration), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "integration_present")]
+    fn applying_without_presence_fails_conformance() {
+        adapter_conformance(&flawed(Flaw::AppliesWithoutPresence), &[]);
     }
 }

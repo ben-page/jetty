@@ -1,12 +1,13 @@
 //! The generic adapter: any program that reports OSC 7501 status.
 
 use jetty_core::agent::{
-    AdapterId, AgentAdapter, AgentInput, AgentMonitor, AgentOutput, AgentSessionId, DetectContext,
-    Detection, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest, MonitorContext,
+    AdapterId, AgentAdapter, AgentInput, AgentMonitor, AgentOutput, DetectContext, Detection,
+    MonitorContext,
 };
 
 /// Adapter for programs with no specific support. It only claims a terminal; the router names the
-/// tab from the OSC 7501 root title (D10), so its monitor emits nothing.
+/// tab from the OSC 7501 root title (D10), so its monitor emits nothing. It has no launch plan
+/// and no integration.
 #[derive(Debug, Default)]
 pub struct GenericAdapter;
 
@@ -47,28 +48,6 @@ impl AgentAdapter for GenericAdapter {
 
     fn monitor(&self, _: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>) {
         (Box::new(GenericMonitor), Vec::new())
-    }
-
-    fn launch_plan(&self, _: &LaunchRequest) -> Option<LaunchPlan> {
-        None
-    }
-
-    fn resume_command(&self, _: &AgentSessionId) -> Option<Vec<String>> {
-        None
-    }
-
-    fn global_integration(&self) -> Option<GlobalIntegration> {
-        None
-    }
-
-    fn integration_present(&self, _: Option<&[u8]>) -> bool {
-        false
-    }
-
-    fn apply_integration(&self, _: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
-        Err(IntegrationError::Unsupported(
-            "the generic adapter has no integration".to_owned(),
-        ))
     }
 }
 

@@ -8,7 +8,7 @@ pub(crate) mod transcript;
 use std::path::{Path, PathBuf};
 
 use jetty_core::agent::{
-    AdapterId, AgentAdapter, AgentMonitor, AgentOutput, AgentSessionId, DetectContext, Detection,
+    AdapterId, AgentAdapter, AgentIntegration, AgentMonitor, AgentOutput, DetectContext, Detection,
     ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
     MonitorContext,
 };
@@ -66,9 +66,9 @@ pub fn encode_project_dir(cwd: &str) -> Option<String> {
 /// Longest `projects/` folder name Claude keeps as is.
 const MAX_PROJECT_DIR: usize = 200;
 
-/// Whether a session id is safe to use as a file stem and a command-line value: non-empty,
-/// only `[A-Za-z0-9_-]`, not starting with `-`. Claude's ids are UUIDs; anything else is refused
-/// before a path or an argument is built from it.
+/// Whether a session id is safe to use as a file stem: non-empty, only `[A-Za-z0-9_-]`, not
+/// starting with `-`. Claude's ids are UUIDs; anything else is refused before a path is built
+/// from it.
 pub(crate) fn is_safe_session_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with('-')
@@ -130,13 +130,12 @@ impl AgentAdapter for ClaudeCodeAdapter {
         })
     }
 
-    /// `claude --resume=<id>`, one argument so the id can never read as a flag; `None` for an id
-    /// that is not [safe](is_safe_session_id).
-    fn resume_command(&self, session: &AgentSessionId) -> Option<Vec<String>> {
-        is_safe_session_id(session.as_str())
-            .then(|| vec!["claude".to_owned(), format!("--resume={session}")])
+    fn integration(&self) -> Option<&dyn AgentIntegration> {
+        Some(self)
     }
+}
 
+impl AgentIntegration for ClaudeCodeAdapter {
     /// The guarded hooks block (D12) added to `<config_dir>/settings.json`; `None` without a hook
     /// command or when the path is not UTF-8 (a lossy path would name another file).
     fn global_integration(&self) -> Option<GlobalIntegration> {
@@ -286,19 +285,16 @@ mod tests {
     }
 
     #[test]
-    fn integration_and_resume() {
-        let a = adapter();
-        assert_eq!(
-            a.resume_command(&AgentSessionId::new("s-1").unwrap()),
-            Some(vec!["claude".into(), "--resume=s-1".into()])
-        );
-        for unsafe_id in ["-p", "--model=x", "a/b", "../x", "a b", "a.b"] {
-            assert_eq!(
-                a.resume_command(&AgentSessionId::new(unsafe_id).unwrap()),
-                None,
-                "{unsafe_id}"
-            );
+    fn safe_session_ids() {
+        assert!(is_safe_session_id("s-1"));
+        for unsafe_id in ["", "-p", "--model=x", "a/b", "../x", "a b", "a.b"] {
+            assert!(!is_safe_session_id(unsafe_id), "{unsafe_id}");
         }
+    }
+
+    #[test]
+    fn global_integration_adds_the_hooks() {
+        let a = adapter();
         let g = a.global_integration().unwrap();
         assert_eq!(g.path, "/home/u/.claude/settings.json");
         assert!(g.addition.contains("JETTY_HOOK_SOCKET"));

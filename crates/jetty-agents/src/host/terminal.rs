@@ -133,9 +133,9 @@ fn act(out: &mut Out<'_>, agent: &mut Agent, o: AgentOutput, queue: &mut VecDequ
         AgentOutput::Activity(event) => out.activity.push(event),
         AgentOutput::ActivityReset => out.event(AgentEvent::ActivityReset { terminal }),
         AgentOutput::Read { path } => queue.push_back(files::read(&path)),
-        AgentOutput::Watch { path, from } => {
+        AgentOutput::Watch { path } => {
             agent.watches.retain(|w| w.path() != path);
-            let mut w = Watch::new(path, from);
+            let mut w = Watch::new(path);
             queue.extend(w.poll());
             agent.watches.push(w);
         }

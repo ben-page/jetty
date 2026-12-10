@@ -141,19 +141,8 @@ pub struct MonitorContext {
     pub cwd: Option<String>,
     /// How the adapter was chosen.
     pub detection: Detection,
-    /// Whether per-process hooks were injected at launch.
-    pub hooks_per_process: bool,
     /// The foreground process at start.
     pub foreground: Option<ForegroundProcess>,
-}
-
-/// Where a watch starts reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WatchFrom {
-    /// The file's start.
-    Start,
-    /// The file's current end.
-    End,
 }
 
 /// An event the host delivers to a monitor.
@@ -210,12 +199,10 @@ pub enum AgentOutput {
         /// The file.
         path: String,
     },
-    /// Start watching a file.
+    /// Start watching a file, from its start.
     Watch {
         /// The file.
         path: String,
-        /// Where to start.
-        from: WatchFrom,
     },
     /// Stop watching a file.
     Unwatch {
@@ -307,7 +294,7 @@ pub enum IntegrationError {
     /// The current file is not understood; it is left alone.
     #[error("cannot parse the existing settings: {0}")]
     Unparsable(String),
-    /// This adapter has no integration or the file's shape is not supported.
+    /// The integration cannot be made now or the file's shape is not supported.
     #[error("unsupported: {0}")]
     Unsupported(String),
 }
@@ -315,7 +302,8 @@ pub enum IntegrationError {
 /// Recognises one kind of agent and starts monitors for it.
 ///
 /// Called on the agent host thread only. Implementations must not block, do I/O, or panic on any
-/// input (standards §1.3).
+/// input (standards §1.3). Launching and the global integration are optional capabilities: their
+/// default bodies mean the adapter has none.
 pub trait AgentAdapter: Send + Sync {
     /// The adapter's id.
     fn id(&self) -> AdapterId;
@@ -326,14 +314,25 @@ pub trait AgentAdapter: Send + Sync {
     /// Starts a monitor, with the outputs to act on first.
     fn monitor(&self, cx: MonitorContext) -> (Box<dyn AgentMonitor>, Vec<AgentOutput>);
     /// Extra arguments and environment for launching the agent, if any.
-    fn launch_plan(&self, req: &LaunchRequest) -> Option<LaunchPlan>;
-    /// The command that resumes an agent session, if known.
-    fn resume_command(&self, session: &AgentSessionId) -> Option<Vec<String>>;
-    /// The global change the adapter would make, if it has one.
+    fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
+        None
+    }
+    /// The global change the adapter offers to make with the user's consent, if any.
+    fn integration(&self) -> Option<&dyn AgentIntegration> {
+        None
+    }
+}
+
+/// An adapter's global integration: a change to the agent's own settings file, made only with
+/// the user's consent. Called on the agent host thread only; the host reads and writes the file
+/// (ADR-0019). Implementations must not block, do I/O, or panic on any input.
+pub trait AgentIntegration {
+    /// The change it would make, if it can make one now. The same answer on every call.
     fn global_integration(&self) -> Option<GlobalIntegration>;
     /// Whether `current` (the file's bytes, or `None` if absent) already has the integration.
     fn integration_present(&self, current: Option<&[u8]>) -> bool;
-    /// The file's new contents with the integration added.
+    /// The file's new contents with the integration added; they have the integration
+    /// ([`integration_present`](Self::integration_present)).
     ///
     /// # Errors
     /// [`IntegrationError`] when `current` cannot be safely extended.

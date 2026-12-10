@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 use jetty_core::agent::{
     ActivityEvent, ActivityKey, AgentInput, AgentMonitor, AgentOutput, AgentSessionId,
-    CommandOutcome, Detection, ForegroundProcess, MonitorContext, WatchFrom,
+    CommandOutcome, Detection, ForegroundProcess, MonitorContext,
 };
 
 use super::hooks::{HookPayload, parse_hook};
@@ -315,10 +315,7 @@ impl ClaudeMonitor {
             out.push(AgentOutput::Unwatch { path: old });
         }
         self.parser = TranscriptParser::new();
-        out.push(AgentOutput::Watch {
-            path: path.clone(),
-            from: WatchFrom::Start,
-        });
+        out.push(AgentOutput::Watch { path: path.clone() });
         self.watched = Some(path);
     }
 
@@ -503,7 +500,6 @@ mod tests {
     use super::*;
     use jetty_core::agent::{
         ActivityEvent, ActivityKey, AgentSessionId, CommandOutcome, Detection, ForegroundProcess,
-        WatchFrom,
     };
     use jetty_core::ids::TerminalId;
 
@@ -529,7 +525,6 @@ mod tests {
                 terminal: TerminalId::from(1),
                 cwd: Some("/w/p".into()),
                 detection,
-                hooks_per_process: false,
                 foreground,
             },
         )
@@ -540,10 +535,7 @@ mod tests {
     }
 
     fn watch(path: &str) -> AgentOutput {
-        AgentOutput::Watch {
-            path: path.into(),
-            from: WatchFrom::Start,
-        }
+        AgentOutput::Watch { path: path.into() }
     }
 
     fn unwatch(path: &str) -> AgentOutput {
@@ -780,7 +772,6 @@ mod tests {
             terminal: TerminalId::from(1),
             cwd: None,
             detection: Detection::ByProcess,
-            hooks_per_process: false,
             foreground: None,
         };
         let (mut m, _) = ClaudeMonitor::new(Path::new(CFG), cx);

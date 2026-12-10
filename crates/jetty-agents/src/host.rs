@@ -137,6 +137,23 @@ impl Registered {
         })?;
         Some(Self { adapter, id, name })
     }
+
+    /// Writes the adapter's global integration into its settings file: the path written, or
+    /// why not; `None` if the adapter offers no integration now. A panic in the adapter is a
+    /// failed write.
+    fn write_integration(&self) -> Option<Result<String, settings_write::WriteError>> {
+        let panicked = || Some(Err(settings_write::WriteError::AdapterPanicked));
+        let Some(integration) = guarded("integration", || self.adapter.integration()) else {
+            return panicked();
+        };
+        let integration = integration?;
+        let Some(global) = guarded("global integration", || integration.global_integration())
+        else {
+            return panicked();
+        };
+        let global = global?;
+        Some(settings_write::apply(Path::new(&global.path), integration).map(|()| global.path))
+    }
 }
 
 /// What reaches the host thread.
@@ -405,8 +422,6 @@ impl HostThread {
             terminal,
             cwd: t.cwd.clone(),
             detection,
-            // A profile launch is the only one given per-process hooks (Task 9).
-            hooks_per_process: detection == Detection::ByProfile,
             foreground: t.foreground.clone(),
         };
         let Some((monitor, first)) = guarded("monitor", || a.adapter.monitor(cx)) else {
@@ -447,20 +462,9 @@ impl HostThread {
                     tracing::warn!(adapter = %id, "consent for an unknown adapter ignored");
                     return;
                 };
-                // A panic in `global_integration` and a failed write are the same failed Add.
-                let result = match guarded("global integration", || {
-                    adapter.adapter.global_integration()
-                }) {
-                    Some(Some(integration)) => settings_write::apply(
-                        Path::new(&integration.path),
-                        adapter.adapter.as_ref(),
-                    )
-                    .map(|()| integration.path),
-                    Some(None) => {
-                        tracing::warn!(adapter = %id, "consent for an adapter with no integration");
-                        return;
-                    }
-                    None => Err(settings_write::WriteError::AdapterPanicked),
+                let Some(result) = adapter.write_integration() else {
+                    tracing::warn!(adapter = %id, "consent for an adapter with no integration");
+                    return;
                 };
                 match result {
                     Ok(path) => {

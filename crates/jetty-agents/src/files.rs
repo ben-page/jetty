@@ -5,7 +5,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use jetty_core::agent::{AgentInput, WatchFrom};
+use jetty_core::agent::AgentInput;
 use jetty_platform::{file_identity, open_read_no_follow, open_read_nonblocking, utf8_entry_names};
 
 /// Most bytes a `Read` answers with: a longer file is cut, a longer listing loses its last names.
@@ -120,20 +120,13 @@ struct Seen {
 #[derive(Debug)]
 pub(crate) struct Watch {
     path: String,
-    from: WatchFrom,
-    first_poll: bool,
     seen: Option<Seen>,
 }
 
 impl Watch {
-    /// A watch of `path` starting at `from`; nothing is read until [`poll`](Self::poll).
-    pub(crate) fn new(path: String, from: WatchFrom) -> Self {
-        Self {
-            path,
-            from,
-            first_poll: true,
-            seen: None,
-        }
+    /// A watch of `path` from its start; nothing is read until [`poll`](Self::poll).
+    pub(crate) fn new(path: String) -> Self {
+        Self { path, seen: None }
     }
 
     /// The watched file.
@@ -143,10 +136,8 @@ impl Watch {
 
     /// Checks the file once. Grown: `FileAppended` with only the new bytes (at most
     /// [`WATCH_CHUNK`]). Shrunk or replaced (another inode): `FileReset`, then its bytes from the
-    /// start. `WatchFrom::End` skips what a file already holds at the first poll; a file that
-    /// appears later is read from its start.
+    /// start.
     pub(crate) fn poll(&mut self) -> Vec<AgentInput> {
-        let first = std::mem::replace(&mut self.first_poll, false);
         let mut out = Vec::new();
         let file = match open_read_no_follow(Path::new(&self.path)) {
             Ok(f) => f,
@@ -165,7 +156,6 @@ impl Watch {
         }
         let (id, len) = (file_identity(&meta), meta.len());
         let offset = match self.seen {
-            None if first && self.from == WatchFrom::End => len,
             None => 0,
             Some(s) if s.id != id || len < s.offset => {
                 out.push(AgentInput::FileReset {
@@ -298,7 +288,7 @@ pub(crate) mod tests {
     fn watch_waits_appends_and_resets() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
-        let mut w = Watch::new(s(&path), WatchFrom::Start);
+        let mut w = Watch::new(s(&path));
         assert_eq!(w.poll(), Vec::new(), "missing: wait");
         fs::write(&path, "one\n").unwrap();
         assert_eq!(appended(&mut w), b"one\n");
@@ -340,23 +330,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn watch_from_end_skips_existing_bytes_and_refuses_symlinks() {
+    fn watch_refuses_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         fs::write(&path, "old\n").unwrap();
-        let mut w = Watch::new(s(&path), WatchFrom::End);
-        assert_eq!(appended(&mut w), b"");
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"new\n")
-            .unwrap();
-        assert_eq!(appended(&mut w), b"new\n");
-
         let link = dir.path().join("link.jsonl");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        let mut l = Watch::new(s(&link), WatchFrom::Start);
+        let mut l = Watch::new(s(&link));
         assert_eq!(l.poll(), Vec::new(), "a symlink is never followed");
     }
 }

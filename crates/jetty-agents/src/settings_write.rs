@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jetty_core::agent::{AgentAdapter, IntegrationError};
+use jetty_core::agent::{AgentIntegration, IntegrationError};
 use jetty_platform::create_new_private_file;
 
 use crate::files::{MAX_READ, Symlink, open_regular, read_capped, read_regular};
@@ -98,23 +98,23 @@ enum Undo {
     Leave,
 }
 
-/// Adds `adapter`'s integration to the settings file at `path`.
+/// Adds `integration` to the settings file at `path`.
 ///
 /// A symlinked file is followed and its target written (the symlink stays). The original bytes
 /// go to `<target>.jetty-backup-<unix seconds>` first. The new contents keep the original's mode
 /// (a new file gets 0600), and are read back and checked with
-/// [`integration_present`](AgentAdapter::integration_present). A file that already has the
+/// [`integration_present`](AgentIntegration::integration_present). A file that already has the
 /// integration is left as it is.
 ///
 /// # Errors
 /// [`WriteError`]. The original file is unchanged, except after a failed read-back: a file still
 /// holding what Jetty wrote gets its original back (or, created by Jetty, is removed), and one
 /// another writer changed meanwhile is left alone ([`AfterFailedVerify`]).
-pub(crate) fn apply(path: &Path, adapter: &dyn AgentAdapter) -> Result<(), WriteError> {
+pub(crate) fn apply(path: &Path, integration: &dyn AgentIntegration) -> Result<(), WriteError> {
     let target = resolve(path)?;
     let original = read_original(&target)?;
     let new = guarded("apply integration", || {
-        adapter.apply_integration(original.as_ref().map(|(b, _)| b.as_slice()))
+        integration.apply_integration(original.as_ref().map(|(b, _)| b.as_slice()))
     })
     .ok_or(WriteError::AdapterPanicked)??;
     if original.as_ref().is_some_and(|(b, _)| *b == new) {
@@ -134,7 +134,7 @@ pub(crate) fn apply(path: &Path, adapter: &dyn AgentAdapter) -> Result<(), Write
     let reread = read_regular(&target, Symlink::Follow).ok();
     // A panic reads as "not there", so the file is put back like any failed read-back.
     if guarded("integration present", || {
-        adapter.integration_present(reread.as_deref())
+        integration.integration_present(reread.as_deref())
     }) == Some(true)
     {
         return Ok(());

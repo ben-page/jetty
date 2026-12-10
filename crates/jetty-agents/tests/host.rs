@@ -21,9 +21,10 @@ use jetty_agents::{
     ClaudeConfig, GenericAdapter, ProcessLookup,
 };
 use jetty_core::agent::{
-    ActivityEvent, AdapterId, AgentAdapter, AgentInput, AgentMonitor, AgentOutput, AgentSessionId,
-    CommandOutcome, ConsentChoiceCore, DetectContext, Detection, ForegroundProcess,
-    GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest, MonitorContext,
+    ActivityEvent, AdapterId, AgentAdapter, AgentInput, AgentIntegration, AgentMonitor,
+    AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext, Detection,
+    ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
+    MonitorContext,
 };
 use jetty_core::ids::TerminalId;
 use jetty_core::ports::{ConsentState, ConsentStore, StoreError};
@@ -984,6 +985,7 @@ enum Call {
     Detect,
     Monitor,
     LaunchPlan,
+    Integration,
     GlobalIntegration,
     IntegrationPresent,
     ApplyIntegration,
@@ -1096,9 +1098,13 @@ impl AgentAdapter for Scripted {
             env: Vec::new(),
         })
     }
-    fn resume_command(&self, _session: &AgentSessionId) -> Option<Vec<String>> {
-        None
+    fn integration(&self) -> Option<&dyn AgentIntegration> {
+        self.enter(Call::Integration);
+        Some(self)
     }
+}
+
+impl AgentIntegration for Scripted {
     fn global_integration(&self) -> Option<GlobalIntegration> {
         self.enter(Call::GlobalIntegration);
         self.integration.clone()
@@ -1184,6 +1190,45 @@ fn a_panic_in_the_consent_offer_asks_nothing() {
     h.expect("Detected", is_detected);
     let seen = h.barrier();
     assert!(seen.is_empty(), "{seen:?}");
+}
+
+#[test]
+fn a_panic_in_integration_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripted = Scripted::new("s1")
+        .offering(&dir.path().join("settings.json"))
+        .panics_on(Call::Integration, 1);
+    let mut h = scripted_host(vec![scripted]);
+    h.claude_in(1);
+    h.expect("Detected", is_detected);
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+/// The second `integration` call is the one the consent answer makes: its panic is a failed Add.
+#[test]
+fn a_panic_in_integration_while_answering_add_is_a_failed_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let scripted = Scripted::new("s1")
+        .offering(&path)
+        .panics_on(Call::Integration, 2);
+    let mut h = scripted_host(vec![scripted]);
+    h.ask_consent(1);
+    h.send(AgentCmd::Consent {
+        adapter: AdapterId::new("s1").unwrap(),
+        choice: ConsentChoiceCore::Add,
+    });
+    let AgentEvent::Notice(text) = h.expect("a Notice", is_notice) else {
+        unreachable!()
+    };
+    assert!(text.contains("Could not add"), "{text}");
+    assert!(!path.exists(), "nothing was written");
+    let seen = h.barrier();
+    assert!(
+        seen.iter().all(|e| !is_notice(e)),
+        "one Notice only: {seen:?}"
+    );
 }
 
 #[test]

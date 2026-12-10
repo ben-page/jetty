@@ -21,10 +21,10 @@ pub use activity::{
     ActivityEntry, ActivityEntryId, ActivityLimits, ActivityLog, EntryState, MAX_COMMAND_CHARS,
 };
 pub use agent::{
-    ActivityEvent, ActivityKey, AdapterId, AgentAdapter, AgentError, AgentInput, AgentMonitor,
-    AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext, Detection,
-    ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
-    MonitorContext, WatchFrom,
+    ActivityEvent, ActivityKey, AdapterId, AgentAdapter, AgentError, AgentInput, AgentIntegration,
+    AgentMonitor, AgentOutput, AgentSessionId, CommandOutcome, ConsentChoiceCore, DetectContext,
+    Detection, ForegroundProcess, GlobalIntegration, IntegrationError, LaunchPlan, LaunchRequest,
+    MonitorContext,
 };
 pub use client_state::{
     ClientState, DEFAULT_SCRATCH_HEIGHT, MAX_SCRATCH_HEIGHT, MIN_SCRATCH_HEIGHT,

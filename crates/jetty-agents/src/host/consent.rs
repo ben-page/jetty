@@ -96,17 +96,16 @@ impl Consent {
         if !self.may_ask(&id) {
             return None;
         }
-        let integration = guarded("global integration", || {
-            adapter.adapter.global_integration()
-        })??;
-        let current = read_settings(Path::new(&integration.path))
+        let integration = guarded("integration", || adapter.adapter.integration())??;
+        let global = guarded("global integration", || integration.global_integration())??;
+        let current = read_settings(Path::new(&global.path))
             .inspect_err(|e| {
                 tracing::debug!(adapter = %id, error = %e, "settings unreadable; not asking");
             })
             .ok()?;
         // An adapter that panics here asks nothing.
         if guarded("integration present", || {
-            adapter.adapter.integration_present(current.as_deref())
+            integration.integration_present(current.as_deref())
         }) != Some(false)
         {
             return None;
@@ -117,7 +116,7 @@ impl Consent {
             terminal,
             adapter: id,
             agent_name: adapter.name.clone(),
-            integration,
+            integration: global,
         })
     }
 }
