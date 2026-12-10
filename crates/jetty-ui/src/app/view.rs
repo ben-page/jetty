@@ -178,11 +178,16 @@ impl ClientApp {
         let for_agents = self.settings.activity_panel.open_for_agents;
         let open = |t| a.open.is_open(t, terminals, &a.panels, for_agents);
         let panel_of = |t| panel_item(t, open(t), geom);
+        let frame = crate::chrome::bar_frame(&self.chrome);
+        // The whole bar, its frame included, takes at most a third of the
+        // window's height: the panes always keep some.
+        let max_height = ui.ctx().content_rect().height() / 3.0 - frame.total_margin().sum().y;
         let model = TabBarModel {
             tabs: &ws.tabs,
             decos: &self.tab_decos,
             active: usize::try_from(ws.active_tab).unwrap_or(usize::MAX),
             style: self.tab_style,
+            max_height,
             profiles: &self.profiles.labels,
             shortcuts: &self.new_shortcuts,
             focused: self.focused,
@@ -198,7 +203,7 @@ impl ClientApp {
             _ => egui::Panel::top("jetty-tabs"),
         };
         let bar = panel
-            .frame(crate::chrome::bar_frame(&self.chrome))
+            .frame(frame)
             .show_separator_line(false)
             .show(ui, |ui| {
                 let mut tabs = |ui: &mut Ui| tab_bar(ui, &model, cache, tab_rects).picked;
@@ -761,6 +766,81 @@ mod tests {
     #[test]
     fn the_banner_draws_no_separator_line() {
         assert_eq!(panel_lines(banner_panel), 0, "banner");
+    }
+
+    /// A workspace of `n` tabs (ids 1 to `n`, each terminals 1 and 2 side by
+    /// side), the last one active.
+    fn many_tabs(n: u64) -> jetty_protocol::WorkspaceView {
+        use super::super::test_support::{split, term};
+        let mut ws = split(jetty_protocol::SplitDir::Right, term(1), term(2));
+        let first = ws.tabs.remove(0);
+        ws.tabs = (1..=n)
+            .map(|i| {
+                let mut tab = first.clone();
+                tab.id = jetty_protocol::TabId::from(i);
+                tab.title = format!("tab {i}");
+                tab
+            })
+            .collect();
+        ws.active_tab = u32::try_from(n - 1).unwrap();
+        ws
+    }
+
+    /// One frame of `chrome` (the menu bar, the banner and the tab bar, as
+    /// `ui` draws them before `central`) in a window of `screen` at `time`;
+    /// the panes are laid out in the space it leaves, the space `central`'s
+    /// panel takes. Returns that space. It models the panels' layout, not
+    /// the renderer, the dialogs or the pane widgets.
+    fn chrome_frame(app: &mut ClientApp, screen: egui::Rect, time: f64) -> egui::Rect {
+        let mut left = egui::Rect::NOTHING;
+        app.frame_in(screen, time, Vec::new(), |app, ui| {
+            app.chrome(ui);
+            left = ui.available_rect_before_wrap();
+            app.layout_geometry(left);
+        });
+        left
+    }
+
+    #[test]
+    fn wrap_style_leaves_the_panes_their_height() {
+        use super::super::test_support::{term, window};
+        // A tall window with rows enough to fill it, and a short one.
+        for (screen, n) in [(window(1200.0, 800.0), 400), (window(1200.0, 150.0), 60)] {
+            let h = screen.height();
+            // Where the panes start with no tab bar: below the menu bar and
+            // the banner (the test app has no connection).
+            let mut bare = ClientApp::for_test();
+            crate::chrome::install_fonts(&bare.ctx);
+            let above = (1..=3)
+                .map(|t| chrome_frame(&mut bare, screen, f64::from(t)))
+                .last()
+                .unwrap()
+                .top();
+
+            let mut app = ClientApp::for_test();
+            crate::chrome::install_fonts(&app.ctx);
+            app.tab_style = jetty_config::TabStyle::Wrap;
+            app.show(many_tabs(n));
+            let mut left = egui::Rect::NOTHING;
+            // Half a second of egui's clock: any scroll's animation ends.
+            for i in 0..30 {
+                left = chrome_frame(&mut app, screen, 1.0 + f64::from(i) / 60.0);
+            }
+            let bar = left.top() - above;
+            assert!(bar <= h / 3.0 + 0.5, "{h}: the bar takes {bar} of {h}");
+            let (_, pane) = app.pane_rects(term(1));
+            assert!(
+                pane.height() > 0.0 && pane.height() >= h - above - h / 3.0 - 1.0,
+                "{h}: the panes keep their height: {pane:?}"
+            );
+            // The active tab, on the last row, past the cap, is scrolled into view.
+            let active = app.windows.tab_rects[usize::try_from(n - 1).unwrap()];
+            assert!(
+                active.top() >= above && active.bottom() <= left.top(),
+                "{h}: the active tab {active:?} is in the bar, {above} to {}",
+                left.top()
+            );
+        }
     }
 
     #[test]

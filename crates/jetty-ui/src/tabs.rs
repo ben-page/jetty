@@ -74,6 +74,9 @@ pub struct TabBarCache {
     key: Vec<(TabId, usize, u64)>,
     /// Hash of everything besides the titles that a width depends on.
     font_key: u64,
+    /// The active tab as of the last frame: a tab is scrolled into view
+    /// only in the frame it becomes active.
+    shown_active: Option<TabId>,
 }
 
 impl TabBarCache {
@@ -151,6 +154,8 @@ pub struct TabBarModel<'a> {
     pub active: usize,
     /// How tabs that do not fit are laid out.
     pub style: TabStyle,
+    /// The most height `Wrap` style's rows take; past it they scroll.
+    pub max_height: f32,
     /// The rows of the "▾" list, one per profile, in order.
     pub profiles: &'a [ProfileLabel],
     /// The shortcuts of the list's New Window and split rows.
@@ -202,6 +207,7 @@ pub fn tab_bar(
         decos,
         active,
         style,
+        max_height,
         profiles,
         shortcuts,
         focused,
@@ -225,6 +231,11 @@ pub fn tab_bar(
         &mut cache.order,
         &mut cache.rows,
     );
+    // Scrolled into view only in the frame it becomes active: a user who
+    // scrolls away from the active tab is not pulled back.
+    let active_id = tabs.get(active).map(|t| t.id);
+    let reveal = cache.shown_active != active_id;
+    cache.shown_active = active_id;
     let TabBarCache {
         titles,
         widths,
@@ -232,64 +243,125 @@ pub fn tab_bar(
         order,
         ..
     } = &*cache;
-    let mut picked = None;
     tab_rects.clear();
-    let mut draw_rows = |ui: &mut Ui| {
-        for (r, row) in rows.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for &i in &order[row.clone()] {
-                    let tab = TabInput {
-                        index: i,
-                        id: tabs[i].id,
-                        title: &titles[i],
-                        full_title: &tabs[i].title,
-                        width: widths[i] - GAP,
-                        active: i == active,
-                        tabs,
-                        deco: decos.get(i).unwrap_or(&none),
-                        marker: marker(tabs[i].status),
-                        message: tab_message(&tabs[i], terminals),
-                        focused: tabs[i].focused,
-                        panel: panel(tabs[i].focused),
-                        window_mode,
-                    };
-                    let (rect, c) = draw_tab(ui, &tab, &font, colors, workspaces);
-                    tab_rects.push(rect);
-                    if c.is_some() {
-                        picked = c;
-                    }
-                    ui.add_space(GAP);
-                }
-                if r + 1 == rows.len()
-                    && let Some(c) =
-                        new_button(ui, profiles, shortcuts, focused, window_mode, colors)
-                {
-                    picked = Some(c);
-                }
-            });
+    // Draws the tabs of one row; returns the command given to one.
+    let mut draw_tabs = |ui: &mut Ui, row: &std::ops::Range<usize>| {
+        let mut picked = None;
+        for &i in &order[row.clone()] {
+            let tab = TabInput {
+                index: i,
+                id: tabs[i].id,
+                title: &titles[i],
+                full_title: &tabs[i].title,
+                width: widths[i] - GAP,
+                active: i == active,
+                tabs,
+                deco: decos.get(i).unwrap_or(&none),
+                marker: marker(tabs[i].status),
+                message: tab_message(&tabs[i], terminals),
+                focused: tabs[i].focused,
+                panel: panel(tabs[i].focused),
+                window_mode,
+            };
+            let (rect, c) = draw_tab(ui, &tab, &font, colors, workspaces);
+            if reveal && i == active {
+                ui.scroll_to_rect(rect, None);
+            }
+            tab_rects.push(rect);
+            if c.is_some() {
+                picked = c;
+            }
+            ui.add_space(GAP);
         }
-        if rows.is_empty()
-            && let Some(c) = ui
-                .horizontal(|ui| new_button(ui, profiles, shortcuts, focused, window_mode, colors))
-                .inner
-        {
-            picked = Some(c);
-        }
+        picked
     };
-    if style == TabStyle::Scroll {
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, true])
-            .show(ui, |ui| draw_rows(ui));
+    let new = |ui: &mut Ui| new_button(ui, profiles, shortcuts, focused, window_mode, colors);
+    let mut picked = if style == TabStyle::Scroll {
+        scroll_row(ui, rows, available, &mut draw_tabs, &new)
     } else {
-        draw_rows(ui);
-    }
+        wrap_rows(ui, rows, max_height, &mut draw_tabs, &new)
+    };
     // The bar: its full width, the height its rows took.
     let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.min_rect().y_range());
     if let Some(c) = released_drop(ui.ctx(), tabs, tab_rects, area) {
         picked = Some(c);
     }
     TabBarResponse { picked }
+}
+
+/// Draws the tabs of one row (`tabs`) and returns the command given to one.
+type RowFn<'a> = dyn FnMut(&mut Ui, &std::ops::Range<usize>) -> Option<Command> + 'a;
+
+/// Scroll style's one row: the tabs scroll, at most `width` wide, and
+/// "+ New" (`new`) stays outside them, right after the tabs. Returns the
+/// command given, if any.
+fn scroll_row(
+    ui: &mut Ui,
+    rows: &[std::ops::Range<usize>],
+    width: f32,
+    tabs: &mut RowFn<'_>,
+    new: &dyn Fn(&mut Ui) -> Option<Command>,
+) -> Option<Command> {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut picked = None;
+        if let Some(row) = rows.first() {
+            picked = egui::ScrollArea::horizontal()
+                .max_width(width)
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        tabs(ui, row)
+                    })
+                    .inner
+                })
+                .inner;
+        }
+        new(ui).or(picked)
+    })
+    .inner
+}
+
+/// Wrap style's rows: they take at most `max_height` and scroll beyond;
+/// "+ New" (`new`) ends the last row. Returns the command given, if any.
+fn wrap_rows(
+    ui: &mut Ui,
+    rows: &[std::ops::Range<usize>],
+    max_height: f32,
+    tabs: &mut RowFn<'_>,
+    new: &dyn Fn(&mut Ui) -> Option<Command>,
+) -> Option<Command> {
+    // The panel around the bar offers only the height it had: the least
+    // height when scrolling is the most too, or the rows would stop short.
+    let max_height = max_height.max(0.0);
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .min_scrolled_height(max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut picked = None;
+            for (r, row) in rows.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if let Some(c) = tabs(ui, row) {
+                        picked = Some(c);
+                    }
+                    if r + 1 == rows.len()
+                        && let Some(c) = new(ui)
+                    {
+                        picked = Some(c);
+                    }
+                });
+            }
+            if rows.is_empty()
+                && let Some(c) = ui.horizontal(|ui| new(ui)).inner
+            {
+                picked = Some(c);
+            }
+            picked
+        })
+        .inner
 }
 
 /// In the frame a dragged tab is released on the tab bar (`area`), takes
@@ -715,13 +787,17 @@ mod tests {
         assert_eq!(slot.width(), MARK_W);
     }
 
-    /// A bar drawn in real frames (Inter installed) in a window 600 wide,
-    /// with what the tests look at.
+    /// A bar drawn in real frames (Inter installed) in a window (600 × 400
+    /// unless set), with what the tests look at.
     struct Bar {
         ctx: egui::Context,
         cache: TabBarCache,
         style: TabStyle,
         decos: Vec<TabDeco>,
+        /// The window's size, in points.
+        window: egui::Vec2,
+        /// The active tab of every [`Bar::step`] frame.
+        active: usize,
         /// Where each tab was drawn in the last frame, in index order.
         rects: Vec<Rect>,
         /// The shapes of the last frame.
@@ -751,6 +827,8 @@ mod tests {
                 cache: TabBarCache::default(),
                 style,
                 decos: decos.to_vec(),
+                window: vec2(600.0, 400.0),
+                active: 0,
                 rects: Vec::new(),
                 shapes: Vec::new(),
                 time: 0.0,
@@ -765,7 +843,7 @@ mod tests {
             let mut picked = None;
             let mut out = self.ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.window)),
                     time: Some(f.time),
                     events: f.events,
                     ..Default::default()
@@ -776,6 +854,7 @@ mod tests {
                         decos: &self.decos,
                         active: f.active,
                         style: self.style,
+                        max_height: self.window.y / 3.0,
                         profiles: &[],
                         shortcuts: &NewShortcuts::default(),
                         focused: None,
@@ -794,12 +873,13 @@ mod tests {
             picked
         }
 
-        /// Runs a frame [`STEP`] after the last one, with tab 0 active.
+        /// Runs a frame [`STEP`] after the last one, with tab
+        /// [`Bar::active`] active (tab 0 unless set).
         fn step(&mut self, tabs: &[TabView], events: Vec<egui::Event>) -> Option<Command> {
             let time = self.time + STEP;
             self.frame(BarFrame {
                 tabs,
-                active: 0,
+                active: self.active,
                 time,
                 events,
             })
@@ -1384,6 +1464,86 @@ mod tests {
                 v
             })
             .collect()
+    }
+
+    /// `n` tabs titled "tab 0", "tab 1", …, ids 0 to `n - 1`.
+    fn numbered(n: usize) -> Vec<TabView> {
+        let titles: Vec<String> = (0..n).map(|i| format!("tab {i}")).collect();
+        tabs(&titles.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// Steps `bar` over `list` for half a second of egui's clock, long
+    /// enough for a scroll's animation to end.
+    fn settle(bar: &mut Bar, list: &[TabView]) {
+        for _ in 0..30 {
+            bar.step(list, Vec::new());
+        }
+    }
+
+    /// Whether the last frame drew tab `i` wholly inside the window and
+    /// left of "+ New".
+    fn shown_before_new(bar: &Bar, i: usize) -> bool {
+        let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
+        let tab = bar.rects[i];
+        tab.left() >= 0.0 && tab.right() <= new.left().min(bar.window.x)
+    }
+
+    /// A mouse wheel turn that moves the content by `delta` points.
+    fn wheel(delta: egui::Vec2) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn scroll_style_shows_the_active_tab_and_the_new_button() {
+        let all = numbered(40);
+        let mut bar = Bar::new(TabStyle::Scroll, &[]);
+        bar.active = 35;
+        settle(&mut bar, &all);
+        assert!(
+            shown_before_new(&bar, 35),
+            "the active tab is shown: {:?}",
+            bar.rects[35]
+        );
+        let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
+        assert!(
+            new.right() <= bar.window.x,
+            "\"+ New\" is in the window: {new:?}"
+        );
+
+        // The user scrolls back to the first tabs: the active tab, which did
+        // not change, is not pulled back into view.
+        bar.step(
+            &all,
+            vec![egui::Event::PointerMoved(pos2(100.0, TAB_H / 2.0))],
+        );
+        for _ in 0..10 {
+            bar.step(&all, vec![wheel(vec2(1000.0, 0.0))]);
+        }
+        settle(&mut bar, &all);
+        assert!(shown_before_new(&bar, 0), "scrolled back to the first tab");
+        assert!(
+            !shown_before_new(&bar, 35),
+            "the active tab is scrolled away"
+        );
+        settle(&mut bar, &all);
+        assert!(!shown_before_new(&bar, 35), "and stays away");
+
+        // Another tab becoming active is brought into view.
+        bar.active = 39;
+        settle(&mut bar, &all);
+        assert!(
+            shown_before_new(&bar, 39),
+            "the new active tab is shown: {:?}",
+            bar.rects[39]
+        );
+        let new = bar.text_rect("+ New").expect("\"+ New\" is drawn");
+        assert!(new.right() <= bar.window.x, "\"+ New\" stays in the window");
     }
 
     #[test]
