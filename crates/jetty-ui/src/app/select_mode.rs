@@ -88,7 +88,10 @@ impl ClientApp {
     /// moves it owes (or ask for the scroll or reveal they still need), and
     /// keeps the selection in step: with the window's selection gone (the
     /// update dropped it because a program rewrote its text, the screen
-    /// switched or its text was evicted), the mode's anchor goes too.
+    /// switched or its text was evicted), the mode's anchor goes too. A
+    /// queued Shift move (one that waited on a scroll) then takes a new
+    /// anchor where the cursor is when it runs, so the selection starts
+    /// again from there.
     pub(super) fn select_mode_updated(&mut self, term: TerminalId) {
         let Some(mode) = self.select.as_mut().filter(|m| m.term == term) else {
             return;
