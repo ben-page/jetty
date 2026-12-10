@@ -25,7 +25,7 @@ use super::model::{
 };
 use super::preview::PreviewGrid;
 use crate::app::WindowTarget;
-use crate::input_router::{ClickCounter, KeyRouter};
+use crate::input_router::{ClickCounter, KeyRouter, MULTI_CLICK_SECS};
 use crate::status::seen_to_send;
 use crate::term_view::TermView;
 
@@ -323,6 +323,11 @@ pub(crate) struct OverviewState {
     pub(super) row_presses: ClickCounter<RowKey>,
     /// The latest press on a row: its row and its click count.
     pub(super) row_press: Option<(RowKey, u8)>,
+    /// When the latest press on a row was (egui seconds), while a press
+    /// could still continue its click sequence: the rows are not rebuilt
+    /// till then, so the next press lands on the row the last one did even
+    /// when a click dropped a pin above it or the view changed (#218).
+    click_hold: Option<f64>,
 }
 
 impl OverviewState {
@@ -383,6 +388,7 @@ impl OverviewState {
             window_mode: WindowMode::default(),
             row_presses: ClickCounter::default(),
             row_press: None,
+            click_hold: None,
         };
         if focus.is_some() {
             s.effects
@@ -503,10 +509,11 @@ impl OverviewState {
 
     /// Rebuilds the rows if anything they depend on changed: `closed` is
     /// Recently closed, `mine` the workspace this window shows. Keeps the
-    /// selection on its row and follows it with the preview. Returns whether
-    /// it rebuilt.
+    /// selection on its row and follows it with the preview. Waits while a
+    /// click sequence holds the rows (see [`hold_rows`](Self::hold_rows)).
+    /// Returns whether it rebuilt.
     pub(crate) fn refresh(&mut self, closed: &[SessionView], mine: Option<WorkspaceId>) -> bool {
-        if !self.stale {
+        if !self.stale || self.click_hold.is_some() {
             return false;
         }
         self.stale = false;
@@ -568,6 +575,35 @@ impl OverviewState {
         }
         self.follow_selection();
         true
+    }
+
+    /// Keeps the rows as they are for the click sequence of a press on a row
+    /// at `now` (egui seconds): the list keeps its order between the
+    /// presses of one double click.
+    pub(super) fn hold_rows(&mut self, now: f64) {
+        self.click_hold = Some(now);
+    }
+
+    /// Ends a click sequence's hold: the next refresh rebuilds what waited
+    /// (a press elsewhere, a fold, a key).
+    pub(super) fn release_rows(&mut self) {
+        self.click_hold = None;
+    }
+
+    /// Ends the hold once a press at `now` (egui seconds) could no longer
+    /// continue its click sequence, and returns how long a rebuild that
+    /// waits for it still waits.
+    pub(crate) fn rows_held(&mut self, now: f64) -> Option<Duration> {
+        let since = now - self.click_hold?;
+        if since > MULTI_CLICK_SECS {
+            self.click_hold = None;
+            return None;
+        }
+        // Just past the window, so the press it ends could not have counted.
+        let left = MULTI_CLICK_SECS - since + 0.001;
+        self.stale
+            .then(|| Duration::try_from_secs_f64(left).ok())
+            .flatten()
     }
 
     /// The first selection: the window's focused terminal, else the first

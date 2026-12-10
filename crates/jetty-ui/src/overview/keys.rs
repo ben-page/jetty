@@ -25,6 +25,14 @@ impl OverviewState {
     /// Handles one input event. Call [`finish_keys`](Self::finish_keys)
     /// after the frame's last event.
     pub(crate) fn key(&mut self, ev: &Event, has_workspace: bool) {
+        if matches!(
+            ev,
+            Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_)
+        ) {
+            // What a key changes shows at once: it ends a click sequence's
+            // hold on the rows.
+            self.release_rows();
+        }
         // The key router's order: a press waiting for its text, then a
         // release owed to the preview, whatever the focus is now.
         let mut routed = Vec::new();

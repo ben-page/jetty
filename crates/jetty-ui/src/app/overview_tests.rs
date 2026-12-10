@@ -288,6 +288,17 @@ fn single_mode_opening_a_detached_workspace_shows_it_here_and_closes() {
 /// Two primary clicks at `pos` whose presses are `gap` seconds apart, each
 /// released 0.05 s after its press (so release to release is `gap` too).
 fn clicks_apart(app: &mut ClientApp, pos: Pos2, gap: f64) {
+    clicks_apart_with(app, pos, gap, |_, _| {});
+}
+
+/// [`clicks_apart`] with `between` run after the first release and before
+/// the second press, given the first press's time.
+fn clicks_apart_with(
+    app: &mut ClientApp,
+    pos: Pos2,
+    gap: f64,
+    between: impl FnOnce(&mut ClientApp, f64),
+) {
     let button = |pressed| Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -297,6 +308,7 @@ fn clicks_apart(app: &mut ClientApp, pos: Pos2, gap: f64) {
     let t0 = app.ctx.input(|i| i.time) + 1.0;
     app.overview_frame_at(t0, &[Event::PointerMoved(pos), button(true)], |_| {});
     app.overview_frame_at(t0 + 0.05, &[button(false)], |_| {});
+    between(app, t0);
     app.overview_frame_at(t0 + gap, &[button(true)], |_| {});
     app.overview_frame_at(t0 + gap + 0.05, &[button(false)], |_| {});
     app.overview_frame_at(t0 + gap + 0.15, &[], |_| {});
@@ -409,6 +421,176 @@ fn a_double_click_right_after_a_click_on_another_row_opens() {
         }),
         "not opened: {sent:?}"
     );
+}
+
+/// The view of [`with_a_pinned_row`]: `jetty` (terminal 1 Idle, 2 Done)
+/// and the detached `docs` with terminals 3 (`three`, if listed), 4 and 5
+/// (Done).
+fn pinned_view(app: &ClientApp, three: Option<StatusView>) -> OverviewView {
+    let mut view = jetty_view(app);
+    let mut tab = OverviewTab::default();
+    tab.id = TabId::from(11);
+    tab.terminals = three
+        .map(|s| overview_term(term(3), s))
+        .into_iter()
+        .chain([4, 5].map(|n| overview_term(term(n), StatusView::Done)))
+        .collect();
+    let mut docs = OverviewWorkspace::default();
+    docs.id = WorkspaceId::from(99);
+    docs.name = "docs".to_owned();
+    docs.tabs = vec![tab];
+    view.workspaces.push(docs);
+    view
+}
+
+/// [`with_overview`] grouped by workspace under Only(Done) with the view of
+/// [`pinned_view`]; terminal 3 is selected and then the server clears it,
+/// so it is listed only because it is selected (its pin): rows `jetty`, 2,
+/// `docs`, 3, 4, 5.
+fn with_a_pinned_row() -> ClientApp {
+    use crate::overview::StateFilter;
+    let mut app = with_overview();
+    let view = pinned_view(&app, Some(StatusView::Done));
+    app.overview_view(view);
+    if let Some(ov) = app.overview.as_mut() {
+        ov.set_group(GroupBy::Workspace);
+        ov.set_filter(StateFilter::Only(StatusView::Done));
+    }
+    app.refresh_overview();
+    if let Some(ov) = app.overview.as_mut() {
+        ov.select(3);
+    }
+    let view = pinned_view(&app, Some(StatusView::Idle));
+    app.overview_view(view);
+    app.refresh_overview();
+    for _ in 0..2 {
+        app.overview_frame(&[], |_| {});
+    }
+    assert_eq!(listed(&app), [term(2), term(3), term(4), term(5)]);
+    assert_eq!(selected_terminal(&app), Some(term(3)));
+    app.take_sent();
+    app
+}
+
+/// The terminals the Overview lists, in order.
+fn listed(app: &ClientApp) -> Vec<TerminalId> {
+    let ov = app.overview.as_ref().expect("open");
+    ov.rows()
+        .iter()
+        .filter_map(|r| match r {
+            Row::Terminal { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The selected row's terminal.
+fn selected_terminal(app: &ClientApp) -> Option<TerminalId> {
+    let ov = app.overview.as_ref().expect("open");
+    match ov.selected.and_then(|i| ov.rows().get(i)) {
+        Some(Row::Terminal { id, .. }) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The centre of row `i` in the list.
+fn row_center(app: &ClientApp, i: usize) -> Pos2 {
+    let ov = app.overview.as_ref().expect("open");
+    let tops = ov.row_tops();
+    let list = layout().list;
+    pos2(
+        list.center().x,
+        list.top() + f32::midpoint(tops[i], tops[i + 1]),
+    )
+}
+
+fn reveal(n: u64) -> ClientMsg {
+    ClientMsg::Reveal {
+        term: term(n),
+        activation_token: None,
+    }
+}
+
+/// A double click on terminal 4, below the pinned terminal 3: its first
+/// click moves the selection off 3, which drops 3 from the list, but not
+/// before the click sequence ends, so the second press lands on 4 again.
+#[test]
+fn a_double_click_below_a_pinned_row_opens_it() {
+    use crate::input_router::MULTI_CLICK_SECS;
+    let mut app = with_a_pinned_row();
+    let p = row_center(&app, 4);
+    clicks_apart(&mut app, p, MULTI_CLICK_SECS - 0.05);
+    let sent = app.take_sent();
+    assert!(sent.contains(&reveal(4)), "4 not opened: {sent:?}");
+    assert!(!sent.contains(&reveal(5)), "5 opened: {sent:?}");
+    // Once the sequence is over, the pin goes.
+    let later = app.ctx.input(|i| i.time) + 1.0;
+    app.overview_frame_at(later, &[], |_| {});
+    assert_eq!(listed(&app), [term(2), term(4), term(5)]);
+    assert_eq!(selected_terminal(&app), Some(term(4)));
+}
+
+/// The server drops the pinned terminal 3 between the two presses of a
+/// double click on 4: the list still keeps its order till the sequence
+/// ends, so 4 opens, and then 3 is gone.
+#[test]
+fn a_double_click_below_a_pinned_row_opens_it_when_the_server_drops_the_pin_between() {
+    use crate::input_router::MULTI_CLICK_SECS;
+    let mut app = with_a_pinned_row();
+    let p = row_center(&app, 4);
+    clicks_apart_with(&mut app, p, MULTI_CLICK_SECS - 0.05, |app, t0| {
+        let view = pinned_view(app, None);
+        app.overview_view(view);
+        // As `logic` runs it, then a frame of its own.
+        app.refresh_overview();
+        app.overview_frame_at(t0 + 0.15, &[], |_| {});
+    });
+    let sent = app.take_sent();
+    assert!(sent.contains(&reveal(4)), "4 not opened: {sent:?}");
+    assert!(!sent.contains(&reveal(5)), "5 opened: {sent:?}");
+    let later = app.ctx.input(|i| i.time) + 1.0;
+    app.overview_frame_at(later, &[], |_| {});
+    assert_eq!(listed(&app), [term(2), term(4), term(5)]);
+    assert_eq!(selected_terminal(&app), Some(term(4)));
+}
+
+/// A second click on terminal 4's place after the double click window:
+/// the pin went when the window passed, so it is a single click on the
+/// row now there (5), and nothing opens.
+#[test]
+fn a_slow_second_click_below_a_pinned_row_is_a_single_click() {
+    use crate::input_router::MULTI_CLICK_SECS;
+    let mut app = with_a_pinned_row();
+    let p = row_center(&app, 4);
+    clicks_apart(&mut app, p, MULTI_CLICK_SECS + 0.05);
+    let sent = app.take_sent();
+    assert!(!sent.contains(&reveal(4)), "4 opened: {sent:?}");
+    assert!(!sent.contains(&reveal(5)), "5 opened: {sent:?}");
+    assert_eq!(listed(&app), [term(2), term(4), term(5)]);
+    assert_eq!(selected_terminal(&app), Some(term(5)));
+}
+
+/// A key that moves the selection between the two clicks rebuilds the list
+/// at once (the pin goes with the key), so the second press is a single
+/// click on the row now under the pointer (5), and nothing opens.
+#[test]
+fn a_key_between_two_clicks_below_a_pinned_row_rebuilds_at_once() {
+    use crate::input_router::MULTI_CLICK_SECS;
+    let mut app = with_a_pinned_row();
+    let p = row_center(&app, 4);
+    clicks_apart_with(&mut app, p, MULTI_CLICK_SECS - 0.05, |app, t0| {
+        app.overview_frame_at(t0 + 0.15, &[key(Key::ArrowDown, Modifiers::NONE)], |_| {});
+        assert_eq!(selected_terminal(app), Some(term(5)));
+        assert_eq!(
+            listed(app),
+            [term(2), term(4), term(5)],
+            "the key's rebuild waits for nothing"
+        );
+    });
+    let sent = app.take_sent();
+    assert!(!sent.contains(&reveal(4)), "4 opened: {sent:?}");
+    assert!(!sent.contains(&reveal(5)), "5 opened: {sent:?}");
+    assert_eq!(selected_terminal(&app), Some(term(5)));
 }
 
 /// A click on a row, one on blank panel space, then one on the row again,

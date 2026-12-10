@@ -605,7 +605,10 @@ struct RowClicks {
 /// selects, a double click opens, a right click opens the row menu, and a
 /// click on a section's triangle (or Recently closed, or Quiet) folds it.
 /// A double click is counted as in a terminal pane (`ClickCounter`): two
-/// presses on one row within `MULTI_CLICK_SECS`, whatever came before.
+/// presses on one row within `MULTI_CLICK_SECS`, whatever came before. The
+/// rows keep their order till a press could no longer count (see
+/// `OverviewState::hold_rows`), so a click that drops a pin above a row
+/// does not move the row from under the second press.
 pub(super) fn rows(
     ui: &mut Ui,
     rect: Rect,
@@ -678,6 +681,7 @@ pub(super) fn rows(
     if clicks.press.is_none() && ui.input(|i| i.pointer.primary_pressed()) {
         s.row_press = None;
         s.row_presses = ClickCounter::default();
+        s.release_rows();
     }
     apply_clicks(s, clicks, has_workspace);
 }
@@ -720,6 +724,9 @@ fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
         // as a press off the rows does.
         if s.row_press.is_none() {
             s.row_presses = ClickCounter::default();
+            s.release_rows();
+        } else {
+            s.hold_rows(now);
         }
     }
     // The click ends the second press of a double click on its row.
@@ -736,6 +743,8 @@ fn apply_clicks(s: &mut OverviewState, clicks: RowClicks, has_workspace: bool) {
             Row::QuietHeader { .. } => s.toggle_quiet(),
             _ => {}
         }
+        // A fold shows at once.
+        s.release_rows();
         s.focus = Focus::List;
         return;
     }

@@ -184,7 +184,13 @@ impl ClientApp {
     /// changed; runs every `logic`.
     pub(super) fn refresh_overview(&mut self) {
         let mine = self.ws.as_ref().map(|w| w.id);
+        let now = self.ctx.input(|i| i.time);
         let Some(ov) = &mut self.overview else { return };
+        if let Some(left) = ov.rows_held(now) {
+            // A rebuild a click sequence holds runs when it ends, without
+            // input.
+            self.ctx.request_repaint_after(left);
+        }
         if ov.refresh(&self.closed, mine) {
             // A change made while drawing (a click) shows next frame.
             self.ctx.request_repaint();
