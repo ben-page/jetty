@@ -418,7 +418,10 @@ mod tests {
 
     #[test]
     fn one_terminal_is_counted_in_the_singular() {
-        let (m, _) = tray_model(&one(vec![term(1, StatusView::NeedsYou)]), &MenuState::default());
+        let (m, _) = tray_model(
+            &one(vec![term(1, StatusView::NeedsYou)]),
+            &MenuState::default(),
+        );
         assert_eq!(m.tooltip, "Jetty — 1 needs you");
         assert_eq!(labels(&m.menu)[0], "1 needs you");
     }
