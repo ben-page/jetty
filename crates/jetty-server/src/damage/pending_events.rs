@@ -20,90 +20,173 @@
 //! newest 64 such distinct reports are kept, which is what applying every
 //! report would leave, up to the engine's own limit of 64 records.
 //!
+//! What a slot drops is counted in two kinds. Coalescing is normal: a
+//! replaced title, folder or bell, or a superseded report loses nothing the
+//! router would have kept. Overflow is real loss: marks, reports,
+//! notifications or other events over their cap. A take returns both
+//! counts, and logs overflow at `warn`, at most once per terminal per
+//! [`WARN_EVERY`] (see [`Slot::warn_due`]); coalescing is only traced.
+//!
 //! No event is lost or applied twice. A merge and a take each hold the
 //! slot's lock for their whole change, so a merge lands either before a take
 //! (in what it took) or after it (into an empty slot, which wakes the router
 //! again). A slot is empty exactly when no wake for it is outstanding: a
 //! merge of a non-empty batch leaves the slot non-empty, and only a take
-//! empties it. The lock is never held across a send or while events are
-//! applied: a reader thread never waits for the router.
+//! empties it. The lock is never held across a send, a log call or while
+//! events are applied: a reader thread never waits for the router.
 
 use std::collections::HashMap;
 use std::mem;
+use std::time::{Duration, Instant};
 
 use jetty_core::{MAX_RECORDS, StatusReport, TerminalId};
 use jetty_term::TermEvent;
 use parking_lot::Mutex;
 
-/// How many kinds a slot caps separately.
-const KINDS: usize = 7;
+/// The least time between two overflow warnings for one terminal. A flooding
+/// terminal is taken thousands of times a second; a warning per take would
+/// make the log the flood. Per terminal, so one flood never silences
+/// another's warning.
+const WARN_EVERY: Duration = Duration::from_secs(10);
 
-/// The index of status reports in [`CAPS`].
-const REPORT: usize = 4;
+/// A kind of event a slot caps separately. The discriminant indexes the
+/// per-kind count arrays; [`Kind::ALL`] lists the kinds in that order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+enum Kind {
+    Bell,
+    Title,
+    Folder,
+    Mark,
+    Report,
+    Notification,
+    Other,
+}
 
-/// Each kind's cap, indexed by [`kind`]. Status reports count distinct
-/// reports (see the module doc).
-const CAPS: [usize; KINDS] = [
-    1,           // bell
-    1,           // title
-    1,           // folder
-    256,         // shell marks
-    MAX_RECORDS, // status reports
-    64,          // notifications
-    256,         // any other kind
-];
+impl Kind {
+    /// Every kind, in discriminant order (a test checks it).
+    const ALL: [Kind; 7] = [
+        Kind::Bell,
+        Kind::Title,
+        Kind::Folder,
+        Kind::Mark,
+        Kind::Report,
+        Kind::Notification,
+        Kind::Other,
+    ];
 
-/// The index of `ev`'s kind in [`CAPS`].
-fn kind(ev: &TermEvent) -> usize {
-    match ev {
-        TermEvent::Bell => 0,
-        TermEvent::Title(_) | TermEvent::ResetTitle => 1,
-        TermEvent::Cwd(_) => 2,
-        TermEvent::Shell(_) => 3,
-        TermEvent::ProgramStatus(_) => REPORT,
-        TermEvent::Notification(_) => 5,
-        // Kinds newer than this match (`TermEvent` is non-exhaustive):
-        // kept in order under their own cap.
-        _ => 6,
+    /// How many kinds there are.
+    const COUNT: usize = Self::ALL.len();
+
+    /// The kind of `ev`.
+    fn of(ev: &TermEvent) -> Self {
+        match ev {
+            TermEvent::Bell => Kind::Bell,
+            TermEvent::Title(_) | TermEvent::ResetTitle => Kind::Title,
+            TermEvent::Cwd(_) => Kind::Folder,
+            TermEvent::Shell(_) => Kind::Mark,
+            TermEvent::ProgramStatus(_) => Kind::Report,
+            TermEvent::Notification(_) => Kind::Notification,
+            // Kinds newer than this match (`TermEvent` is non-exhaustive):
+            // kept in order under their own cap.
+            _ => Kind::Other,
+        }
+    }
+
+    /// The most events of this kind a slot keeps. Status reports count
+    /// distinct reports (see the module doc).
+    const fn cap(self) -> usize {
+        match self {
+            Kind::Bell | Kind::Title | Kind::Folder => 1,
+            Kind::Mark | Kind::Other => 256,
+            Kind::Report => MAX_RECORDS,
+            Kind::Notification => 64,
+        }
+    }
+
+    /// Whether dropping an event of this kind over its cap is real loss.
+    /// The newest bell, title and folder replace the older ones: nothing is
+    /// lost. Reports are told apart by id, not by this (see `Drops`).
+    const fn overflows(self) -> bool {
+        !matches!(self, Kind::Bell | Kind::Title | Kind::Folder)
     }
 }
 
-/// Whether some report in `events` supersedes `older`.
-fn superseded_by(events: &[TermEvent], older: &StatusReport) -> bool {
-    events
-        .iter()
-        .any(|e| matches!(e, TermEvent::ProgramStatus(r) if r.supersedes(older)))
+/// What a slot dropped, in the two kinds the module doc names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Drops {
+    /// Events a newer one replaced.
+    pub(crate) coalesced: usize,
+    /// Events lost over a cap.
+    pub(crate) overflowed: usize,
 }
 
-/// The indices of `events`' reports that no later report there supersedes,
-/// the newest [`MAX_RECORDS`] of them. Allocates only for a batch with
-/// reports, and at most `MAX_RECORDS` entries.
-fn surviving_reports(events: &[TermEvent]) -> Vec<usize> {
+impl Drops {
+    /// Counts what `cut` removed over the caps, by kind.
+    fn add_skipped(&mut self, skipped: [usize; Kind::COUNT]) {
+        for k in Kind::ALL {
+            let n = skipped[k as usize];
+            if k.overflows() {
+                self.overflowed += n;
+            } else {
+                self.coalesced += n;
+            }
+        }
+    }
+
+    fn add(&mut self, other: Drops) {
+        self.coalesced += other.coalesced;
+        self.overflowed += other.overflowed;
+    }
+}
+
+/// The reports of `events` that no later report there supersedes: the
+/// newest [`MAX_RECORDS`] of them.
+struct Surviving {
+    /// Their indices in `events`.
+    kept: Vec<usize>,
+    /// Reports not examined because `kept` was full: lost over the cap (a
+    /// few may have been superseded, which would have made them coalesced).
+    capped: usize,
+}
+
+/// Which of `events`' reports survive; `reports` is how many there are.
+/// Allocates only for a batch with reports, and at most `MAX_RECORDS`
+/// entries.
+fn surviving_reports(events: &[TermEvent], reports: usize) -> Surviving {
     let mut kept: Vec<usize> = Vec::new();
+    let mut examined = 0;
     for (i, e) in events.iter().enumerate().rev() {
-        if kept.len() == CAPS[REPORT] {
+        if kept.len() == Kind::Report.cap() {
             break;
         }
-        if let TermEvent::ProgramStatus(r) = e
-            && !kept
+        if let TermEvent::ProgramStatus(r) = e {
+            examined += 1;
+            if !kept
                 .iter()
                 .any(|&j| matches!(&events[j], TermEvent::ProgramStatus(n) if n.supersedes(r)))
-        {
-            kept.push(i);
+            {
+                kept.push(i);
+            }
         }
     }
-    kept
+    Surviving {
+        kept,
+        capped: reports - examined,
+    }
 }
 
 /// Removes from `events` the reports `gone` names (by index and report),
 /// then the first (oldest) `skip[k]` remaining events of each kind `k`,
-/// keeping the order of the rest. Returns how many it removed.
+/// keeping the order of the rest. Returns how many `gone` removed, and how
+/// many the skips removed of each kind.
 fn cut(
     events: &mut Vec<TermEvent>,
-    mut skip: [usize; KINDS],
+    mut skip: [usize; Kind::COUNT],
     mut gone: impl FnMut(usize, &StatusReport) -> bool,
-) -> usize {
-    let before = events.len();
+) -> (usize, [usize; Kind::COUNT]) {
+    let mut removed = 0;
+    let mut skipped = [0; Kind::COUNT];
     let mut at = 0;
     events.retain(|ev| {
         let i = at;
@@ -111,14 +194,18 @@ fn cut(
         if let TermEvent::ProgramStatus(r) = ev
             && gone(i, r)
         {
+            removed += 1;
             return false;
         }
-        let left = &mut skip[kind(ev)];
-        let keep = *left == 0;
-        *left = left.saturating_sub(1);
+        let k = Kind::of(ev) as usize;
+        let keep = skip[k] == 0;
+        if !keep {
+            skip[k] -= 1;
+            skipped[k] += 1;
+        }
         keep
     });
-    before - events.len()
+    (removed, skipped)
 }
 
 /// One terminal's events not yet taken.
@@ -127,9 +214,33 @@ struct Slot {
     /// In arrival order; each kind within its cap.
     events: Vec<TermEvent>,
     /// How many of `events` are of each kind.
-    counts: [usize; KINDS],
-    /// Events dropped over a cap since the last take.
-    dropped: usize,
+    counts: [usize; Kind::COUNT],
+    /// What was dropped since the last take.
+    dropped: Drops,
+    /// Overflow not yet in a warning.
+    unreported: usize,
+    /// When this terminal's last overflow warning was due.
+    last_warn: Option<Instant>,
+}
+
+impl Slot {
+    /// Adds `overflowed` to the overflow no warning has reported yet and
+    /// returns it, with a restart of the rate limit, if a warning is due at
+    /// `now`: the first one for the terminal, or one [`WARN_EVERY`] after
+    /// the last. Allocation-free, and what a take does under the lock; the
+    /// log call itself is outside it.
+    fn warn_due(&mut self, overflowed: usize, now: Instant) -> Option<usize> {
+        self.unreported += overflowed;
+        if self.unreported == 0
+            || self
+                .last_warn
+                .is_some_and(|at| now.saturating_duration_since(at) < WARN_EVERY)
+        {
+            return None;
+        }
+        self.last_warn = Some(now);
+        Some(mem::take(&mut self.unreported))
+    }
 }
 
 /// Every terminal's pending slot, shared by the sink (which merges) and the
@@ -150,81 +261,119 @@ impl PendingEvents {
         // Outside the lock, the batch is cut to each kind's cap on its own
         // (reports: coalesced by id), so the merge below is bounded however
         // large the batch is.
-        let mut counts = [0_usize; KINDS];
+        let mut counts = [0_usize; Kind::COUNT];
         for e in &ev {
-            counts[kind(e)] += 1;
+            counts[Kind::of(e) as usize] += 1;
         }
-        let mut over = [0_usize; KINDS];
-        for k in 0..KINDS {
-            if k != REPORT {
-                over[k] = counts[k].saturating_sub(CAPS[k]);
-                counts[k] -= over[k];
+        let mut over = [0_usize; Kind::COUNT];
+        for k in Kind::ALL {
+            if k != Kind::Report {
+                let i = k as usize;
+                over[i] = counts[i].saturating_sub(k.cap());
+                counts[i] -= over[i];
             }
         }
-        let kept = if counts[REPORT] > 0 {
-            surviving_reports(&ev)
+        let reports = counts[Kind::Report as usize];
+        let surviving = if reports > 0 {
+            surviving_reports(&ev, reports)
+        } else {
+            Surviving {
+                kept: Vec::new(),
+                capped: 0,
+            }
+        };
+        counts[Kind::Report as usize] = surviving.kept.len();
+        let (gone, skipped) = cut(&mut ev, over, |i, _| !surviving.kept.contains(&i));
+        let mut dropped = Drops::default();
+        dropped.add_skipped(skipped);
+        dropped.overflowed += surviving.capped;
+        dropped.coalesced += gone - surviving.capped;
+        // The batch's reports, once, for the slot's reports to be compared
+        // with (at most `MAX_RECORDS`).
+        let batch_reports: Vec<&StatusReport> = if counts[Kind::Report as usize] > 0 {
+            ev.iter()
+                .filter_map(|e| match e {
+                    TermEvent::ProgramStatus(r) => Some(r),
+                    _ => None,
+                })
+                .collect()
         } else {
             Vec::new()
         };
-        counts[REPORT] = kept.len();
-        let mut dropped = cut(&mut ev, over, |i, _| !kept.contains(&i));
 
         let mut slots = self.slots.lock();
         let slot = slots.entry(t).or_default();
         let was_empty = slot.events.is_empty();
         // What the slot holds is older than the batch: it gives way first.
-        // A pending report the batch supersedes goes; then the oldest of
-        // each kind over its cap.
-        let superseded = if counts[REPORT] > 0 {
-            slot.events
-                .iter()
-                .filter(|e| matches!(e, TermEvent::ProgramStatus(r) if superseded_by(&ev, r)))
-                .count()
-        } else {
-            0
-        };
-        slot.counts[REPORT] -= superseded;
-        for k in 0..KINDS {
-            over[k] = (slot.counts[k] + counts[k]).saturating_sub(CAPS[k]);
-            slot.counts[k] += counts[k] - over[k];
-        }
-        dropped += cut(&mut slot.events, over, |_, r| {
-            superseded > 0 && superseded_by(&ev, r)
+        // A pending report the batch supersedes goes (one scan); then the
+        // oldest of each kind over its cap.
+        let (superseded, _) = cut(&mut slot.events, [0; Kind::COUNT], |_, r| {
+            batch_reports.iter().any(|n| n.supersedes(r))
         });
+        slot.counts[Kind::Report as usize] -= superseded;
+        dropped.coalesced += superseded;
+        for k in Kind::ALL {
+            let i = k as usize;
+            over[i] = (slot.counts[i] + counts[i]).saturating_sub(k.cap());
+            slot.counts[i] += counts[i] - over[i];
+        }
+        let (_, skipped) = cut(&mut slot.events, over, |_, _| false);
+        dropped.add_skipped(skipped);
+        drop(batch_reports);
         slot.events.append(&mut ev);
-        slot.dropped += dropped;
+        slot.dropped.add(dropped);
         was_empty
     }
 
     /// Takes terminal `t`'s pending events into `out` (cleared first), in
     /// arrival order, leaving its slot empty with `out`'s old capacity.
-    /// Returns how many were dropped over a cap since the last take, which
-    /// is logged once here.
-    pub(crate) fn take(&self, t: TerminalId, out: &mut Vec<TermEvent>) -> usize {
-        out.clear();
-        let dropped = {
-            let mut slots = self.slots.lock();
-            let Some(slot) = slots.get_mut(&t) else {
-                return 0;
-            };
-            mem::swap(&mut slot.events, out);
-            slot.counts = [0; KINDS];
-            mem::take(&mut slot.dropped)
-        };
-        if dropped > 0 {
-            tracing::debug!(
+    /// Returns what was dropped since the last take. Overflow is logged
+    /// here, outside the lock, at most once per terminal per [`WARN_EVERY`].
+    pub(crate) fn take(&self, t: TerminalId, out: &mut Vec<TermEvent>) -> Drops {
+        let (dropped, warn) = self.take_at(t, out, Instant::now());
+        if let Some(overflowed) = warn {
+            tracing::warn!(
                 terminal = t.get(),
-                dropped,
+                overflowed,
                 kept = out.len(),
+                "a terminal's events overflowed their caps and were dropped"
+            );
+        }
+        if dropped.coalesced > 0 {
+            tracing::trace!(
+                terminal = t.get(),
+                coalesced = dropped.coalesced,
                 "a terminal's events were coalesced"
             );
         }
         dropped
     }
 
-    /// Removes terminal `t`'s slot: it has exited.
+    /// [`take`](Self::take) at time `now`, returning the overflow a warning
+    /// is due for instead of logging it.
+    fn take_at(
+        &self,
+        t: TerminalId,
+        out: &mut Vec<TermEvent>,
+        now: Instant,
+    ) -> (Drops, Option<usize>) {
+        out.clear();
+        let mut slots = self.slots.lock();
+        let Some(slot) = slots.get_mut(&t) else {
+            return (Drops::default(), None);
+        };
+        mem::swap(&mut slot.events, out);
+        slot.counts = [0; Kind::COUNT];
+        let dropped = mem::take(&mut slot.dropped);
+        let warn = slot.warn_due(dropped.overflowed, now);
+        (dropped, warn)
+    }
+
+    /// Removes terminal `t`'s slot: it has exited. The slot's events are
+    /// dropped after the lock is released.
     pub(crate) fn remove(&self, t: TerminalId) {
-        self.slots.lock().remove(&t);
+        let slot = self.slots.lock().remove(&t);
+        drop(slot);
     }
 
     /// Whether terminal `t` has a slot.
@@ -286,10 +435,18 @@ mod tests {
         TermEvent::Cwd(s.to_owned())
     }
 
-    fn taken(p: &PendingEvents, t: TerminalId) -> (Vec<TermEvent>, usize) {
+    fn taken(p: &PendingEvents, t: TerminalId) -> (Vec<TermEvent>, Drops) {
         let mut out = Vec::new();
         let dropped = p.take(t, &mut out);
         (out, dropped)
+    }
+
+    /// What a take dropped: `coalesced` replaced, `overflowed` lost.
+    fn drops(coalesced: usize, overflowed: usize) -> Drops {
+        Drops {
+            coalesced,
+            overflowed,
+        }
     }
 
     #[test]
@@ -323,17 +480,17 @@ mod tests {
         want.extend([TermEvent::ResetTitle, cwd("z")]);
         assert_eq!(got.len(), want.len());
         assert_eq!(got, want);
-        // 99,999 bells, 2 titles, 2 folders, 44 marks, 6 reports, 6
-        // notifications.
-        assert_eq!(dropped, 99_999 + 2 + 2 + 44 + 6 + 6);
+        // Coalesced: 99,999 bells, 2 titles, 2 folders. Overflowed: 44 marks,
+        // 6 reports, 6 notifications.
+        assert_eq!(dropped, drops(99_999 + 2 + 2, 44 + 6 + 6));
 
         // A single-value kind that repeats survives at its newest place,
         // within a batch and across batches.
         assert!(p.merge(t, vec![cwd("a"), mark(1), cwd("b")]));
-        assert_eq!(taken(&p, t), (vec![mark(1), cwd("b")], 1));
+        assert_eq!(taken(&p, t), (vec![mark(1), cwd("b")], drops(1, 0)));
         assert!(p.merge(t, vec![cwd("a")]));
         assert!(!p.merge(t, vec![mark(1), cwd("b")]));
-        assert_eq!(taken(&p, t), (vec![mark(1), cwd("b")], 1));
+        assert_eq!(taken(&p, t), (vec![mark(1), cwd("b")], drops(1, 0)));
     }
 
     /// The status engine keeps a record per id, and a newer report replaces
@@ -350,7 +507,7 @@ mod tests {
             taken(&p, t),
             (
                 vec![rep(Some("a"), Working, 0), rep(Some("b"), Working, 99)],
-                99
+                drops(99, 0)
             )
         );
 
@@ -361,7 +518,10 @@ mod tests {
         }
         assert_eq!(
             taken(&p, t),
-            (vec![rep(Some("a"), Working, 0), rep(None, Working, 99)], 98)
+            (
+                vec![rep(Some("a"), Working, 0), rep(None, Working, 99)],
+                drops(98, 0)
+            )
         );
 
         // A clear is never superseded by a later report for its id: it
@@ -382,9 +542,92 @@ mod tests {
             taken(&p, t),
             (
                 vec![rep(Some("x"), Clear, 1), rep(Some("x"), Working, 2)],
-                3
+                drops(3, 0)
             )
         );
+    }
+
+    #[test]
+    fn every_kind_indexes_its_own_slot() {
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(k as usize, i, "{k:?} sits at its discriminant");
+        }
+        assert_eq!(Kind::COUNT, Kind::ALL.len());
+        let evs = [
+            (TermEvent::Bell, Kind::Bell),
+            (TermEvent::Title(String::new()), Kind::Title),
+            (TermEvent::ResetTitle, Kind::Title),
+            (cwd("x"), Kind::Folder),
+            (mark(0), Kind::Mark),
+            (report(0), Kind::Report),
+            (note(0), Kind::Notification),
+        ];
+        for (ev, k) in &evs {
+            assert_eq!(Kind::of(ev), *k, "{ev:?}");
+        }
+    }
+
+    /// A replaced title, folder or bell is normal; marks, reports and
+    /// notifications over their caps are real loss, counted apart.
+    #[test]
+    fn overflow_is_counted_apart_from_coalescing() {
+        let p = PendingEvents::default();
+        let t = TerminalId::from(1);
+        // 2 bells and 2 titles and 2 folders coalesce; 300 marks overflow
+        // by 44.
+        let mut batch = vec![TermEvent::Bell, TermEvent::Bell, cwd("a"), cwd("b")];
+        batch.extend([TermEvent::Title("a".into()), TermEvent::Title("b".into())]);
+        batch.extend((0..300).map(mark));
+        assert!(p.merge(t, batch));
+        assert_eq!(taken(&p, t).1, drops(3, 44));
+
+        // 70 distinct reports: 6 overflow. Repeating one id's report
+        // coalesces.
+        let mut batch: Vec<TermEvent> = (0..70).map(report).collect();
+        batch.extend([report(69), report(69)]);
+        assert!(p.merge(t, batch));
+        assert_eq!(taken(&p, t).1, drops(2, 6));
+
+        // Across batches: 64 pending reports, then 10 new ones, one a
+        // repeat.
+        assert!(p.merge(t, (0..64).map(report).collect()));
+        assert!(!p.merge(t, (60..70).map(report).collect()));
+        assert_eq!(taken(&p, t).1, drops(4, 6));
+
+        // 70 notifications: 6 overflow.
+        assert!(p.merge(t, (0..70).map(note).collect()));
+        assert_eq!(taken(&p, t).1, drops(0, 6));
+    }
+
+    #[test]
+    fn overflow_warns_once_per_interval_per_terminal() {
+        let p = PendingEvents::default();
+        let (a, b) = (TerminalId::from(1), TerminalId::from(2));
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let flood = |p: &PendingEvents, t: TerminalId, n: i32| {
+            p.merge(t, (0..256 + n).map(mark).collect());
+        };
+        let mut out = Vec::new();
+
+        // Coalescing alone never warns.
+        p.merge(a, vec![TermEvent::Bell, TermEvent::Bell]);
+        assert_eq!(p.take_at(a, &mut out, at(0)), (drops(1, 0), None));
+        // The first overflow warns at once, with its count.
+        flood(&p, a, 5);
+        assert_eq!(p.take_at(a, &mut out, at(1)), (drops(0, 5), Some(5)));
+        // Within the interval it stays quiet, but is not forgotten.
+        flood(&p, a, 3);
+        assert_eq!(p.take_at(a, &mut out, at(2)), (drops(0, 3), None));
+        flood(&p, a, 4);
+        assert_eq!(p.take_at(a, &mut out, at(10)), (drops(0, 4), None));
+        // A take with no overflow after the interval has nothing to report
+        // until some arrives; then the warning carries the quiet counts.
+        assert_eq!(p.take_at(a, &mut out, at(30)), (Drops::default(), Some(7)));
+        assert_eq!(p.take_at(a, &mut out, at(31)), (Drops::default(), None));
+        // Another terminal has its own limit.
+        flood(&p, b, 2);
+        assert_eq!(p.take_at(b, &mut out, at(3)), (drops(0, 2), Some(2)));
     }
 
     #[test]
@@ -397,8 +640,8 @@ mod tests {
         want.extend(second.clone());
         assert!(p.merge(t, first));
         assert!(!p.merge(t, second));
-        assert_eq!(taken(&p, t), (want, 0));
-        assert_eq!(taken(&p, t), (Vec::new(), 0), "taken once");
+        assert_eq!(taken(&p, t), (want, Drops::default()));
+        assert_eq!(taken(&p, t), (Vec::new(), Drops::default()), "taken once");
     }
 
     #[test]
@@ -430,7 +673,8 @@ mod tests {
             // leave events pending with nobody told.
             rx.recv_timeout(Duration::from_secs(10))
                 .unwrap_or_else(|e| panic!("a wake for every empty-to-pending change: {e}"));
-            dropped += p.take(t, &mut out);
+            let d = p.take(t, &mut out);
+            dropped += d.coalesced + d.overflowed;
             assert!(!out.is_empty(), "every wake finds events");
             seen.extend(out.drain(..).map(exit));
         }
@@ -441,7 +685,7 @@ mod tests {
             "each event once, in order"
         );
         assert!(rx.try_recv().is_err(), "no wake left over");
-        assert_eq!(taken(&p, t), (Vec::new(), 0));
+        assert_eq!(taken(&p, t), (Vec::new(), Drops::default()));
     }
 
     #[test]
@@ -451,6 +695,6 @@ mod tests {
         assert!(p.merge(t, vec![TermEvent::Bell]));
         p.remove(t);
         assert!(!p.holds(t));
-        assert_eq!(taken(&p, t), (Vec::new(), 0));
+        assert_eq!(taken(&p, t), (Vec::new(), Drops::default()));
     }
 }
