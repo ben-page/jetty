@@ -22,7 +22,7 @@
 //! between the two, and only then sends the second newline.
 //!
 //! ```text
-//! jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)
+//! jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] [--services] (FILE | --cmd CMD)
 //! jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]
 //! ```
 //!
@@ -32,9 +32,15 @@
 //! in `--cwd` (default the current folder), settles for 5 s, snapshots the
 //! threads, waits `SECS`, and prints every active thread's CPU time and
 //! context switches over that window plus their total as a percentage of one
-//! core. `--services` composes the git context host and the agent host as
-//! `jetty-server` does, instead of `NoContext`/`NoAgents`; the agent host
-//! never writes Claude Code's `settings.json` (see [`services`]).
+//! core.
+//!
+//! By default the server is lean: `NoContext`, `NoAgents`, no shell
+//! integration. `--services`, in either mode, runs it with the services
+//! `jetty-server` composes, built by the same code (`jetty_server_app::compose`,
+//! see [`services`]); the run's first line says `services on` or `off`. The
+//! help text ([`SERVICES_HELP`]) says what that measures and what it cannot.
+//! The agent host never offers or writes a change to Claude Code's
+//! `settings.json`.
 //!
 //! Profile with, for example, `perf record -m 16 -F 2999 -p <pid>` while it
 //! runs; the reader thread is `jetty-pty-read-<id>`.
@@ -47,10 +53,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use jetty_agents::{AgentHost, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter};
-use jetty_context::{GitProvider, HostConfig, HostSpawner};
-use jetty_core::AgentAdapter;
-use jetty_persist::{JsonConsentStore, JsonSessionStore};
+use jetty_agents::ClaudeConfig;
+use jetty_persist::JsonSessionStore;
 use jetty_platform::{Stream, connect_at, listen_at, runtime_dir_in, socket_path_in};
 use jetty_protocol::{
     AttachTo, ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, TerminalId,
@@ -58,8 +62,20 @@ use jetty_protocol::{
 };
 use jetty_pty::PtySpawner;
 use jetty_server::{QueueBudget, ServerConfig, run};
+use jetty_server_app::{Composition, OnFailure, Services, compose};
 
-const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] (FILE | --cmd CMD)\n       jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]";
+const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] [--services] (FILE | --cmd CMD)\n       jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]";
+/// What `--services` measures and what it cannot; printed by `--help`.
+const SERVICES_HELP: &str = "\
+--services runs the server with the services jetty-server composes, built by the same code: the git
+context host, the agent host (Claude Code and generic adapters, a consent store and hook socket in this
+run's temporary folders) and shell integration on. Without it the server has none of them. It measures
+what they add to the output path: the agent host and the context host following each terminal's
+foreground process and folder, and the terminal environment they set. It cannot measure the shell
+integration scripts: the workload runs under `sh -c`, and only bash, zsh and fish started with no
+arguments but -l, --login or -i get a script, so no prompt or command marks (OSC 133) are emitted and
+command tracking stays idle. Claude Code's config folder (CLAUDE_CONFIG_DIR, else ~/.claude) is read, never
+written: the bench gives the agent host no hook command, so no settings.json change is offered or made.";
 /// Longest any one step may take before the run is abandoned.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -81,8 +97,6 @@ struct Idle {
     secs: u64,
     /// Terminals (tabs) to open.
     terminals: usize,
-    /// Compose the git context host and the agent host, as `jetty-server` does.
-    services: bool,
     /// The folder the terminals start in; `None` is the current folder.
     cwd: Option<PathBuf>,
     /// What each terminal runs.
@@ -97,6 +111,8 @@ struct Args {
     hz: f32,
     scrollback: usize,
     thread_stats: bool,
+    /// Compose the server's services as `jetty-server` does.
+    services: bool,
     workload: Workload,
 }
 
@@ -116,13 +132,13 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
         hz: 60.0,
         scrollback: 10_000,
         thread_stats: false,
+        services: false,
         workload: Workload::Cmd(String::new()),
     };
     let mut file = None;
     let mut cmd = None;
     let mut idle_secs: Option<u64> = None;
     let mut terminals: Option<usize> = None;
-    let mut services = false;
     let mut cwd: Option<PathBuf> = None;
     while let Some(a) = it.next() {
         let mut value = || {
@@ -137,7 +153,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
             "--cmd" => cmd = Some(value()?),
             "--idle" => idle_secs = Some(value()?.parse().context("--idle")?),
             "--terminals" => terminals = Some(value()?.parse().context("--terminals")?),
-            "--services" => services = true,
+            "--services" => args.services = true,
             "--cwd" => cwd = Some(PathBuf::from(value()?)),
             "--grid" => {
                 let v = value()?;
@@ -146,7 +162,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
                 args.rows = r.parse().context("--grid ROWS")?;
             }
             "-h" | "--help" => {
-                println!("{USAGE}");
+                println!("{USAGE}\n\n{SERVICES_HELP}");
                 std::process::exit(0);
             }
             _ if file.is_none() && !a.starts_with('-') => file = Some(PathBuf::from(a)),
@@ -164,12 +180,11 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
         Workload::Idle(Idle {
             secs,
             terminals,
-            services,
             cwd,
             cmd: cmd.unwrap_or_else(|| "sleep infinity".into()),
         })
-    } else if terminals.is_some() || services || cwd.is_some() {
-        bail!("--terminals, --services and --cwd go with --idle\n{USAGE}");
+    } else if terminals.is_some() || cwd.is_some() {
+        bail!("--terminals and --cwd go with --idle\n{USAGE}");
     } else {
         match (file, cmd) {
             (Some(_), Some(_)) => bail!("give either FILE or --cmd, not both\n{USAGE}"),
@@ -285,10 +300,11 @@ fn main() -> anyhow::Result<()> {
         Workload::Idle(_) => unreachable!("handled above"),
     };
     println!(
-        "jetty-drainbench: {what} at {}x{}, {} runs, pid {}",
+        "jetty-drainbench: {what} at {}x{}, {} runs, services {}, pid {}",
         args.cols,
         args.rows,
         args.runs,
+        on_off(args.services),
         std::process::id()
     );
     let mut drains = Vec::with_capacity(args.runs);
@@ -313,8 +329,14 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// "on" or "off", for the run's first line.
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
 /// A server running `sh -c cmd` in every terminal, with no context host, no
-/// agent host and no tray helper.
+/// agent host, no shell integration and no tray helper: the lean composition
+/// ([`services`] adds the server's).
 fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
     ServerConfig {
         shell: vec!["sh".into(), "-c".into(), cmd],
@@ -343,56 +365,44 @@ fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
 /// How long `--idle` lets the server settle before the first snapshot.
 const IDLE_SETTLE: Duration = Duration::from_secs(5);
 
-/// The context host and the agent host as `apps/server/src/main.rs` composes
-/// them: its `HostSpawner::new(vec![Box::new(GitProvider::new())],
-/// HostConfig::default())` (`run`), and the adapters, consent store, hook
-/// socket and `AgentHost::start` of its `start_agents`.
+/// Gives `cfg` the server's services, composed by `jetty_server_app::compose`
+/// as `jetty-server` composes them (the git context host, the agent host with
+/// its adapters, consent store and hook socket, the shell integration folder),
+/// and turns shell integration on, `jetty-server`'s default.
 ///
-/// Unlike `apps/server`, which falls back to `NoAgents` when the agent host cannot start, this fails hard: a
-/// bench that quietly measured a different server would report numbers for something else.
+/// The differences are [`Composition`] fields. The agent host fails the run
+/// instead of being left out ([`OnFailure::Fail`]): a bench that quietly
+/// measured a different server would report numbers for something else.
 ///
 /// Safety: this bench must never write the owner's Claude Code configuration.
-/// The Claude adapter reads the owner's real config folder (the same
-/// `claude_config_dir` resolution as the server) so its monitor polls as in
-/// daily use, but `hook_command` is empty, which makes
-/// `ClaudeCodeAdapter::global_integration` return `None`: no `settings.json`
-/// edit can be offered or made. The consent store and the hook socket live in
-/// this run's temporary state and runtime folders.
+/// The Claude Code adapter reads the owner's real config folder (the same
+/// `ClaudeConfig::from_env` lookup as the server) so its monitor polls as in daily
+/// use, but the hook command is empty, which leaves the adapter without a
+/// global integration: no `settings.json` change can be offered or made
+/// (`bench_services_offer_no_settings_edit` in `apps/server`). The consent
+/// store and the hook socket live in this run's temporary state and runtime
+/// folders.
 fn services(cfg: &mut ServerConfig, runtime: &Path, state: &Path) -> anyhow::Result<()> {
-    let events = jetty_server::AgentEvents::default();
-    let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
-    if let Some(config_dir) = claude_config_dir() {
-        adapters.push(Arc::new(ClaudeCodeAdapter::new(ClaudeConfig {
-            config_dir,
-            hook_command: Vec::new(),
-        })));
-    }
-    adapters.push(Arc::new(GenericAdapter::new()));
-    let socket = runtime.join("hooks.sock");
-    let host = AgentHost::start(
-        adapters,
-        Box::new(JsonConsentStore::new(state)),
-        Some(socket.clone()),
-        Arc::new(events.clone()),
-    )
-    .context("start the agent host")?;
-    cfg.context = Box::new(HostSpawner::new(
-        vec![Box::new(GitProvider::new())],
-        HostConfig::default(),
-    ));
-    cfg.agents = host;
-    cfg.agent_events = events;
-    cfg.hook_socket = socket.to_str().map(str::to_owned);
+    let Services {
+        context,
+        agents,
+        agent_events,
+        hook_socket,
+        integration_dir,
+    } = compose(&Composition {
+        runtime: runtime.to_path_buf(),
+        state: state.to_path_buf(),
+        claude: ClaudeConfig::from_env(Vec::new()),
+        on_failure: OnFailure::Fail,
+    })
+    .context("compose the server's services")?;
+    cfg.context = context;
+    cfg.agents = agents;
+    cfg.agent_events = agent_events;
+    cfg.hook_socket = hook_socket;
+    cfg.integration_dir = integration_dir;
+    cfg.shell_integration = true;
     Ok(())
-}
-
-/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`
-/// (`claude_config_dir` in `apps/server/src/main.rs`).
-fn claude_config_dir() -> Option<PathBuf> {
-    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    set("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".claude")))
 }
 
 /// The `--idle` run: the in-process server with `idle.terminals` tabs, then
@@ -411,7 +421,7 @@ fn idle_main(args: &Args, idle: &Idle) -> anyhow::Result<()> {
         idle.terminals,
         idle.cmd,
         cwd.display(),
-        if idle.services { "on" } else { "off" },
+        on_off(args.services),
         std::process::id()
     );
     let runtime = private_tempdir().context("runtime dir")?;
@@ -421,7 +431,7 @@ fn idle_main(args: &Args, idle: &Idle) -> anyhow::Result<()> {
     let listener = listen_at(&sock)?;
     let cmd = format!("cd {} && {}", sh_quote(&cwd.to_string_lossy()), idle.cmd);
     let mut cfg = server_config(cmd, args.scrollback, state.path());
-    if idle.services {
+    if args.services {
         services(&mut cfg, &dir, state.path())?;
     }
     let (done_tx, done) = mpsc::channel();
@@ -489,7 +499,8 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
     let runtime = private_tempdir().context("runtime dir")?;
     let state = tempfile::tempdir().context("state dir")?;
     let out = state.path().join("drain-times");
-    let sock = socket_path_in(&runtime_dir_in(runtime.path())?);
+    let dir = runtime_dir_in(runtime.path())?;
+    let sock = socket_path_in(&dir);
     let listener = listen_at(&sock)?;
     let work = match &args.workload {
         Workload::Cat(f) => format!("cat {}", sh_quote(&f.to_string_lossy())),
@@ -502,7 +513,10 @@ fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
         // Keep the shell, and so the reader thread, alive for the snapshot.
         if args.thread_stats { "; read y" } else { "" }
     );
-    let cfg = server_config(cmd, args.scrollback, state.path());
+    let mut cfg = server_config(cmd, args.scrollback, state.path());
+    if args.services {
+        services(&mut cfg, &dir, state.path())?;
+    }
     let (done_tx, done) = mpsc::channel();
     thread::Builder::new()
         .name("drainbench-server".into())
@@ -774,31 +788,56 @@ mod tests {
             "cat",
         ])
         .unwrap();
+        assert!(a.services);
         assert_eq!(
             a.workload,
             Workload::Idle(Idle {
                 secs: 30,
                 terminals: 4,
-                services: true,
                 cwd: Some(PathBuf::from("/work")),
                 cmd: "cat".into(),
             })
         );
         // The idle-only options mean nothing to a timed workload.
         assert!(args(&["--terminals", "2", "f"]).is_err());
-        assert!(args(&["--services", "f"]).is_err());
         assert!(args(&["--cwd", "/x", "--cmd", "true"]).is_err());
         assert!(args(&["--idle", "5", "--terminals", "0"]).is_err());
     }
 
+    /// #243: drain mode times the server's composition when asked; without `--services` it stays lean.
+    #[test]
+    fn drain_accepts_services() {
+        let a = args(&["--services", "f"]).unwrap();
+        assert!(a.services);
+        assert_eq!(a.workload, Workload::Cat(PathBuf::from("f")));
+        let a = args(&["--cmd", "true", "--services"]).unwrap();
+        assert!(a.services);
+        assert_eq!(a.workload, Workload::Cmd("true".into()));
+        let a = args(&["--services", "--idle", "5"]).unwrap();
+        assert!(a.services);
+        assert!(matches!(a.workload, Workload::Idle(_)));
+        assert!(!args(&["f"]).unwrap().services);
+        assert!(!args(&["--cmd", "true"]).unwrap().services);
+        // --terminals and --cwd still need --idle, with or without --services.
+        for argv in [
+            &["--terminals", "2", "f"][..],
+            &["--terminals", "2", "--services", "f"],
+            &["--cwd", "/x", "--services", "--cmd", "true"],
+        ] {
+            let err = args(argv).unwrap_err().to_string();
+            assert!(err.contains("go with --idle"), "{argv:?}: {err}");
+        }
+    }
+
     #[test]
     fn idle_defaults_to_one_sleeping_terminal() {
+        let a = args(&["--idle", "10"]).unwrap();
+        assert!(!a.services);
         assert_eq!(
-            args(&["--idle", "10"]).unwrap().workload,
+            a.workload,
             Workload::Idle(Idle {
                 secs: 10,
                 terminals: 1,
-                services: false,
                 cwd: None,
                 cmd: "sleep infinity".into(),
             })

@@ -49,23 +49,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use jetty_agents::{
-    AgentHost, AgentHostError, AgentService, CLAUDE_CODE_ID, ClaudeCodeAdapter, ClaudeConfig,
-    GenericAdapter, hook_line,
-};
+use jetty_agents::{CLAUDE_CODE_ID, ClaudeConfig, hook_line};
 use jetty_config::StatusSettings;
-use jetty_context::{GitProvider, HostConfig, HostSpawner};
 use jetty_core::StatusThresholds;
 use jetty_core::{AdapterId, AgentAdapter, AgentError, MAX_HOOK_PAYLOAD};
-use jetty_persist::{JsonConsentStore, JsonSessionStore};
+use jetty_persist::JsonSessionStore;
 use jetty_platform::{
     PlatformError, StateLock, config_path, connect_at, create_private_dir_all, listen_at,
     lock_server, lock_state, peer_is_us, runtime_dir, socket_path_in, state_dir,
 };
-use jetty_pty::{PtySpawner, install_shell_integration};
+use jetty_pty::PtySpawner;
 use jetty_server::{
-    AgentEvents, HelperExit, HelperLauncher, LiveSettings, NoAgents, QueueBudget, STORE_WAIT,
-    ServerConfig, run_with_shutdown, shell_choice,
+    HelperExit, HelperLauncher, LiveSettings, QueueBudget, STORE_WAIT, ServerConfig,
+    run_with_shutdown, shell_choice,
+};
+use jetty_server_app::{
+    Composition, OnFailure, Services, compose, hook_command, registered_adapters,
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::MakeWriter;
@@ -75,8 +74,6 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 const USAGE: &str = "usage: jetty-server [--foreground | hook [<adapter-id>]]";
 /// How long a re-run waits for the reopened shell's first prompt.
 const RERUN_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
-/// The hook socket's file name in the runtime directory.
-const HOOK_SOCKET: &str = "hooks.sock";
 /// Most bytes of a hook payload read from stdin.
 const HOOK_STDIN_MAX: u64 = MAX_HOOK_PAYLOAD as u64;
 /// The hook client gives up after this long in total.
@@ -259,98 +256,16 @@ fn reduce_hook(
     .flatten()
 }
 
-/// What Linux appends to `/proc/self/exe` once the running executable was
-/// replaced or removed (an upgrade in place).
-const DELETED_MARK: &str = " (deleted)";
-
-/// The executable the hook command runs, from `exe` (`current_exe`): `exe`
-/// itself, or, when Linux marks it [`DELETED_MARK`] after an upgrade in
-/// place, the same path without the mark if `exists` finds a file there now
-/// (the new build). `None` otherwise: no hook command, so no launch plan and
-/// no consent offer, rather than hooks naming a file that is gone.
-fn hook_exe(exe: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    match exe.to_str().and_then(|s| s.strip_suffix(DELETED_MARK)) {
-        Some(live) => exists(Path::new(live)).then(|| PathBuf::from(live)),
-        None => Some(exe.to_path_buf()),
-    }
+/// Claude Code's config from this process's environment
+/// ([`ClaudeConfig::from_env`]), with this executable's [`hook_command`].
+fn claude_config() -> Option<ClaudeConfig> {
+    ClaudeConfig::from_env(hook_command(std::env::current_exe().ok().as_deref()))
 }
 
-/// The hook client's command line before the adapter id: this executable by
-/// absolute path (ADR-0019), then `hook`. Empty, so no hooks, when the
-/// executable is gone or its path is not UTF-8.
-fn hook_command() -> Vec<String> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| hook_exe(&p, Path::exists))
-        .and_then(|p| p.to_str().map(|s| vec![s.to_owned(), "hook".to_owned()]))
-        .unwrap_or_default()
-}
-
-/// Every adapter the server registers: Claude Code when its config folder is
-/// known (`claude`), then the generic adapter. The agent host and the hook
-/// client both take this list, so a hook names only an adapter the host runs.
-fn registered_adapters(claude: Option<ClaudeConfig>) -> Vec<Arc<dyn AgentAdapter>> {
-    let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
-    if let Some(config) = claude {
-        adapters.push(Arc::new(ClaudeCodeAdapter::new(config)));
-    }
-    adapters.push(Arc::new(GenericAdapter::new()));
-    adapters
-}
-
-/// [`registered_adapters`] from this process's environment.
+/// The [`registered_adapters`] from this process's environment: the list the
+/// agent host runs, so a hook names only an adapter the host runs.
 fn agent_adapters() -> Vec<Arc<dyn AgentAdapter>> {
-    registered_adapters(ClaudeConfig::from_env(hook_command()))
-}
-
-/// Starts the agent host with the [`agent_adapters`], the consent store in
-/// `state`, the hook socket in `runtime`, and `events` as its sink (bound to
-/// the router when the server starts). Returns the service and the hook
-/// socket's path for the terminals' environment; with no host (logged:
-/// terminals then run without agent features) the service does nothing and
-/// there is no hook socket.
-fn start_agents(
-    runtime: &Path,
-    state: &Path,
-    events: &AgentEvents,
-) -> (Arc<dyn AgentService>, Option<String>) {
-    let adapters = agent_adapters();
-    let start = |socket| {
-        AgentHost::start(
-            adapters.clone(),
-            Box::new(JsonConsentStore::new(state)),
-            socket,
-            Arc::new(events.clone()),
-        )
-    };
-    match start_host(&runtime.join(HOOK_SOCKET), start) {
-        Some((host, socket)) => (host, socket),
-        None => (Arc::new(NoAgents), None),
-    }
-}
-
-/// Starts the agent host through `start` with the hook socket at `socket`.
-/// Returns the host and the socket's path for the terminals' environment
-/// (none when the path is not UTF-8: hooks then stay silent, the
-/// transcript feed still works). A socket that cannot be bound (logged)
-/// leaves the host running without one; `None` when the host cannot start
-/// at all (logged).
-fn start_host(
-    socket: &Path,
-    start: impl Fn(Option<PathBuf>) -> Result<Arc<AgentHost>, AgentHostError>,
-) -> Option<(Arc<AgentHost>, Option<String>)> {
-    let not_started = |e: AgentHostError| {
-        tracing::warn!(error = %e, "agent host not started; no agent features");
-        None
-    };
-    match start(Some(socket.to_path_buf())) {
-        Ok(host) => Some((host, socket.to_str().map(str::to_owned))),
-        Err(e @ AgentHostError::Listen { .. }) => {
-            tracing::warn!(error = %e, "no hook socket; agents are followed without hooks");
-            start(None).map_or_else(not_started, |host| Some((host, None)))
-        }
-        Err(e) => not_started(e),
-    }
+    registered_adapters(claude_config())
 }
 
 /// The tray helper's program: a sibling of this executable.
@@ -977,16 +892,22 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
         }
         Err(e) => return Err(e).context("listen"),
     };
-    let integration_dir = install_shell_integration(&dir.join("shell-integration"))
-        .inspect_err(|e| {
-            tracing::warn!(error = %e, "could not install shell integration; shells start without it");
-        })
-        .ok();
     // After the lock and the main socket: a second server has exited by now,
-    // so it never takes the hook socket. The router holds the host; it stops
-    // when the last handle goes, after the router.
-    let agent_events = AgentEvents::default();
-    let (agents, hook_socket) = start_agents(&dir, &state, &agent_events);
+    // so it never takes the hook socket. The router holds the agent host; it
+    // stops when the last handle goes, after the router.
+    let Services {
+        context,
+        agents,
+        agent_events,
+        hook_socket,
+        integration_dir,
+    } = compose(&Composition {
+        runtime: dir.clone(),
+        state: state.clone(),
+        claude: claude_config(),
+        on_failure: OnFailure::RunWithout,
+    })
+    .context("compose the server's services")?;
     // After the lock and the listener: a second server has exited before it watches. Kept until the
     // server returns; without it the server runs on the settings it started with.
     let (live_tx, live) = crossbeam_channel::unbounded();
@@ -1008,10 +929,7 @@ fn serve(log: &ForegroundLog<'_>) -> anyhow::Result<()> {
             shell_integration: settings.shell_integration.enabled,
             rerun_prompt_timeout: RERUN_PROMPT_TIMEOUT,
             selection_limit: jetty_server::MAX_SELECTION_BYTES,
-            context: Box::new(HostSpawner::new(
-                vec![Box::new(GitProvider::new())],
-                HostConfig::default(),
-            )),
+            context,
             status: status_thresholds(&settings.status),
             agents,
             agent_events,
@@ -1126,20 +1044,6 @@ mod tests {
     const PAYLOAD: &str =
         r#"{"hook_event_name":"SessionStart","session_id":"s-1","tool_response":"dropped"}"#;
 
-    /// After an upgrade in place `/proc/self/exe` reads
-    /// "<path> (deleted)"; the hook command names the new file at `<path>`,
-    /// and no file there means no hook command at all.
-    #[test]
-    fn hook_exe_strips_the_deleted_mark_only_for_a_live_file() {
-        let live = Path::new("/opt/jetty/jetty-server");
-        let deleted = Path::new("/opt/jetty/jetty-server (deleted)");
-        let there = |p: &Path| p == live;
-        let gone = |_: &Path| false;
-        assert_eq!(hook_exe(live, gone), Some(live.to_path_buf()));
-        assert_eq!(hook_exe(deleted, there), Some(live.to_path_buf()));
-        assert_eq!(hook_exe(deleted, gone), None);
-    }
-
     #[test]
     fn only_jetty_latency_trace_1_turns_the_trace_on() {
         assert!(latency_trace(Some("1")));
@@ -1171,28 +1075,6 @@ mod tests {
         assert!(!helper_enabled(Some(" 0 ")));
         assert!(!helper_enabled(Some("false")));
         assert!(!helper_enabled(Some("OFF")));
-    }
-
-    /// m32: a hook socket that cannot be bound leaves the agent host running
-    /// without one (transcripts still feed the activity) instead of no agent
-    /// features at all.
-    #[test]
-    fn agent_host_starts_without_a_hook_socket_it_cannot_bind() {
-        let dir = tempfile::tempdir().unwrap();
-        let start = |socket| {
-            AgentHost::start(
-                vec![Arc::new(GenericAdapter::new())],
-                Box::new(JsonConsentStore::new(dir.path())),
-                socket,
-                Arc::new(AgentEvents::default()),
-            )
-        };
-        let unbindable = dir.path().join("missing-dir").join(HOOK_SOCKET);
-        let (_host, socket) = start_host(&unbindable, start).expect("a host without the socket");
-        assert_eq!(socket, None, "no socket for the terminals' environment");
-        let good = dir.path().join(HOOK_SOCKET);
-        let (_host, socket) = start_host(&good, start).expect("a host");
-        assert_eq!(socket.as_deref(), good.to_str());
     }
 
     /// The adapters the server registers, with a Claude config folder that need not exist.

@@ -1747,13 +1747,13 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "jetty-agents",
- "jetty-context",
  "jetty-core",
  "jetty-persist",
  "jetty-platform",
  "jetty-protocol",
  "jetty-pty",
  "jetty-server",
+ "jetty-server-app",
  "tempfile",
 ]
 

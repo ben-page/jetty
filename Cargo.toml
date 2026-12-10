@@ -36,6 +36,7 @@ jetty-term = { version = "0.1.0", path = "crates/jetty-term" }
 jetty-pty = { version = "0.1.0", path = "crates/jetty-pty" }
 jetty-config = { version = "0.1.0", path = "crates/jetty-config" }
 jetty-server = { version = "0.1.0", path = "crates/jetty-server" }
+jetty-server-app = { version = "0.1.0", path = "apps/server" }
 jetty-render = { version = "0.1.0", path = "crates/jetty-render" }
 jetty-ui = { version = "0.1.0", path = "crates/jetty-ui" }
 jetty-vt = { version = "0.1.0", path = "crates/jetty-vt" }

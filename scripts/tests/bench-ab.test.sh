@@ -87,19 +87,56 @@ t_ab_refuses_unknown_base() {
   [ $rc -eq 2 ] && [ ! -s "$BUILD_LOG" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc builds=$(cat "$BUILD_LOG")"
 }
 
-# bench-headless.sh alternates the order per round (odd: A then B, even: B then A). Runs the real script against a
-# fake BENCH_TOOLS (a data file, a vtebench placeholder) and two stub drainbench binaries that log their invocations.
-t_headless_alternates_order_per_round() {
-  setup g; inside "$R"; SB="$TMP/g/bench-tools"; mkdir -p "$SB/vtebench/target/release" "$SB/vtebench/benchmarks"
+# A fake BENCH_TOOLS ($SB: a data file, a vtebench placeholder) and two stub drainbench binaries ($TMP/$1/drain-a,
+# drain-b) that log "<a|b> <their arguments>" to $ORDER (passed as ORDER_LOG), write the `.dat` a vtebench `--cmd` names,
+# and print a drain time.
+headless_stubs() {
+  SB="$TMP/$1/bench-tools"; inside "$SB"; mkdir -p "$SB/vtebench/target/release" "$SB/vtebench/benchmarks"
   echo data > "$SB/spike-100mb.txt"; : > "$SB/vtebench/target/release/vtebench"
-  ORDER="$TMP/g/order.log"; : > "$ORDER"
+  ORDER="$TMP/$1/order.log"; : > "$ORDER"
   for x in a b; do
-    printf '#!/usr/bin/env bash\necho %s >> "$ORDER_LOG"\necho "drain median 10.0 ms"\n' "$x" > "$TMP/g/drain-$x"; chmod +x "$TMP/g/drain-$x"
+    cat > "$TMP/$1/drain-$x" <<STUB
+#!/usr/bin/env bash
+echo "$x \$*" >> "\$ORDER_LOG"
+all="\$*"; d="\${all##*--dat }"; [ "\$d" != "\$all" ] && printf 'h\n10 11\n' > "\$d"
+echo "drain median 10.0 ms"
+STUB
+    chmod +x "$TMP/$1/drain-$x"
   done
-  OUT_TXT="$(cd "$R" && ORDER_LOG="$ORDER" BENCH_TOOLS="$SB" OUT="$TMP/g/out" A="$TMP/g/drain-a" B="$TMP/g/drain-b" CASES=cat ROUNDS=4 \
+}
+# Runs the real bench-headless.sh in $R against headless_stubs $1; extra args are env assignments. Sets OUT_TXT and rc.
+headless() {
+  local d=$1; shift
+  OUT_TXT="$(cd "$R" && env ORDER_LOG="$ORDER" BENCH_TOOLS="$SB" OUT="$TMP/$d/out" A="$TMP/$d/drain-a" B="$TMP/$d/drain-b" "$@" \
     bash scripts/bench-headless.sh 2>&1)"; rc=$?
-  [ $rc -eq 0 ] && [ "$(tr '\n' ' ' < "$ORDER")" = "a b b a a b b a " ] && grep -Eq '^cat +A= +10.0 ms .*B= +10.0 ms .*B/A= 1.00$' <<<"$OUT_TXT" \
-    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$(tr '\n' ' ' < "$ORDER") out=$OUT_TXT"
+}
+
+# bench-headless.sh alternates the order per round (odd: A then B, even: B then A).
+t_headless_alternates_order_per_round() {
+  setup g; inside "$R"; headless_stubs g
+  headless g CASES=cat ROUNDS=4
+  order="$(awk '{print $1}' "$ORDER" | tr '\n' ' ')"
+  [ $rc -eq 0 ] && [ "$order" = "a b b a a b b a " ] && grep -Eq '^cat +A= +10.0 ms .*B= +10.0 ms .*B/A= 1.00$' <<<"$OUT_TXT" \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc order=$order out=$OUT_TXT"
+}
+
+# SERVICES=1 passes --services to every drainbench run, cat and vtebench cases alike; SERVICES=0 or unset pass
+# nothing; any other value is refused before a run.
+t_headless_passes_services() {
+  setup h; inside "$R"; headless_stubs h
+  headless h CASES="cat scrolling" ROUNDS=2 SERVICES=1
+  on_rc=$rc; on_runs="$(wc -l < "$ORDER")"; on_with="$(grep -c -e ' --services ' "$ORDER")"; on_out=$OUT_TXT
+  : > "$ORDER"; headless h CASES="cat scrolling" ROUNDS=2 SERVICES=0
+  off_rc=$rc; off_runs="$(wc -l < "$ORDER")"; off_with="$(grep -c -e '--services' "$ORDER")"
+  : > "$ORDER"; headless h CASES="cat scrolling" ROUNDS=2
+  unset_rc=$rc; unset_runs="$(wc -l < "$ORDER")"; unset_with="$(grep -c -e '--services' "$ORDER")"
+  : > "$ORDER"; headless h CASES=cat ROUNDS=1 SERVICES=yes
+  bad_rc=$rc; bad_runs="$(wc -l < "$ORDER")"
+  [ $on_rc -eq 0 ] && [ "$on_runs" -eq 8 ] && [ "$on_with" -eq 8 ] && grep -q 'services=1' <<<"$on_out" \
+    && [ $off_rc -eq 0 ] && [ "$off_runs" -eq 8 ] && [ "$off_with" -eq 0 ] \
+    && [ $unset_rc -eq 0 ] && [ "$unset_runs" -eq 8 ] && [ "$unset_with" -eq 0 ] \
+    && [ $bad_rc -ne 0 ] && [ "$bad_runs" -eq 0 ] \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "on=$on_rc/$on_runs/$on_with off=$off_rc/$off_runs/$off_with unset=$unset_rc/$unset_runs/$unset_with bad=$bad_rc/$bad_runs out=$on_out"
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
