@@ -94,7 +94,7 @@ impl Writer<'_> {
             }
             let start = if row == first.row { first.col } else { 0 };
             let end = if row == last.row { last.col } else { last_col };
-            self.segment(out, row, start..=end);
+            self.segment(out, row, start..=end, TextShape::Stream);
             if row != last.row && !self.lines.row(row).is_some_and(Row::wraps) {
                 out.push('\n');
             }
@@ -113,7 +113,7 @@ impl Writer<'_> {
                     col: first.col,
                 });
             }
-            self.segment(out, row, cols.clone());
+            self.segment(out, row, cols.clone(), TextShape::Block);
             if row != last.row {
                 out.push('\n');
             }
@@ -121,9 +121,10 @@ impl Writer<'_> {
         None
     }
 
-    /// Appends the text of `row` in `cols`, dropping trailing blanks unless the segment ends at the last column
-    /// of a row that soft-wraps.
-    fn segment(&self, out: &mut String, row: i64, cols: RangeInclusive<u16>) {
+    /// Appends the text of `row` in `cols`. A stream segment keeps every cell it covers and drops only the blank
+    /// tail past the row's text (`occupied_len`, so a wrapping row has none); a block segment drops trailing
+    /// blanks unless it ends at the last column of a row that soft-wraps. A tab the segment cuts is dropped.
+    fn segment(&self, out: &mut String, row: i64, cols: RangeInclusive<u16>, shape: TextShape) {
         let Some(found) = self.lines.row(row) else {
             return;
         };
@@ -144,15 +145,21 @@ impl Writer<'_> {
                 continue;
             }
             if let Some(end) = self.tab_end(found, &cell) {
-                out.push('\t');
+                if end <= usize::from(*cols.end()) + 1 {
+                    out.push('\t');
+                }
                 skip_until = end;
             } else {
                 out.push(cell.ch);
                 out.push_str(cell.marks);
             }
         }
-        let wraps_through = found.wraps() && *cols.end() >= self.lines.cols().saturating_sub(1);
-        if !wraps_through {
+        let last_col = self.lines.cols().saturating_sub(1);
+        let trim = match shape {
+            TextShape::Stream => usize::from(*cols.end()) >= occupied_len(found),
+            TextShape::Block => !(found.wraps() && *cols.end() >= last_col),
+        };
+        if trim {
             let kept = out[start..].trim_end_matches([' ', '\t']).len();
             out.truncate(start + kept);
         }

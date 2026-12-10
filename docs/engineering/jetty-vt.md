@@ -234,7 +234,9 @@ character's spacer maps to its first cell, zero-width marks stay with their char
 (search matches the spaces the cells hold): HT sets the tab-start bit on the first cell it crosses when every crossed
 cell is blank, any write to that cell clears it, and extraction emits a tab only while the blanks still reach the next
 stop. ICH, DCH and insert mode move the bit with its cell, which is safe for that reason; reflow drops it, so text
-copied after a resize holds spaces.
+copied after a resize holds spaces. A stream selection that ends inside a line's text keeps every cell it covers,
+blanks included; only the blank tail past the row's text (`occupied_len`) is dropped, and a block drops trailing
+blanks.
 
 **Budgets and resume.** `text` and `search` take a work budget and return `More` with where to resume, so a call stays
 short on a huge scrollback. Text may split a logical line between rows; search counts whole logical lines, because DFA state cannot live

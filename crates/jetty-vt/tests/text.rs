@@ -100,6 +100,34 @@ fn stream_drops_trailing_blanks_but_keeps_inner_ones() {
     assert_eq!(extract(&t, (0, 0), (1, 9), S).unwrap(), "ab   c\nd");
 }
 
+/// Issue #252: a stream selection that ends inside a line's text keeps every cell it covers, blanks included.
+#[test]
+fn a_stream_selection_keeps_its_last_space() {
+    let t = fed(30, 2, 0, "git commit -m \"x\"");
+    assert_eq!(extract(&t, (0, 0), (0, 13), S).unwrap(), "git commit -m ");
+    // Into the row's blank tail: the tail is still dropped.
+    assert_eq!(
+        extract(&t, (0, 0), (0, 29), S).unwrap(),
+        "git commit -m \"x\""
+    );
+    // Blanks only, between two words.
+    assert_eq!(extract(&t, (0, 3), (0, 3), S).unwrap(), " ");
+    let t2 = fed(30, 1, 0, "a    b");
+    assert_eq!(extract(&t2, (0, 1), (0, 3), S).unwrap(), "   ");
+    // Ending at a soft wrap.
+    let wrapped = fed(5, 2, 0, "abcd efgh");
+    assert_eq!(extract(&wrapped, (0, 0), (0, 4), S).unwrap(), "abcd ");
+    // Ending inside a tab: the cut tab goes, the blank before it stays.
+    let tab = fed(20, 1, 0, "a \tb");
+    assert_eq!(extract(&tab, (0, 0), (0, 3), S).unwrap(), "a ");
+    // A resumed extraction whose chunk ends on a blank.
+    let chunk = fed(10, 2, 0, "ab c  \r\nd");
+    let (from, to) = (p(&chunk, 0, 0), p(&chunk, 0, 2));
+    assert_eq!(chunked(&chunk, from, to, S).unwrap().0, "ab ");
+    // The block shape still drops trailing blanks.
+    assert_eq!(extract(&t, (0, 0), (0, 13), B).unwrap(), "git commit -m");
+}
+
 #[test]
 fn stream_keeps_blanks_at_a_soft_wrap() {
     let t = fed(5, 2, 0, "abcd efgh");

@@ -162,3 +162,13 @@ sources = [
   "kitty changelog 0.14.5 (https://sw.kovidgoyal.net/kitty/changelog/): \"Implement a hack to (mostly) preserve tabs when cat-ting a file with them and then copying the text or passing screen contents to another program\"",
   "jetty-vt inventory (docs/superpowers/specs/2026-12-07-vt-engine-inventory.md), Text extraction: \"Stream and block; soft wraps joined; trailing blanks dropped; zero-width marks kept; tabs restored\"",
 ]
+
+[[case]]
+name = "text_keeps_a_space_at_the_selection_end"
+covers = ["Text extraction"]
+size = [20, 1]
+steps = [ { bytes = 'git commit -m x' }, { text = { from = [0, 0], to = [0, 13] }, result = 'git commit -m ' } ]
+principle = 3
+sources = [
+  "Jetty issue #252 (github.com/ben-page/jetty/issues/252), ruling: \"Selecting `git commit -m ` out of a longer line copies it without the final space. Trim only for the block shape and for a cut tab.\"",
+]
