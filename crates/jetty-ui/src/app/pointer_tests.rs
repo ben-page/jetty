@@ -4,8 +4,8 @@
 use egui::{Rect, pos2};
 use jetty_config::SettingChange;
 use jetty_protocol::{
-    ClientMsg, LayoutNode, MouseKind, MouseMode, OverviewRequest, SplitDir, TabView, TerminalId,
-    WorkspaceView,
+    ClientMsg, LayoutNode, MouseKind, MouseMode, OverviewRequest, SplitDir, TabId, TabView,
+    TerminalId, WorkspaceView,
 };
 
 use super::test_support::{split, term, term_view, with_scratch};
@@ -304,6 +304,90 @@ fn on_other_tab(mut ws: WorkspaceView) -> WorkspaceView {
     ws.tabs.push(tab);
     ws.active_tab = 1;
     ws
+}
+
+/// `ws` plus a second tab (id 7) split in two at the same node index as the
+/// first tab's split, shown as the active tab.
+fn on_other_split_tab(mut ws: WorkspaceView) -> WorkspaceView {
+    let mut tab = split(SplitDir::Down, term(3), term(4)).tabs.remove(0);
+    tab.id = TabId::from(7);
+    ws.tabs.push(tab);
+    ws.active_tab = 1;
+    ws
+}
+
+/// The ratio of the split at node 0 of tab `i`.
+fn ratio_of(app: &ClientApp, i: usize) -> f32 {
+    match app.ws.as_ref().expect("a workspace").tabs[i].layout.nodes[0] {
+        LayoutNode::Split { ratio, .. } => ratio,
+        _ => panic!("node 0 is not a split"),
+    }
+}
+
+/// A separator held while its tab leaves the screen (`leave` shows the
+/// other split tab, or only it): the drag ends at the next move, its last
+/// ratio goes to its own tab once, and the other tab's split stays put.
+fn sep_drag_loses_its_tab(leave: fn(&mut ClientApp), other: usize) {
+    let mut app = stacked_with_panel();
+    let g = grab(&app).center();
+    app.press_at(g);
+    app.move_to(pos2(g.x, g.y + 100.0));
+    let dragged = ratio_of(&app, 0);
+    assert!(dragged > 0.5, "the drag moved the split: {dragged}");
+    app.take_sent();
+    leave(&mut app);
+    app.move_to(pos2(g.x, g.y - 100.0));
+    assert!(app.sep_drag.is_none(), "the separator drag goes on");
+    assert_eq!(ratio_of(&app, other), 0.5, "the other tab's split moved");
+    let sent = app.take_sent();
+    assert!(
+        matches!(sent.as_slice(), [ClientMsg::SetRatio { tab, ratio, .. }]
+            if *tab == TabId::from(0) && (*ratio - dragged).abs() < 1e-4),
+        "{sent:?}"
+    );
+    // Back on the first tab before the release: the drag does not resume.
+    let mut ws = app.ws.clone().expect("a workspace");
+    ws.active_tab = 0;
+    app.show(ws);
+    app.move_to(pos2(g.x, g.y - 100.0));
+    assert_eq!(ratio_of(&app, 0), dragged, "the drag resumed");
+    app.release_at(g);
+    assert_eq!(app.take_sent(), [], "sent twice");
+}
+
+#[test]
+fn separator_drag_ends_when_the_tab_changes() {
+    sep_drag_loses_its_tab(
+        |app| {
+            let ws = on_other_split_tab(app.ws.clone().expect("a workspace"));
+            app.show(ws);
+        },
+        1,
+    );
+}
+
+#[test]
+fn separator_drag_ends_when_its_tab_closes() {
+    let mut app = stacked_with_panel();
+    let g = grab(&app).center();
+    app.press_at(g);
+    app.move_to(pos2(g.x, g.y + 100.0));
+    let dragged = ratio_of(&app, 0);
+    app.take_sent();
+    // The first tab closes; the other one, split at the same node, remains.
+    let mut ws = on_other_split_tab(app.ws.clone().expect("a workspace"));
+    ws.tabs.remove(0);
+    ws.active_tab = 0;
+    app.show(ws);
+    app.move_to(pos2(g.x, g.y - 100.0));
+    assert!(app.sep_drag.is_none(), "the separator drag goes on");
+    assert_eq!(ratio_of(&app, 0), 0.5, "the other tab's split moved");
+    let sent = app.take_sent();
+    assert!(
+        matches!(sent.as_slice(), [ClientMsg::SetRatio { tab, ratio, .. }]
+            if *tab == TabId::from(0) && (*ratio - dragged).abs() < 1e-4),
+        "{sent:?}"
+    );
 }
 
 /// Terminal 2 reports mouse motion: a move over it is sent when nothing

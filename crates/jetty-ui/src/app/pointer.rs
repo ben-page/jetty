@@ -284,6 +284,15 @@ impl ClientApp {
         if self.drag_edge(pos) || self.drag_panel(pos) || self.drag_scroll(pos) {
             return;
         }
+        // The drag belongs to its tab: with another tab shown, or the tab
+        // gone, it is over (its last ratio goes to its own tab) and this
+        // move routes normally.
+        if self
+            .sep_drag
+            .is_some_and(|d| self.active_tab_id() != Some(d.tab))
+        {
+            self.end_sep_drag();
+        }
         if let Some(drag) = &mut self.sep_drag {
             let sep = drag.sep;
             let ratio = drag_ratio(&sep, (pos.x, pos.y));

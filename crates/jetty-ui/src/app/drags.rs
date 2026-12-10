@@ -26,7 +26,7 @@ impl ClientApp {
     /// Ends a separator drag; if it moved, tells the server the final ratio
     /// (one `SetRatio` per drag). The local override stays until the
     /// server's view carries it.
-    fn end_sep_drag(&mut self) {
+    pub(super) fn end_sep_drag(&mut self) {
         if let Some(SepDrag {
             sep,
             tab,
