@@ -209,6 +209,11 @@ fn shown_set(
 
 #[allow(clippy::struct_excessive_bools)] // independent switches: config copies and dirty flags
 pub(crate) struct Router {
+    /// The listener, from [`run`](Self::run) until the router decides to
+    /// exit (see `exit`). Declared first, so a router dropped without that
+    /// stop (a panic escaped `run`) stops listening before anything else
+    /// drops: the store's writer waits for its last save.
+    listening: Option<Listening>,
     model: Model,
     persist: PersistWriter,
     spawner: Arc<dyn TerminalSpawner>,
@@ -303,9 +308,6 @@ pub(crate) struct Router {
     stopped: HashSet<TerminalId>,
     /// Starts a closing window's watchdog (see `exit`).
     spawn_watchdog: exit::SpawnThread,
-    /// The listener, from [`run`](Self::run) until the router decides to
-    /// exit (see `exit`).
-    listening: Option<Listening>,
 }
 
 fn now_unix() -> u64 {
@@ -341,6 +343,7 @@ impl Router {
         let pending = Arc::new(PendingEvents::default());
         let helper = Helper::new(cfg.helper, tx.clone(), cfg.helper_wanted);
         Ok(Self {
+            listening: None,
             model: Model::new(recent).with_name_seed(name_seed()),
             persist,
             spawner: cfg.spawner,
@@ -393,7 +396,6 @@ impl Router {
             preview_holds: HashMap::new(),
             stopped: HashSet::new(),
             spawn_watchdog: exit::spawn_thread,
-            listening: None,
         })
     }
 
@@ -425,9 +427,7 @@ impl Router {
                 Ok(Turn::Continue) => {}
                 Ok(Turn::Exit) => break RouterEnd::Clean,
                 Err(p) => {
-                    if !self.contain(blame, &*p) {
-                        self.stop_listening();
-                        self.end_after_panic();
+                    if !self.after_panic(blame, &*p) {
                         break RouterEnd::Panicked;
                     }
                 }

@@ -102,50 +102,17 @@ impl Router {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use std::io::Read;
     use std::sync::Arc;
 
     use crossbeam_channel::bounded;
-    use jetty_platform::{accept, connect_at, listen_at};
     use jetty_protocol::AttachTo;
 
     use super::*;
-    use crate::QueueBudget;
-    use crate::client::{SharedStream, outbox};
-    use crate::damage::ClientDamage;
-    use crate::router::{Turn, Wake, test_support};
+    use crate::router::test_support::{self, link};
+    use crate::router::{Turn, Wake};
 
     /// Bounds a test's own wait, so a hang fails instead of stalling.
     const LIVENESS: Duration = Duration::from_secs(20);
-
-    /// A window's link on a real socket pair, with a session thread that
-    /// ends once the connection is cut. Keep the returned guard alive.
-    fn link(w: WindowId, attach: AttachTo) -> (ClientLink, impl Sized) {
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("s.sock");
-        let listener = listen_at(&path).expect("listen");
-        // Held open: the server side's read ends only when it is cut.
-        let client = connect_at(&path).expect("connect");
-        let stream = SharedStream::new(accept(&listener).expect("accept"));
-        let session = thread::spawn({
-            let stream = stream.clone();
-            move || {
-                let mut byte = [0u8; 1];
-                let _ = stream.get().read(&mut byte);
-            }
-        });
-        let (out, inbox) = outbox(QueueBudget::default());
-        let link = ClientLink {
-            window: w,
-            out,
-            damage: Arc::new(ClientDamage::new(bounded(1).0)),
-            stream,
-            attach,
-            launch: None,
-            session,
-        };
-        (link, (dir, listener, client, inbox))
-    }
 
     fn waits(no_client: Duration) -> crate::ExitWaits {
         crate::ExitWaits {
@@ -219,6 +186,74 @@ mod tests {
         let _ = r.model.attach_window(WindowId::from(1), 0);
         assert!(!r.had_client);
         assert!(matches!(turn(&mut r), Turn::Continue));
+    }
+
+    /// A store whose save says it started, then returns only once
+    /// `released` is closed.
+    struct HeldStore {
+        entered: crossbeam_channel::Sender<()>,
+        released: crossbeam_channel::Receiver<()>,
+    }
+
+    impl jetty_core::SessionStore for HeldStore {
+        fn load(&self) -> Result<Vec<jetty_core::SessionRecord>, jetty_core::StoreError> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _items: &[jetty_core::SessionRecord]) -> Result<(), jetty_core::StoreError> {
+            let _ = self.entered.send(());
+            let _ = self.released.recv();
+            Ok(())
+        }
+    }
+
+    /// A router dropped before its exit path ran (a panic escaped it) stops
+    /// listening before it waits for the store's last save.
+    #[test]
+    fn a_dropped_router_stops_listening_before_it_waits_for_the_store() {
+        let (entered_tx, entered) = bounded(1);
+        let (release, released) = bounded::<()>(0);
+        let mut cfg = test_support::config();
+        cfg.store = Box::new(HeldStore {
+            entered: entered_tx,
+            released,
+        });
+        let waits = crate::ExitWaits {
+            store: LIVENESS * 30,
+            ..crate::ExitWaits::default()
+        };
+        let mut r = test_support::router_of(cfg, waits);
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("s.sock");
+        let listener = jetty_platform::listen_at(&path).expect("listen");
+        r.listening = Some(
+            crate::listener::Listening::start(
+                listener,
+                crossbeam_channel::unbounded().0,
+                Instant::now(),
+                crate::QueueBudget::default(),
+                Arc::new(crate::latency::KeyStamps::new(false)),
+                jetty_platform::shutdown_listener,
+            )
+            .expect("listening"),
+        );
+        r.persist.save(Vec::new());
+        entered.recv_timeout(LIVENESS).expect("the save started");
+
+        let dropped = thread::spawn(move || drop(r));
+        let deadline = Instant::now() + LIVENESS;
+        let mut gone = !path.exists();
+        while !gone && Instant::now() < deadline {
+            // A polling interval, not a synchronisation point.
+            thread::sleep(Duration::from_millis(10));
+            gone = !path.exists();
+        }
+        // The store returns, so the drop ends whatever the order was.
+        drop(release);
+        let _ = dropped.join();
+        assert!(
+            gone,
+            "still listening while the store's last save was awaited"
+        );
     }
 
     fn no_thread(_name: String, _f: Box<dyn FnOnce() + Send>) -> io::Result<()> {

@@ -2,17 +2,24 @@
 //! terminals and stores nothing, for tests that drive the model and the
 //! status board directly.
 
+use std::io::Read;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{never, unbounded};
-use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError, TerminalId};
+use crossbeam_channel::{bounded, never, unbounded};
+use jetty_core::{SessionRecord, SessionStore, StatusThresholds, StoreError, TerminalId, WindowId};
+use jetty_platform::{Listener, Stream, accept, connect_at, listen_at};
+use jetty_protocol::AttachTo;
 use jetty_pty::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};
 use jetty_term::TermState;
 use parking_lot::Mutex;
+use tempfile::TempDir;
 
 use super::Router;
+use crate::client::{ClientLink, Inbox, SharedStream, outbox};
+use crate::damage::ClientDamage;
 use crate::{NoAgents, NoContext, QueueBudget, ServerConfig};
 
 struct NullStore;
@@ -41,10 +48,12 @@ impl TerminalSpawner for NoSpawner {
     }
 }
 
-/// A terminal handle that counts its `kill`s and does nothing else.
+/// A terminal handle that counts its `kill`s and does nothing else; its
+/// `cwd` panics once while `cwd_panics` is armed.
 struct KillCounting {
     state: Arc<Mutex<TermState>>,
     kills: Arc<AtomicUsize>,
+    cwd_panics: Option<Arc<AtomicBool>>,
 }
 
 /// A [`KillCounting`] handle, and the count of its kills.
@@ -53,6 +62,7 @@ pub(super) fn kill_counting() -> (Box<dyn TerminalIo>, Arc<AtomicUsize>) {
     let io = KillCounting {
         state: Arc::new(Mutex::new(TermState::new(10, 3, 0))),
         kills: Arc::clone(&kills),
+        cwd_panics: None,
     };
     (Box::new(io), kills)
 }
@@ -75,6 +85,13 @@ impl TerminalIo for KillCounting {
         0
     }
     fn cwd(&self) -> Option<String> {
+        assert!(
+            !self
+                .cwd_panics
+                .as_ref()
+                .is_some_and(|armed| armed.swap(false, Ordering::SeqCst)),
+            "deliberate panic in cwd"
+        );
         None
     }
     fn kill(&self) {
@@ -122,15 +139,94 @@ impl TerminalSpawner for IdleSpawner {
     }
 }
 
+/// Starts [`KillCounting`] terminals whose `cwd` panics once after `cwd`
+/// is armed.
+#[derive(Default)]
+pub(super) struct CwdPanicSpawner {
+    pub(super) cwd: Arc<AtomicBool>,
+}
+
+impl TerminalSpawner for CwdPanicSpawner {
+    fn spawn(
+        &self,
+        _id: TerminalId,
+        _spec: SpawnSpec,
+        _sink: Arc<dyn TerminalSink>,
+    ) -> Result<Box<dyn TerminalIo>, PtyError> {
+        Ok(Box::new(KillCounting {
+            state: Arc::new(Mutex::new(TermState::new(10, 3, 0))),
+            kills: Arc::new(AtomicUsize::new(0)),
+            cwd_panics: Some(Arc::clone(&self.cwd)),
+        }))
+    }
+}
+
+/// What keeps a [`link`] going: the socket's other end, held open, and the
+/// window's inbox.
+pub(super) struct LinkGuard {
+    _dir: TempDir,
+    _listener: Listener,
+    _client: Stream,
+    inbox: Option<Inbox>,
+}
+
+impl LinkGuard {
+    /// Ends the window's session as far as the router can tell: its queue
+    /// refuses every message from now on.
+    pub(super) fn end_session(&mut self) {
+        self.inbox = None;
+    }
+}
+
+/// A window's link on a real socket pair, with a session thread that ends
+/// once the connection is cut. Keep the returned guard alive.
+pub(super) fn link(w: WindowId, attach: AttachTo) -> (ClientLink, LinkGuard) {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("s.sock");
+    let listener = listen_at(&path).expect("listen");
+    // Held open: the server side's read ends only when it is cut.
+    let client = connect_at(&path).expect("connect");
+    let stream = SharedStream::new(accept(&listener).expect("accept"));
+    let session = thread::spawn({
+        let stream = stream.clone();
+        move || {
+            let mut byte = [0u8; 1];
+            let _ = stream.get().read(&mut byte);
+        }
+    });
+    let (out, inbox) = outbox(QueueBudget::default());
+    let link = ClientLink {
+        window: w,
+        out,
+        damage: Arc::new(ClientDamage::new(bounded(1).0)),
+        stream,
+        attach,
+        launch: None,
+        session,
+    };
+    let guard = LinkGuard {
+        _dir: dir,
+        _listener: listener,
+        _client: client,
+        inbox: Some(inbox),
+    };
+    (link, guard)
+}
+
 pub(super) fn router() -> Router {
     router_with(Arc::new(NoSpawner), crate::ExitWaits::default())
 }
 
 /// A router starting terminals with `spawner`, with the exit path's `waits`.
 pub(super) fn router_with(spawner: Arc<dyn TerminalSpawner>, waits: crate::ExitWaits) -> Router {
-    let (tx, rx) = unbounded();
     let mut cfg = config();
     cfg.spawner = spawner;
+    router_of(cfg, waits)
+}
+
+/// A router of `cfg`, with the exit path's `waits`.
+pub(super) fn router_of(cfg: ServerConfig, waits: crate::ExitWaits) -> Router {
+    let (tx, rx) = unbounded();
     Router::new(
         cfg,
         Instant::now(),

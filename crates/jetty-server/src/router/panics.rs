@@ -153,6 +153,24 @@ impl Router {
         }
     }
 
+    /// After a panic in a loop turn: contains it ([`contain`](Self::contain))
+    /// and returns `true` (the router goes on), or stops listening, ends
+    /// everything ([`end_after_panic`](Self::end_after_panic)) and returns
+    /// `false`. A panic while containing ends everything too.
+    pub(super) fn after_panic(&mut self, blame: Option<Blame>, panic: &(dyn Any + Send)) -> bool {
+        // Stopping the blamed terminal tells every window, and a window whose
+        // queue refuses is detached through `apply`: the machinery the first
+        // panic may have left half-changed. A panic there is treated as one
+        // no terminal is blamed for: what it leaves is only read, to record
+        // and close, by `end_after_panic`, whose steps are contained.
+        if contained("containing a panic", || self.contain(blame, panic)) == Some(true) {
+            return true;
+        }
+        self.stop_listening();
+        self.end_after_panic();
+        false
+    }
+
     /// After a panic in a loop turn: with `blame` naming a terminal the
     /// router still holds, stops it and returns `true` (the router goes on).
     /// Otherwise returns `false`: the model cannot be trusted, and the
@@ -221,8 +239,12 @@ impl Router {
         });
         if ended.is_none() {
             // Recently closed as the model holds it, if its save was never
-            // applied.
-            self.persist.save(self.model.recently_closed().to_vec());
+            // applied. Contained like the step before it: a panic here (the
+            // list mid-change) only loses this save, and the windows below
+            // are still closed.
+            contained("saving Recently closed after a panic", || {
+                self.persist.save(self.model.recently_closed().to_vec());
+            });
         }
         let windows: Vec<WindowId> = self.clients.keys().copied().collect();
         for w in windows {
@@ -258,11 +280,14 @@ impl Router {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
     use jetty_core::TerminalContext;
-    use jetty_protocol::TerminalId as WireId;
+    use jetty_protocol::{AttachTo, TerminalId as WireId};
 
     use super::*;
-    use crate::router::Wake;
+    use crate::router::{Wake, test_support};
 
     fn t(n: u64) -> TerminalId {
         TerminalId::from(n)
@@ -417,6 +442,45 @@ mod tests {
         // and nobody is told.
         r.turn(report(gone), &mut None, &mut poll);
         assert!(!r.stopped.contains(&gone));
+    }
+
+    /// The blamed terminal's stop panics too: its notice drops a window
+    /// whose session ended, and that detach reads the terminal's folder
+    /// (here, the panic). The second panic does not escape: everything is
+    /// ended in order, the window closed and the session recorded.
+    #[test]
+    fn a_panic_while_containing_a_panic_ends_everything() {
+        let spawner = Arc::new(test_support::CwdPanicSpawner::default());
+        let arm = Arc::clone(&spawner.cwd);
+        let mut r = test_support::router_with(spawner, crate::ExitWaits::default());
+        let w = WindowId::from(1);
+        let (link, mut guard) = test_support::link(w, AttachTo::Default);
+        r.attach(link);
+        let term = *r.terms.keys().next().expect("the window's terminal");
+        guard.end_session();
+        arm.store(true, Ordering::SeqCst);
+        let blame = Some(Blame {
+            term,
+            what: "test",
+            event: true,
+        });
+        let first: Box<dyn Any + Send> = Box::new("the first panic");
+
+        let went_on = panic::catch_unwind(AssertUnwindSafe(|| r.after_panic(blame, &*first)));
+
+        assert!(!arm.load(Ordering::SeqCst), "the second panic fired");
+        let went_on = went_on.unwrap_or_else(|p| {
+            panic!(
+                "a panic while containing a panic escaped: {}",
+                panic_text(&*p)
+            )
+        });
+        assert!(!went_on, "the router ends");
+        assert!(r.clients.is_empty(), "every window was closed");
+        assert!(
+            !r.model.recently_closed().is_empty(),
+            "the session was recorded"
+        );
     }
 
     #[test]
