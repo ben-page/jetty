@@ -790,7 +790,10 @@ fn take_lock<L>(
 fn take_state_lock(state: &Path) -> anyhow::Result<Option<StateLock>> {
     match lock_state(state) {
         Ok(lock) => Ok(Some(lock)),
-        Err(e @ PlatformError::StateInUse { .. }) => Err(e).context("refusing to start"),
+        Err(e @ PlatformError::StateInUse { .. }) => {
+            tracing::error!(error = %e, "refusing to start");
+            Err(e).context("refusing to start")
+        }
         Err(e) => {
             tracing::warn!(error = %e, "running without the state folder's lock");
             Ok(None)

@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const LIVENESS: Duration = Duration::from_secs(20);
+/// How long each step waits: twice this stays under the 30 s after which the
+/// first server, with no client, exits on its own.
+const LIVENESS: Duration = Duration::from_secs(12);
 
 /// A child process killed and reaped on drop, so a test that panics leaves
 /// nothing running.

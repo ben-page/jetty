@@ -19,6 +19,7 @@
 mod activation;
 mod clock;
 mod localtime;
+mod lock;
 mod open;
 mod paths;
 mod proc;
@@ -31,6 +32,7 @@ mod user;
 pub use activation::{Activator, MAX_ACTIVATION_TOKEN};
 pub use clock::monotonic_ns;
 pub use localtime::next_local_midnight;
+pub use lock::{ServerLock, StateLock, lock_server, lock_state};
 pub use open::open_url;
 pub use paths::{
     APP_ID, PlatformError, config_path, config_path_from, home_dir, home_dir_from, runtime_dir,
@@ -44,9 +46,8 @@ pub use proc::{
 };
 pub use random::random_nonce;
 pub use socket::{
-    ServerLock, StateLock, accept, connect, connect_at, listen, listen_at, lock_server, lock_state,
-    own_euid, peer_is_us, peer_pid, set_read_timeout, shutdown_listener, shutdown_stream,
-    shutdown_stream_write,
+    accept, connect, connect_at, listen, listen_at, own_euid, peer_is_us, peer_pid,
+    set_read_timeout, shutdown_listener, shutdown_stream, shutdown_stream_write,
 };
 pub use stdio::redirect_stdout_stderr;
 pub use user::{login_shell, passwd_home};
