@@ -9,7 +9,6 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::{PtyError, SpawnSpec};
@@ -112,11 +111,11 @@ pub fn install_shell_integration(dir: &Path) -> Result<IntegrationDir, PtyError>
         let path = path.to_path_buf();
         move |source| PtyError::Install { op, path, source }
     };
-    private_dir(dir).map_err(err("create directory", dir))?;
+    jetty_platform::create_private_dir_all(dir).map_err(err("create directory", dir))?;
     for (rel, text) in SCRIPTS {
         let path = dir.join(rel);
         let parent = path.parent().unwrap_or(dir);
-        private_dir(parent).map_err(err("create directory", parent))?;
+        jetty_platform::create_private_dir_all(parent).map_err(err("create directory", parent))?;
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
         write_private(&tmp, text).map_err(err("write", &tmp))?;
@@ -128,19 +127,8 @@ pub fn install_shell_integration(dir: &Path) -> Result<IntegrationDir, PtyError>
     Ok(IntegrationDir(dir.to_path_buf()))
 }
 
-/// Creates `dir` (and parents) and makes it mode 0700 even if it existed.
-fn private_dir(dir: &Path) -> io::Result<()> {
-    jetty_platform::create_private_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-}
-
-/// Writes `text` to a fresh mode-0600 file at `path`.
+/// Writes `text` to a mode-0600 file at `path` (a stale one is truncated and set to 0600).
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    // A stale temporary file would keep its old mode; start from nothing.
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
     let mut file = jetty_platform::create_private_file(path)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
@@ -262,6 +250,7 @@ pub fn wrap_in_shell(shell: &[String], command: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
 
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
@@ -443,6 +432,13 @@ mod tests {
     fn install_writes_every_script_privately() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("si");
+        // A wide folder and a wide stale temporary file left by an older build are made private.
+        fs::create_dir_all(root.join("bash")).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(root.join("bash"), fs::Permissions::from_mode(0o755)).unwrap();
+        let stale = root.join(format!("bash/.jetty.bash.{}.tmp", std::process::id()));
+        fs::write(&stale, "stale stale stale stale").unwrap();
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o644)).unwrap();
         let installed = install_shell_integration(&root).unwrap();
         assert_eq!(installed.path(), root);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;

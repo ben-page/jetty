@@ -283,7 +283,7 @@ impl TerminalIo for TerminalHandle {
         if self.pidfd.has_exited() {
             return None;
         }
-        proc_cwd(i32::try_from(self.child_pid).ok()?)
+        proc_cwd(self.child_pid)
     }
 
     fn kill(&self) {

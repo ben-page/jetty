@@ -1,13 +1,17 @@
 //! Linux OS integration for Jetty: paths, the server socket, fd polling,
 //! random nonces, the monotonic clock.
 //!
-//! This crate is the only place that talks to the OS directly. System calls go
-//! through `rustix` and peer credentials through `interprocess`; local time
-//! goes through the C library (`nix::libc`). The `unsafe` items are
-//! [`dup_master_fd`], the `localtime_r`/`mktime` calls behind
-//! [`next_local_midnight`] and, with feature `wayland-activation`, the two
-//! foreign-pointer adoptions behind `Activator::new` (eframe's `wl_display`
-//! and the window's `wl_surface`), each documented at its definition.
+//! This crate is the only one that makes system calls of its own or holds
+//! `unsafe` code. System calls go through `rustix` and peer credentials through
+//! `interprocess`; local time goes through the C library (`nix::libc`). Other
+//! crates use std's Unix extensions (`std::os::unix`) for what std already
+//! wraps: `jetty-pty` for the bytes of OS strings (and spawns through
+//! `portable-pty`), `jetty-config` for file modes, `jetty-dbus` for its Unix
+//! socket. The `unsafe` items are [`dup_master_fd`], the `localtime_r`/`mktime`
+//! calls behind [`next_local_midnight`] and, with feature `wayland-activation`,
+//! the two foreign-pointer adoptions behind `Activator::new` (eframe's
+//! `wl_display` and the window's `wl_surface`), each documented at its
+//! definition.
 #![deny(unsafe_code)]
 
 #[cfg(feature = "wayland-activation")]

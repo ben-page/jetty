@@ -1,13 +1,14 @@
 //! File descriptors, `/proc` and private files.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal as RxSignal, pidfd_open, pidfd_send_signal};
 
@@ -214,12 +215,50 @@ pub fn dup_master_fd(master: &dyn portable_pty::MasterPty) -> io::Result<OwnedFd
     Ok(rustix::io::fcntl_dupfd_cloexec(borrowed, 0)?)
 }
 
-/// The working directory of process `pid`, from `/proc/<pid>/cwd`.
+/// What the kernel appends to the `/proc/<pid>/cwd` text of a removed folder.
+const DELETED_SUFFIX: &str = " (deleted)";
+/// Most bytes read from a one-line `/proc/<pid>` file (`comm`, `stat`); both are far shorter.
+const PROC_LINE_MAX_BYTES: u64 = 4096;
+
+/// Opens the folder `/proc/<pid>`. Files read relative to it all describe the process that held
+/// `pid` when it was opened: once that process is reaped, reads fail rather than reaching a later
+/// process that reuses the pid.
+fn open_proc_dir(pid: u32) -> Option<OwnedFd> {
+    rustix::fs::open(
+        format!("/proc/{pid}"),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()
+}
+
+/// At most `max` bytes of the file `name` in the open `/proc/<pid>` folder `dir`.
+fn read_proc_file(dir: &OwnedFd, name: &str, max: u64) -> Option<Vec<u8>> {
+    let fd = rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let mut raw = Vec::new();
+    File::from(fd).take(max).read_to_end(&mut raw).ok()?;
+    Some(raw)
+}
+
+/// The working directory of process `pid`, from `/proc/<pid>/cwd`. `None` if the process is gone,
+/// the path is not UTF-8, or the folder was removed.
+///
+/// The kernel reports a removed folder as its old path followed by ` (deleted)`, and a live folder
+/// may carry that name too. So a text ending in ` (deleted)` is returned only when the path it
+/// names is the process's folder itself (same device and inode); otherwise the folder was removed.
 #[must_use]
-pub fn proc_cwd(pid: i32) -> Option<String> {
-    std::fs::read_link(format!("/proc/{pid}/cwd"))
-        .ok()
-        .and_then(|p| p.into_os_string().into_string().ok())
+pub fn proc_cwd(pid: u32) -> Option<String> {
+    let dir = open_proc_dir(pid)?;
+    let text = rustix::fs::readlinkat(&dir, "cwd", Vec::new())
+        .ok()?
+        .into_string()
+        .ok()?;
+    if !text.ends_with(DELETED_SUFFIX) {
+        return Some(text);
+    }
+    let cwd = rustix::fs::statat(&dir, "cwd", AtFlags::empty()).ok()?;
+    let named = rustix::fs::stat(text.as_str()).ok()?;
+    (named.st_dev == cwd.st_dev && named.st_ino == cwd.st_ino).then_some(text)
 }
 
 /// The name of process `pid` (`/proc/<pid>/comm`: the executable's file
@@ -227,7 +266,12 @@ pub fn proc_cwd(pid: i32) -> Option<String> {
 /// `None` if the process is gone or the name is unreadable.
 #[must_use]
 pub fn process_name(pid: u32) -> Option<String> {
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    read_comm(&open_proc_dir(pid)?)
+}
+
+/// The process name from `comm` in the open `/proc/<pid>` folder `dir`.
+fn read_comm(dir: &OwnedFd) -> Option<String> {
+    let comm = String::from_utf8(read_proc_file(dir, "comm", PROC_LINE_MAX_BYTES)?).ok()?;
     Some(comm.trim_end_matches('\n').to_owned())
 }
 
@@ -253,20 +297,15 @@ const CMDLINE_MAX_BYTES: u64 = 64 * 1024;
 const CMDLINE_MAX_ARGS: usize = 256;
 
 /// The identity of process `pid`. `None` if the process is gone or any of
-/// its `/proc` files is unreadable or malformed. Reads three small files, so
+/// its `/proc` files is unreadable or malformed. Reads three small files from
+/// one opened `/proc/<pid>` folder, so all three describe the same process;
 /// call it from a thread that may block briefly, not per frame.
 #[must_use]
 pub fn proc_identity(pid: u32) -> Option<ProcIdentity> {
-    use std::io::Read;
-    let name = process_name(pid)?;
-    let mut raw = Vec::new();
-    File::open(format!("/proc/{pid}/cmdline"))
-        .ok()?
-        .take(CMDLINE_MAX_BYTES)
-        .read_to_end(&mut raw)
-        .ok()?;
-    let argv = parse_cmdline(&raw);
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let dir = open_proc_dir(pid)?;
+    let name = read_comm(&dir)?;
+    let argv = parse_cmdline(&read_proc_file(&dir, "cmdline", CMDLINE_MAX_BYTES)?);
+    let stat = String::from_utf8(read_proc_file(&dir, "stat", PROC_LINE_MAX_BYTES)?).ok()?;
     let start_ticks = parse_start_ticks(&stat)?;
     Some(ProcIdentity {
         name,
@@ -297,27 +336,35 @@ fn parse_start_ticks(stat: &str) -> Option<u64> {
     after.split_whitespace().nth(22 - 3)?.parse().ok()
 }
 
-/// Creates (or truncates) `path` for writing with mode 0600.
+/// Creates (or truncates) `path` for writing with mode 0600. A symlink in the last component is
+/// refused (`ELOOP`), never followed; an existing file is set to mode 0600 through the open handle.
 ///
 /// # Errors
-/// Any I/O error from opening the file.
+/// Any I/O error from opening the file or setting its mode; a symlink fails with `ELOOP`.
 pub fn create_private_file(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
+    open_private(path, true)
 }
 
-/// Opens (creating with mode 0600) `path` for writing without truncating it.
+/// Opens (creating with mode 0600) `path` for writing without truncating it, as
+/// [`create_private_file`] does: a symlink is refused and an existing file is set to mode 0600.
 pub(crate) fn open_private_no_truncate(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    open_private(path, false)
+}
+
+/// Opens `path` for writing with `O_NOFOLLOW`, creating it with mode 0600, and resets an existing
+/// file's mode to 0600 with `fchmod` on the opened handle, so the file checked is the file written.
+fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
+    let file = OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(false)
+        .truncate(truncate)
         .mode(0o600)
-        .open(path)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+        .open(path)?;
+    if file.metadata()?.mode() & 0o7777 != 0o600 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 /// Opens `path` for reading without following a symlink in its last component (`O_NOFOLLOW`)
@@ -328,7 +375,7 @@ pub(crate) fn open_private_no_truncate(path: &Path) -> io::Result<File> {
 /// # Errors
 /// Any I/O error from opening the file; a symlink fails with `ELOOP`.
 pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
     OpenOptions::new()
         .read(true)
         .custom_flags(flags.bits().cast_signed())
@@ -345,7 +392,7 @@ pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
 pub fn open_read_nonblocking(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
         .open(path)
 }
 
@@ -386,7 +433,6 @@ pub fn create_new_private_file(path: &Path) -> io::Result<File> {
 /// file replaced by a rename shows a new one.
 #[must_use]
 pub fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
 }
 
@@ -400,13 +446,35 @@ pub fn file_change_time(meta: &std::fs::Metadata) -> (i64, i64) {
 
 /// Creates `path` and any missing parents; directories created get mode 0700.
 ///
+/// The leaf `path` is then opened without following a symlink and checked through that handle: a
+/// symlink is refused (`ELOOP`), a folder owned by another user is refused, and an existing folder
+/// with other permission bits is set to mode 0700 (older builds made state folders 0755). Parent
+/// folders that already existed are left as they are.
+///
 /// # Errors
-/// Any I/O error from creating the directories.
+/// Any I/O error from creating, opening or setting the mode of the folders; a symlinked leaf fails
+/// with `ELOOP` (or `AlreadyExists` when it dangles), a file in its place with `AlreadyExists`, and
+/// another user's folder with `PermissionDenied`.
 pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(path)
+        .create(path)?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits().cast_signed())
+        .open(path)?;
+    let meta = dir.metadata()?;
+    if meta.uid() != crate::own_euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the folder is owned by another user",
+        ));
+    }
+    if meta.mode() & 0o7777 != 0o700 {
+        dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -652,10 +720,67 @@ mod tests {
 
     #[test]
     fn proc_cwd_of_self() {
-        let pid = i32::try_from(std::process::id()).unwrap();
         let cwd = std::env::current_dir().unwrap();
-        assert_eq!(proc_cwd(pid).as_deref(), cwd.to_str());
-        assert_eq!(proc_cwd(i32::MAX), None);
+        assert_eq!(proc_cwd(std::process::id()).as_deref(), cwd.to_str());
+        assert_eq!(proc_cwd(u32::MAX), None);
+    }
+
+    /// A `sleep` child, killed and reaped on drop so a failing assertion leaves none behind.
+    struct Sleeper(std::process::Child);
+    impl Sleeper {
+        fn in_dir(dir: &Path) -> Self {
+            // `spawn` returns after the exec, so the child's folder is already `dir`.
+            Self(
+                std::process::Command::new("sleep")
+                    .arg("30")
+                    .current_dir(dir)
+                    .spawn()
+                    .expect("spawn sleep"),
+            )
+        }
+        fn pid(&self) -> u32 {
+            self.0.id()
+        }
+    }
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn proc_cwd_of_a_removed_folder_is_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gone = dir.path().join("gone");
+        std::fs::create_dir(&gone).expect("mkdir");
+        let child = Sleeper::in_dir(&gone);
+        assert_eq!(proc_cwd(child.pid()).as_deref(), gone.to_str());
+        std::fs::remove_dir(&gone).expect("rmdir");
+        assert_eq!(proc_cwd(child.pid()), None);
+    }
+
+    #[test]
+    fn proc_cwd_keeps_a_live_folder_named_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = dir.path().join("x (deleted)");
+        std::fs::create_dir(&live).expect("mkdir");
+        let child = Sleeper::in_dir(&live);
+        assert_eq!(proc_cwd(child.pid()).as_deref(), live.to_str());
+
+        // A removed `y` whose text names a live `y (deleted)` beside it is still removed.
+        let gone = dir.path().join("y");
+        std::fs::create_dir(&gone).expect("mkdir");
+        let removed = Sleeper::in_dir(&gone);
+        std::fs::remove_dir(&gone).expect("rmdir");
+        std::fs::create_dir(dir.path().join("y (deleted)")).expect("mkdir");
+        assert_eq!(proc_cwd(removed.pid()), None);
+
+        // A removed folder whose own name ends in ` (deleted)` reads `… (deleted) (deleted)`.
+        drop(child);
+        let again = Sleeper::in_dir(&live);
+        std::fs::remove_dir(&live).expect("rmdir");
+        assert_eq!(proc_cwd(again.pid()), None);
     }
 
     #[test]
@@ -671,6 +796,96 @@ mod tests {
         // Never raises the priority of a thread that already runs lower.
         assert_eq!(in_thread, main_before.max(10));
         assert_eq!(getpriority_process(None).unwrap(), main_before);
+    }
+
+    /// The permission bits of `path`, without following a symlink.
+    fn mode_of(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    #[test]
+    fn an_existing_wide_file_becomes_0600() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = dir.path().join("f");
+        std::fs::write(&p, b"old").expect("write");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        drop(create_private_file(&p).expect("create"));
+        assert_eq!(mode_of(&p), 0o600);
+        assert_eq!(std::fs::read(&p).expect("read"), b"", "truncated");
+    }
+
+    #[test]
+    fn a_symlinked_private_file_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"keep").expect("write");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert!(create_private_file(&link).is_err(), "a symlink is refused");
+        // A dangling symlink is refused too, so nothing is created through it.
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).expect("symlink");
+        assert!(create_private_file(&dangling).is_err());
+        assert!(!dir.path().join("missing").exists());
+        // The target is neither truncated nor re-moded.
+        assert_eq!(std::fs::read(&target).expect("read"), b"keep");
+        assert_eq!(mode_of(&target), 0o644);
+    }
+
+    #[test]
+    fn an_existing_wide_leaf_folder_becomes_0700() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let parent = dir.path().join("parent");
+        let leaf = parent.join("leaf");
+        std::fs::create_dir_all(&leaf).expect("mkdir");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::fs::set_permissions(&leaf, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        create_private_dir_all(&leaf).expect("an existing leaf is accepted");
+        assert_eq!(mode_of(&leaf), 0o700);
+        // A wide parent folder is left alone: only the leaf is ours to fix.
+        assert_eq!(mode_of(&parent), 0o755);
+        // Missing folders are created 0700, parents included.
+        let fresh = dir.path().join("a/b");
+        create_private_dir_all(&fresh).expect("create");
+        assert_eq!(mode_of(&fresh), 0o700);
+        assert_eq!(mode_of(&dir.path().join("a")), 0o700);
+    }
+
+    #[test]
+    fn a_symlinked_leaf_folder_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).expect("mkdir");
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        assert!(
+            create_private_dir_all(&link).is_err(),
+            "a symlink is refused"
+        );
+        assert_eq!(mode_of(&real), 0o755, "the target keeps its mode");
+        // A file where the leaf should be is refused too.
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").expect("write");
+        assert!(create_private_dir_all(&file).is_err());
+    }
+
+    #[test]
+    fn another_users_leaf_folder_is_refused() {
+        // `/` belongs to root; as root the check cannot be shown (and must not chmod `/`).
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let err = create_private_dir_all(Path::new("/")).expect_err("root's folder is refused");
+        assert!(
+            err.to_string().contains("another user"),
+            "refused by the owner check, not by a failed chmod: {err}"
+        );
     }
 
     #[test]
