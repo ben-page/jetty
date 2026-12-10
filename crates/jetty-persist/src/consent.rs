@@ -1,9 +1,10 @@
 //! The JSON-backed [`ConsentStore`].
 
-use crate::versioned::{JsonFormat, VersionedJsonFile};
+use crate::versioned::{JsonFormat, VersionedJsonFile, no_older_version};
 use jetty_core::agent::AdapterId;
 use jetty_core::{ConsentState, ConsentStore, StoreError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::Path;
 
 const FILE_NAME: &str = "agent-consent.json";
@@ -32,6 +33,11 @@ struct ConsentFormat;
 impl JsonFormat for ConsentFormat {
     const VERSION: u32 = 1;
     type Body = BodyDto;
+
+    fn migrate(from: u32, _body: Value) -> Result<Value, serde_json::Error> {
+        // Version 1 is the first: no older version exists.
+        Err(no_older_version(from))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,15 +76,20 @@ impl From<StateDto> for ConsentState {
     }
 }
 
+/// Most characters of a rejected adapter id written to the log.
+const LOGGED_ID_CHARS: usize = 64;
+
 impl ItemDto {
     /// The answer, if core accepts its adapter id; a rejected one is logged and dropped.
     fn into_core(self) -> Option<(AdapterId, ConsentState)> {
         match AdapterId::new(&self.adapter) {
             Ok(id) => Some((id, self.state.into())),
             Err(e) => {
-                // Debug-quoted: the id is file text, and may hold control characters.
+                // File text: Debug-quoted (it may hold control characters) and capped.
+                let shown: String = self.adapter.chars().take(LOGGED_ID_CHARS).collect();
                 tracing::warn!(
-                    adapter = ?self.adapter,
+                    adapter = ?shown,
+                    adapter_bytes = self.adapter.len(),
                     error = %e,
                     "dropped a stored consent answer core rejects"
                 );

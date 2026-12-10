@@ -1,8 +1,9 @@
 //! The JSON-backed [`ClientStateStore`].
 
-use crate::versioned::{JsonFormat, VersionedJsonFile};
+use crate::versioned::{JsonFormat, VersionedJsonFile, no_older_version};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::Path;
 
 const FILE_NAME: &str = "client-state.json";
@@ -28,6 +29,11 @@ struct ClientStateFormat;
 impl JsonFormat for ClientStateFormat {
     const VERSION: u32 = 1;
     type Body = BodyDto;
+
+    fn migrate(from: u32, _body: Value) -> Result<Value, serde_json::Error> {
+        // Version 1 is the first: no older version exists.
+        Err(no_older_version(from))
+    }
 }
 
 #[derive(Serialize, Deserialize)]

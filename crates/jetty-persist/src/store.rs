@@ -6,7 +6,8 @@ use jetty_core::{
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::versioned::{JsonFormat, VersionedJsonFile};
+use crate::versioned::{JsonFormat, VersionedJsonFile, no_older_version};
+use serde_json::Value;
 
 /// Stores Recently closed records in `<dir>/recently-closed.json`.
 pub struct JsonSessionStore {
@@ -31,6 +32,11 @@ struct SessionFormat;
 impl JsonFormat for SessionFormat {
     const VERSION: u32 = 1;
     type Body = BodyDto;
+
+    fn migrate(from: u32, _body: Value) -> Result<Value, serde_json::Error> {
+        // Version 1 is the first: no older version exists.
+        Err(no_older_version(from))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
