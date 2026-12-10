@@ -30,7 +30,7 @@ the file is replaced by a new one. Jetty never writes over a file that has an er
 ## The Settings dialog
 
 Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Look-related changes preview in this
-window as you make them: colours, fonts, cursor, opacity, tabs, Overview rows and the activity panel. Everything else
+window as you make them: colours, fonts, cursor, opacity, pane dimming, tabs, Overview rows and the activity panel. Everything else
 (workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and
 every window follows. The GPU applies at Save too, but only to windows opened after it. Cancel or Escape puts this window back; with edits made, it asks "Discard changes?" first.
 
@@ -166,6 +166,17 @@ Overview, or a workspace opened from the tray) inherit the environment of the la
 `WGPU_POWER_PREF` on that launch reaches them too, for as long as that server runs. Any other value is ignored, with a
 warning in the log, and the setting applies. With `JETTY_LOG=info`, each window logs the GPU it got, the preference
 and where the preference came from.
+
+## `[panes]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `unfocused_dim` | `0.2` | 0.0 to 0.75; how far panes without the keyboard fade toward the background, 0.0 is off |
+
+With more than one pane shown (a split, or the scratch terminal over a tab), the panes that do not have the keyboard
+are dimmed and their cursor is drawn as a hollow box; the pane you type in is drawn as is. The background itself does
+not change, so only text and coloured cells fade. The lines between split panes stay: they are the handles you drag
+to resize.
 
 ## `[menus]`
 

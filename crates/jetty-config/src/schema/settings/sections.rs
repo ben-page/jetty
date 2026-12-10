@@ -9,6 +9,7 @@ use super::color::ColorScheme;
 use super::problem::Problem;
 use crate::schema::keys;
 use crate::schema::notifications::{NotificationSettings, TraySettings};
+use crate::schema::panes::PaneSettings;
 use crate::schema::profiles::{self, Profile, default_profiles};
 use crate::schema::selection::SelectionSettings;
 
@@ -546,6 +547,16 @@ impl Check for NotificationSettings {}
 
 impl Check for TraySettings {}
 
+impl Check for PaneSettings {
+    /// `unfocused_dim` outside its range.
+    fn problems(&self) -> Vec<Problem> {
+        self.unfocused_dim_problem()
+            .map(|why| Problem::new(why).at("unfocused_dim"))
+            .into_iter()
+            .collect()
+    }
+}
+
 impl Check for SelectionSettings {
     /// `word_chars` longer than a word-span request can carry.
     fn problems(&self) -> Vec<Problem> {
@@ -613,6 +624,8 @@ pub struct Settings {
     pub gpu: GpuSettings,
     /// Selections (`[selection]`).
     pub selection: SelectionSettings,
+    /// How panes are drawn (`[panes]`).
+    pub panes: PaneSettings,
 }
 
 impl Default for Settings {
@@ -641,6 +654,7 @@ impl Default for Settings {
             tray: TraySettings::default(),
             gpu: GpuSettings::default(),
             selection: SelectionSettings::default(),
+            panes: PaneSettings::default(),
         }
     }
 }
@@ -715,6 +729,7 @@ impl Settings {
             tray,
             gpu,
             selection,
+            panes,
         } = self;
         let mut out = Vec::new();
         let mut add = |key, ps: Vec<Problem>| out.extend(ps.into_iter().map(|p| (key, p)));
@@ -741,6 +756,7 @@ impl Settings {
         add("tray", tray.problems());
         add("gpu", gpu.problems());
         add("selection", selection.problems());
+        add("panes", panes.problems());
         if let Some((pair, ps)) = Pair::ALL.iter().find_map(|r| {
             let ps = r.check(self);
             (!ps.is_empty()).then_some((r, ps))

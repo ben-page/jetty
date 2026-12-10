@@ -753,6 +753,8 @@ enabled = false
 power_preference = \"high\"
 [selection]
 word_chars = \"_\"
+[panes]
+unfocused_dim = 0.4
 ";
 
 #[test]
@@ -787,6 +789,7 @@ fn every_top_level_key_loads_into_its_field() {
         tray,
         gpu,
         selection,
+        panes,
     } = &l.settings;
     for (key, differs) in [
         ("font", *font != d.font),
@@ -815,6 +818,7 @@ fn every_top_level_key_loads_into_its_field() {
         ("tray", *tray != d.tray),
         ("gpu", *gpu != d.gpu),
         ("selection", *selection != d.selection),
+        ("panes", *panes != d.panes),
     ] {
         assert!(differs, "{key} kept its default");
     }

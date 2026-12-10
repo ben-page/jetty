@@ -293,8 +293,9 @@ how to run it: `docs/rules/process/releasing.md`.
 - **Fonts.** The chrome uses Inter (Regular, and Medium for emphasis such as the selected tab) at about 10 pt (13.5 egui
   points), bundled under the SIL OFL (ADR-0024). Only terminal content is monospace.
 - **No separator lines.** Fills and space separate things, not rules, accent bars or stripes. The lines kept are the
-  ones that carry meaning: the drop outline of a dragged tab, split separators, the focused pane's border and the
-  activity panel's edge.
+  ones that carry meaning: the drop outline of a dragged tab, split separators (the resize handles) and the
+  activity panel's edge. With more than one pane shown, the panes without the keyboard are dimmed slightly toward the
+  background (`[panes] unfocused_dim`, default 0.2) and their cursor is a hollow box; there is no focus border.
 - **Quiet pills** for small labels and counts.
 - **Colours come from the colour scheme** (`ChromeColors`, derived from the terminal's palette), and chrome text keeps
   a WCAG contrast of at least 4.5 against its fills.

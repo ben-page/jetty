@@ -1,20 +1,17 @@
 //! Drawing: the menu bar, the "server stopped" banner, the tab bar, notices,
-//! and the panes (geometry, resizes, grid preparation, paint callbacks,
-//! separators and the focus border). Open activity panels are carved from
+//! and the panes (geometry, resizes, grid preparation, which pane the
+//! renderer dims, paint callbacks and separators). Open activity panels are carved from
 //! their panes here and drawn by `activity_view`. The scratch terminal is
 //! drawn over them (see `scratch`), then the search bar (see `search`) or
 //! select mode's hint (see `select_mode`), and the Overview last: a panel
 //! over the whole window, chrome included, or all of the window under the
 //! menu bar when it has no workspace (see `overview`).
 
-use egui::{
-    Color32, CornerRadius, EventFilter, Frame, Id, Margin, Sense, Stroke, StrokeKind, Ui, pos2,
-    vec2,
-};
+use egui::{Color32, EventFilter, Frame, Id, Margin, Sense, Stroke, Ui, pos2, vec2};
 use jetty_config::TabPosition;
 use jetty_core::grid_dims;
 use jetty_protocol::{ClientMsg, MouseMode};
-use jetty_render::{RenderResources, TermCallback, ViewKey};
+use jetty_render::{PaneFocus, RenderResources, TermCallback, ViewKey};
 
 use super::activity_view::{min_grid_width, panel_item};
 use super::banner::BannerAction;
@@ -262,6 +259,7 @@ impl ClientApp {
         let picked = self.pane_widgets(ui).or(from_panel);
         self.pointer(layer);
         self.update_selection_ranges();
+        self.update_pane_focus();
         self.update_search_highlights();
         self.update_select_cursor();
         // After the geometry, the pointer and the cursor: they are this frame's.
@@ -353,7 +351,7 @@ impl ClientApp {
         });
     }
 
-    /// Applies color, font, emoji font, cursor style, opacity, ligature and scale changes to the
+    /// Applies color, font, emoji font, cursor style, opacity, unfocused dim, ligature and scale changes to the
     /// renderer, and gives a newly opened settings dialog the installed font families.
     fn apply_render_changes(&mut self, rs: &egui_wgpu::RenderState) {
         let changes = std::mem::take(&mut self.render_changes);
@@ -365,6 +363,7 @@ impl ClientApp {
             && !changes.emoji
             && !changes.cursor
             && !changes.opacity
+            && !changes.dim
             && !changes.ligatures
             && !font_list
         {
@@ -385,6 +384,10 @@ impl ClientApp {
         }
         if changes.opacity {
             res.shared.set_opacity(self.window_opacity());
+        }
+        if changes.dim {
+            res.shared
+                .set_unfocused_dim(self.settings.panes.unfocused_dim);
         }
         if changes.ligatures {
             res.shared.set_ligatures(self.settings.font.ligatures);
@@ -565,8 +568,25 @@ impl ClientApp {
         }
     }
 
-    /// The 1 px separators and the focused pane's border (none while the
-    /// scratch terminal has the keyboard).
+    /// Marks which pane has the keyboard for the renderer: with more than
+    /// one pane shown (the scratch terminal counts), every pane but the key
+    /// target is unfocused, so it is dimmed and its cursor drawn hollow. A
+    /// single pane is always focused.
+    pub(super) fn update_pane_focus(&mut self) {
+        let keys = self.key_target();
+        let several = self.geom.panes.len() > 1;
+        for (term, _, _) in &self.geom.panes {
+            if let Some(v) = self.terms.get_mut(term) {
+                v.grid.focus = if several && keys != Some(*term) {
+                    PaneFocus::Unfocused
+                } else {
+                    PaneFocus::Focused
+                };
+            }
+        }
+    }
+
+    /// The 1 px separators between split panes: the handles a resize drags.
     fn draw_lines(&self, ui: &Ui) {
         let painter = ui.painter();
         let line = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
@@ -582,19 +602,6 @@ impl ClientApp {
                 }
             };
             painter.line_segment([a, b], line);
-        }
-        let panes = self.geom.tab_panes();
-        let keys = self.key_target();
-        if panes.len() > 1
-            && let Some((_, _, outer)) = panes.iter().find(|(t, _, _)| Some(*t) == keys)
-        {
-            let accent = ui.visuals().selection.bg_fill.gamma_multiply(0.8);
-            painter.rect_stroke(
-                outer.shrink(1.0),
-                CornerRadius::ZERO,
-                Stroke::new(1.0, accent),
-                StrokeKind::Inside,
-            );
         }
     }
 }
@@ -644,6 +651,48 @@ fn inset_grid(outer: egui::Rect, ppp: f32, right: f32) -> egui::Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panes_without_the_keyboard_are_unfocused_only_when_several_show() {
+        use super::super::test_support::{split, term, term_view, with_scratch};
+        use jetty_protocol::SplitDir;
+        let mut app = ClientApp::for_test();
+        app.show(split(SplitDir::Right, term(1), term(2)));
+        app.add_term(term(1), term_view(80, 24, 0, 0));
+        app.add_term(term(2), term_view(80, 24, 0, 0));
+        app.add_term(term(9), term_view(80, 10, 0, 0));
+        let focus = |app: &ClientApp, t| app.terms[&term(t)].grid.focus;
+        app.focused = Some(term(1));
+        app.update_pane_focus();
+        assert_eq!(app.key_target(), Some(term(1)));
+        assert_eq!(
+            (focus(&app, 1), focus(&app, 2)),
+            (PaneFocus::Focused, PaneFocus::Unfocused)
+        );
+        // The keyboard moves right.
+        app.focused = Some(term(2));
+        app.update_pane_focus();
+        assert_eq!(
+            (focus(&app, 1), focus(&app, 2)),
+            (PaneFocus::Unfocused, PaneFocus::Focused)
+        );
+        // One pane alone is drawn as is.
+        let mut one = split(SplitDir::Right, term(1), term(2));
+        one.tabs[0].layout.nodes = vec![jetty_protocol::LayoutNode::Leaf(term(1))];
+        app.show(one.clone());
+        app.focused = Some(term(1));
+        app.update_pane_focus();
+        assert_eq!(focus(&app, 1), PaneFocus::Focused);
+        // With the scratch terminal shown and holding the keyboard, the
+        // tab's pane is unfocused.
+        app.show(with_scratch(one, term(9)));
+        app.scratch.focus = true;
+        app.update_pane_focus();
+        assert_eq!(
+            (focus(&app, 1), focus(&app, 9)),
+            (PaneFocus::Unfocused, PaneFocus::Focused)
+        );
+    }
 
     #[test]
     fn the_window_is_titled_after_its_workspace_once_per_change() {

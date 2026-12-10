@@ -9,6 +9,7 @@ mod catalogue;
 mod edit;
 mod keys;
 mod notifications;
+mod panes;
 mod profiles;
 mod schemes;
 mod selection;
@@ -22,6 +23,7 @@ pub(crate) use edit::test_support;
 pub use edit::{SettingChange, SettingEdit, SettingValue, edit_text};
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
 pub use notifications::{NotificationSettings, NotifyWhen, TraySettings};
+pub use panes::{DEFAULT_UNFOCUSED_DIM, PaneSettings};
 pub use profiles::{
     MAX_PROFILE_AGENT, MAX_PROFILE_ARGS, MAX_PROFILE_ENV, MAX_PROFILE_TEXT, Profile, ProfileCwd,
     ProfileSplit, default_profiles, profile_bindings,

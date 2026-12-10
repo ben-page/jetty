@@ -36,11 +36,13 @@ fn on_settings_loaded_applies_like_a_reload() {
     new.font.size_px += 2.0;
     new.tabs.style = TabStyle::Scroll;
     new.window.opacity = 0.8;
+    new.panes.unfocused_dim = 0.4;
     app.on_settings_loaded(new.clone());
     assert_eq!(app.settings, new);
     assert!(app.render_changes.colors);
     assert!(app.render_changes.font);
     assert!(app.render_changes.opacity);
+    assert!(app.render_changes.dim);
     assert_eq!(app.font_px.to_bits(), new.font.size_px.to_bits());
     assert_eq!(app.tab_style, TabStyle::Scroll);
     assert!(app.notice.is_some(), "opacity needs a new window");

@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::schema::edit::{SettingEdit, SettingValue};
+use crate::schema::panes::{MAX_UNFOCUSED_DIM, MIN_UNFOCUSED_DIM};
 use crate::schema::schemes;
 use crate::schema::selection::MAX_WORD_CHARS_BYTES;
 use crate::schema::settings::{
@@ -372,6 +373,22 @@ static ENTRIES: &[Entry] = &[
         previews: true,
         read: |s| SettingValue::from_f32(s.window.opacity),
         write: |s, v| set_f32(&mut s.window.opacity, v),
+    },
+    Entry {
+        key: "panes.unfocused_dim",
+        category: Category::Appearance,
+        label: "Dim unfocused panes",
+        hint: Some("With panes split, how far the ones without the keyboard fade; 0% turns it off"),
+        kind: Kind::Float {
+            min: MIN_UNFOCUSED_DIM,
+            max: MAX_UNFOCUSED_DIM,
+            step: 0.05,
+            percent: true,
+        },
+        applies: Applies::Now,
+        previews: true,
+        read: |s| SettingValue::from_f32(s.panes.unfocused_dim),
+        write: |s, v| set_f32(&mut s.panes.unfocused_dim, v),
     },
     // Terminal
     Entry {

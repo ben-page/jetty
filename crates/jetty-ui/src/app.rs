@@ -379,6 +379,8 @@ struct RenderChanges {
     emoji: bool,
     cursor: bool,
     opacity: bool,
+    /// `[panes] unfocused_dim`.
+    dim: bool,
     ligatures: bool,
     /// The open settings dialog wants the installed font families.
     font_list: bool,
@@ -779,6 +781,7 @@ impl ClientApp {
         shared.set_cursor_style(s.cursor.style);
         let transparent = s.window.opacity < 1.0;
         shared.set_opacity(s.window.opacity);
+        shared.set_unfocused_dim(s.panes.unfocused_dim);
         let cell_px = shared.cell_size();
         // One flag for the UI thread's trace: the paint stamp follows it.
         let frame_trace = FrameTrace::new(opts.latency_trace);

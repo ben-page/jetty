@@ -370,7 +370,7 @@ impl ClientApp {
     }
 
     /// Applies `new` to the window: colours, font (a zoomed window keeps its
-    /// size), ligatures, emoji, cursor, opacity, shortcuts, profiles, tab
+    /// size), ligatures, emoji, cursor, opacity, the unfocused panes' dim, shortcuts, profiles, tab
     /// style and position, the activity panel and the chrome. Touches no
     /// channel and no writer.
     pub(super) fn apply_settings(&mut self, new: Settings) {
@@ -397,6 +397,9 @@ impl ClientApp {
         }
         if new.cursor != self.settings.cursor {
             self.render_changes.cursor = true;
+        }
+        if new.panes != self.settings.panes {
+            self.render_changes.dim = true;
         }
         if new.window.opacity.to_bits() != self.settings.window.opacity.to_bits() {
             self.render_changes.opacity = true;
