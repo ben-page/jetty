@@ -15,7 +15,7 @@ pub use modes::{
 };
 
 pub(crate) use charset::{Charset, Charsets};
-pub(crate) use modes::{CursorStyle, KITTY_STACK_DEPTH, KittyStack};
+pub(crate) use modes::CursorStyle;
 pub(crate) use screen::{Cursor, Margins, SavedCursor, Screen};
 pub(crate) use screens::Screens;
 pub(crate) use sync::SyncState;
@@ -24,6 +24,9 @@ pub(crate) use viewport::Viewport;
 
 use crate::config::Config;
 use crate::grid::Styles;
+
+/// The modes xterm keeps through a full reset because their defaults come from resources, not from the terminal.
+const KEPT_BY_RIS: [DecMode; 2] = [DecMode::AlternateScroll, DecMode::UrgencyOnBell];
 
 /// Everything a terminal remembers between bytes. Each field is owned by one module; the operations in `ops` take
 /// the whole aggregate and touch the parts they need.
@@ -55,5 +58,35 @@ impl State {
             viewport: Viewport::default(),
             config,
         }
+    }
+
+    /// Resets to the power-on state in place (RIS). Kept: the configuration, and with it the size; the titles and
+    /// their stack; the resource-backed modes ([`KEPT_BY_RIS`]); line numbering, which keeps rising. Everything else
+    /// is as [`State::new`] makes it: both screens blank with the primary active and no scrollback, the other modes,
+    /// the styles, the cursor style, `REP`'s character and the viewport at their defaults, and a synchronized update
+    /// ended. The destructuring names every field, so a field added to `State` must be placed here.
+    pub(crate) fn reset(&mut self) {
+        let Self {
+            config: _,
+            screens,
+            modes,
+            styles,
+            cursor_style,
+            last_printed,
+            title: _,
+            sync,
+            viewport,
+        } = self;
+        screens.reset();
+        let kept = KEPT_BY_RIS.map(|mode| (mode, modes.dec(mode)));
+        *modes = Modes::default();
+        for (mode, on) in kept {
+            modes.set_dec(mode, on);
+        }
+        *styles = Styles::new();
+        *cursor_style = CursorStyle::default();
+        *last_printed = None;
+        sync.end();
+        *viewport = Viewport::default();
     }
 }

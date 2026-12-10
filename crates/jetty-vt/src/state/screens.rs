@@ -82,13 +82,17 @@ impl Screens {
         self.active().grid.locate(position.at())
     }
 
-    /// Back to two blank screens (RIS). Line numbers keep rising, so a position taken before the reset names
-    /// nothing after it.
-    pub(crate) fn reset(&mut self, config: &Config) {
-        let mut fresh = Self::new(config);
-        fresh.primary.grid.number_after(&self.primary.grid);
-        fresh.alternate.grid.number_after(&self.alternate.grid);
-        *self = fresh;
+    /// Back to two blank screens with the primary active (RIS), in place and at the same size. Line numbers keep
+    /// rising, so a position taken before the reset names nothing after it.
+    pub(crate) fn reset(&mut self) {
+        let Self {
+            primary,
+            alternate,
+            active,
+        } = self;
+        primary.reset();
+        alternate.reset();
+        *active = ScreenKind::Primary;
     }
 }
 
@@ -197,7 +201,7 @@ mod tests {
         screens.active_mut().cursor.row = 1;
         screens.active_mut().cursor.col = 3;
 
-        screens.reset(&config);
+        screens.reset();
 
         assert_eq!(screens.kind(), ScreenKind::Primary);
         for kind in [ScreenKind::Primary, ScreenKind::Alternate] {
@@ -223,7 +227,7 @@ mod tests {
             .scroll_up(0..=1, 1, Cell::BLANK);
         let before = screens.position_at(Point { row: 0, col: 0 }).unwrap();
 
-        screens.reset(&config);
+        screens.reset();
         write(&mut screens, ScreenKind::Primary, 0, "xy");
 
         assert_eq!(screens.locate(before), None);
@@ -238,7 +242,7 @@ mod tests {
         screens.switch_to(ScreenKind::Alternate);
         let before = screens.position_at(Point { row: 1, col: 0 }).unwrap();
         screens.switch_to(ScreenKind::Primary);
-        screens.reset(&config);
+        screens.reset();
         screens.switch_to(ScreenKind::Alternate);
         let after = screens.position_at(Point { row: 0, col: 0 }).unwrap();
         assert!(after.line() > before.line());

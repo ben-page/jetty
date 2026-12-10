@@ -231,18 +231,25 @@ impl Grid {
         self.history.clear();
     }
 
-    /// Numbers this grid's live rows after every line `earlier` ever held, so that no position taken on `earlier`
-    /// names text here.
-    pub(crate) fn number_after(&mut self, earlier: &Grid) {
-        let next = earlier
+    /// Blanks every row and drops the scrollback (RIS), keeping the size, the history's cap and the row buffers.
+    /// The live rows are numbered after every line the grid held, so a position taken before names nothing after.
+    /// Every row is damaged.
+    pub(crate) fn reset(&mut self) {
+        let next = self
             .live_starts()
             .last()
-            .map_or(earlier.history.live_start().line, |start| start.line)
+            .map_or(self.history.live_start().line, |start| start.line)
             .saturating_add(1);
+        self.history.clear();
         self.history.start_live_at(LineOffset {
             line: next,
             offset: 0,
         });
+        let cols = usize::from(self.size.cols());
+        for row in &mut self.rows {
+            row.reset(cols, Cell::BLANK);
+        }
+        self.damage.mark_all();
     }
 }
 

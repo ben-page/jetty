@@ -2,7 +2,8 @@
 
 use jetty_vt::CursorShape;
 use jetty_vt::{
-    AnsiMode, DecMode, Event, Keypad, KittyFlags, Modes, ModifyOtherKeys, MouseTracking, Size,
+    AnsiMode, DecMode, Event, Keypad, KittyFlags, Modes, ModifyOtherKeys, MouseTracking, Point,
+    ScreenKind, Size, StyleId, Terminal,
 };
 
 use crate::support::{feed, screen_row_text, take, terminal};
@@ -38,6 +39,107 @@ fn ris_keeps_titles_the_title_stack_and_resource_modes() {
     assert!(!t.modes().dec(DecMode::AlternateScroll));
     assert!(t.modes().dec(DecMode::UrgencyOnBell));
     assert!(!t.modes().dec(DecMode::BracketedPaste));
+}
+
+/// Asserts the cursor is at (`row`, `col`) with no wrap pending.
+fn assert_cursor_at(t: &Terminal, row: u16, col: u16) {
+    let cursor = t.cursor();
+    assert_eq!(
+        (cursor.row, cursor.col, cursor.pending_wrap),
+        (row, col, false)
+    );
+}
+
+// Issue #228: RIS resets in place. Everything is back at its default except what RIS lists as kept: the size, the
+// titles and their stack, the two resource-backed modes and line numbering.
+#[test]
+fn ris_leaves_only_what_it_lists() {
+    let mut t = terminal(10, 3);
+    // The titles, the resource-backed modes, then the primary screen: text with scrollback, kitty flags pushed, a
+    // saved cursor, then margins, cleared tab stops, DEC Special Graphics and a pen, which the alternate screen takes.
+    feed(
+        &mut t,
+        b"\x1b]2;t\x07\x1b[22;2t\x1b]2;u\x07\x1b[?1007l\x1b[?1042h\
+          a\r\nb\r\nc\r\nd\x1b[=3u\x1b[>1u\x1b[2;3H\x1b7\
+          \x1b[1;2r\x1b[3g\x1b(0\x1b[31m",
+    );
+    let before = t.position_at(Point { row: 0, col: 0 }).unwrap();
+    t.scroll_viewport(1);
+    assert_eq!(t.viewport_offset(), 1);
+    take(&mut t);
+    // The alternate screen, without clearing or saving: text, kitty flags pushed, a saved cursor and an OSC left
+    // open.
+    feed(
+        &mut t,
+        b"\x1b[?47hxyz\x1b[=3u\x1b[>1u\x1b[2;4H\x1b7\x1b]2;open",
+    );
+    // A viewport cannot be scrolled here: entering the alternate screen returned it to live, and the alternate screen
+    // holds no history.
+    t.scroll_viewport(1);
+    assert_eq!(t.screen_kind(), ScreenKind::Alternate);
+    assert_eq!(t.kitty_flags().bits(), 1);
+    assert!(t.styles().len() > 1);
+
+    assert_eq!(feed(&mut t, b"\x1bc"), [], "the open OSC was abandoned");
+    assert_eq!(feed(&mut t, b"\x07"), [Event::Bell], "and does not resume");
+
+    // Reset: the active screen, its text, scrollback and viewport, the cursor, the modes, the kitty stack, the
+    // styles.
+    assert_eq!(t.screen_kind(), ScreenKind::Primary);
+    assert!((0..3).all(|row| screen_row_text(&t, row).is_empty()));
+    assert_eq!(t.grid().history().len(), 0);
+    assert_eq!(t.viewport_offset(), 0);
+    assert_cursor_at(&t, 0, 0);
+    let cursor = t.cursor();
+    assert!(cursor.visible);
+    assert_eq!((cursor.shape, cursor.blink), (CursorShape::Unset, false));
+    let (modes, defaults) = (*t.modes(), Modes::default());
+    for mode in DecMode::ALL {
+        let expected = match mode {
+            DecMode::AlternateScroll => false,
+            DecMode::UrgencyOnBell => true,
+            _ => defaults.dec(mode),
+        };
+        assert_eq!(modes.dec(mode), expected, "{mode:?}");
+    }
+    for mode in AnsiMode::ALL {
+        assert!(!modes.ansi(mode), "{mode:?}");
+    }
+    assert_eq!(modes.keypad(), Keypad::Numeric);
+    assert_eq!(modes.modify_other_keys(), ModifyOtherKeys::Off);
+    assert_eq!(t.styles().len(), 1);
+    assert_eq!(t.kitty_flags(), KittyFlags::empty());
+    feed(&mut t, b"\x1b[<u");
+    assert_eq!(t.kitty_flags(), KittyFlags::empty(), "the stack was empty");
+
+    // Kept: line numbering, the title and the title stack.
+    assert_eq!(t.locate(before), None);
+    let after = t.position_at(Point { row: 0, col: 0 }).unwrap();
+    assert!(after.line() > before.line());
+    assert_eq!(
+        feed(&mut t, b"\x1b[22;2t\x1b[23;2t\x1b[23;2t\x1b[23;2t"),
+        [Event::Title("u".into()), Event::Title("t".into())]
+    );
+
+    // The primary screen's charsets, pen, tab stops, saved cursor and margins are reset. DECRC comes after the
+    // print, as it would restore the default charsets and pen itself.
+    feed(&mut t, b"q\r\t");
+    let cell = t.grid().rows()[0].cells()[0];
+    assert_eq!((cell.ch(), cell.style()), ('q', StyleId::DEFAULT));
+    assert_cursor_at(&t, 0, 8);
+    feed(&mut t, b"\x1b[3;5H\x1b8");
+    assert_cursor_at(&t, 0, 0);
+    feed(&mut t, b"\x1b[3;1H\n");
+    assert_eq!(t.grid().history().len(), 1, "the margins cover the screen");
+
+    // The alternate screen is blank, with an empty kitty stack and no saved cursor.
+    feed(&mut t, b"\x1b[?47h");
+    assert!((0..3).all(|row| screen_row_text(&t, row).is_empty()));
+    assert_eq!(t.kitty_flags(), KittyFlags::empty());
+    feed(&mut t, b"\x1b[<u\x1b[3;5H\x1b8");
+    assert_eq!(t.kitty_flags(), KittyFlags::empty(), "the stack was empty");
+    assert_cursor_at(&t, 0, 0);
+    assert_eq!(t.size(), Size::new(10, 3));
 }
 
 #[test]

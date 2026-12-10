@@ -239,14 +239,51 @@ flags! {
 }
 
 /// How many kitty flag sets a screen's stack holds.
-pub(crate) const KITTY_STACK_DEPTH: usize = 8;
+const KITTY_STACK_DEPTH: usize = 8;
 
-/// The kitty keyboard flags of one screen: the current set and the ones pushed under it.
+/// The kitty keyboard flags of one screen: the current set and at most [`KITTY_STACK_DEPTH`] pushed under it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct KittyStack {
-    pub(crate) current: KittyFlags,
-    pub(crate) saved: [KittyFlags; KITTY_STACK_DEPTH],
-    pub(crate) len: u8,
+    current: KittyFlags,
+    /// The pushed sets, oldest first; the first `len` are in use.
+    saved: [KittyFlags; KITTY_STACK_DEPTH],
+    len: u8,
+}
+
+impl KittyStack {
+    /// The flags in effect.
+    pub(crate) fn current(&self) -> KittyFlags {
+        self.current
+    }
+
+    /// Replaces the flags in effect; the saved sets stay.
+    pub(crate) fn set_current(&mut self, flags: KittyFlags) {
+        self.current = flags;
+    }
+
+    /// Saves the current flags and makes `flags` current, dropping the oldest saved set when the stack is full.
+    pub(crate) fn push(&mut self, flags: KittyFlags) {
+        if usize::from(self.len) == KITTY_STACK_DEPTH {
+            self.saved.copy_within(1.., 0);
+            self.len -= 1;
+        }
+        self.saved[usize::from(self.len)] = self.current;
+        self.len += 1;
+        self.current = flags;
+    }
+
+    /// Restores `count` saved sets; popping an empty stack clears the flags.
+    pub(crate) fn pop(&mut self, count: u16) {
+        for _ in 0..count {
+            if let Some(len) = self.len.checked_sub(1) {
+                self.len = len;
+                self.current = self.saved[usize::from(len)];
+            } else {
+                self.current = KittyFlags::empty();
+                return;
+            }
+        }
+    }
 }
 
 /// The cursor's shape, as a program set it.
@@ -483,5 +520,17 @@ mod tests {
         let stack = KittyStack::default();
         assert_eq!(stack.current, KittyFlags::empty());
         assert_eq!(stack.len, 0);
+    }
+
+    #[test]
+    fn a_full_stack_drops_its_oldest_set() {
+        let mut stack = KittyStack::default();
+        for n in 1..=9u8 {
+            stack.push(KittyFlags::from_bits_truncate(n));
+        }
+        assert_eq!(usize::from(stack.len), KITTY_STACK_DEPTH);
+        assert_eq!(stack.saved[0].bits(), 1);
+        stack.pop(8);
+        assert_eq!(stack.current().bits(), 1);
     }
 }

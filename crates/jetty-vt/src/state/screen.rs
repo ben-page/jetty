@@ -88,6 +88,31 @@ impl Screen {
         }
     }
 
+    /// Back to a blank screen at the same size (RIS): the grid resets in place ([`Grid::reset`]) and every other
+    /// field is as [`Screen::new`] makes it. The destructuring names every field, so a new one must be placed here.
+    pub(crate) fn reset(&mut self) {
+        let Self {
+            grid,
+            cursor,
+            saved,
+            margins,
+            tabs,
+            charsets,
+            kitty,
+        } = self;
+        grid.reset();
+        let size = grid.size();
+        *cursor = Cursor::default();
+        *saved = None;
+        *margins = Margins {
+            top: 0,
+            bottom: size.rows() - 1,
+        };
+        *tabs = TabStops::new(size.cols());
+        *charsets = Charsets::default();
+        *kitty = KittyStack::default();
+    }
+
     /// The cell erasing and scrolling leave behind: a space in the erase style.
     pub(crate) fn blank(&self) -> Cell {
         Cell::new(' ', self.cursor.erase)

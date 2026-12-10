@@ -1,7 +1,5 @@
 //! Full and soft reset.
 
-use std::mem;
-
 use crate::grid::StyleId;
 use crate::ops::Ctx;
 use crate::state::{
@@ -9,23 +7,12 @@ use crate::state::{
     SavedCursor, State,
 };
 
-/// The modes xterm keeps through a full reset because their defaults come from resources, not from the terminal.
-const KEPT_BY_RIS: [DecMode; 2] = [DecMode::AlternateScroll, DecMode::UrgencyOnBell];
-
-/// Resets the terminal to its power-on state (RIS): both screens blank, the scrollback cleared, the primary screen
-/// active, every mode at its default and a pending synchronized update ended. The size, the titles and their stack,
-/// and the resource-backed modes stay. Everything is damaged; nothing is reported.
+/// Resets the terminal to its power-on state (RIS), in place: both screens blank, the scrollback cleared, the primary
+/// screen active, every mode at its default and a pending synchronized update ended. The size, the titles and their
+/// stack, the resource-backed modes and line numbering stay ([`State::reset`]). Everything is damaged; nothing is
+/// reported.
 pub(crate) fn full_reset(ctx: &mut Ctx<'_>) {
-    let mut config = ctx.state.config.clone();
-    config.size = ctx.state.screens.active().grid.size();
-    let mut old = mem::replace(ctx.state, State::new(config.clone()));
-    old.screens.reset(&config);
-    let state = &mut *ctx.state;
-    state.screens = old.screens;
-    state.title = old.title;
-    for mode in KEPT_BY_RIS {
-        state.modes.set_dec(mode, old.modes.dec(mode));
-    }
+    ctx.state.reset();
 }
 
 /// Soft-resets the terminal (DECSTR): the modes a program changes while running, the cursor style, the margins, the

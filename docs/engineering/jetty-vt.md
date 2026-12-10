@@ -58,8 +58,10 @@ over the screens. Input goes the other way: `encode_key`, `encode_paste`, `encod
 - **`grid` takes no `State` or `Ctx`.** A primitive that needs the pen or the margins takes them as arguments, so the
   invariants of storage cannot depend on terminal behavior.
 - **`State` and `Screen` are aggregates of types owned by one module each** (`Modes`, `TabStops`, `Charsets`,
-  `KittyStack`, `TitleState`, `SyncState`, `Viewport`). A plan adds fields to its own type and never edits the
-  aggregate; `State::new` builds each part with `default()`.
+  `KittyStack`, `TitleState`, `SyncState`, `Viewport`), and each type keeps its own invariants behind private fields
+  and methods (`KittyStack::push` and `pop`, `TitleState::push`). A plan adds fields to its own type and never edits
+  the aggregate; `State::new` builds each part with `default()`. `State::reset` and `Screen::reset` destructure every
+  field, so a field added to either does not compile until its reset says what RIS does with it.
 - **`input` and `query` take the narrowest state they need** (`&Modes`, `KittyFlags`, `&Screens`), not `State`, so they
   cannot change anything and are tested without a terminal.
 - **Operations name `parser::Sequence`** only as the shape of their parameters; they never drive the parser.
@@ -183,8 +185,10 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
   `?2026` set; and `ops::resize` never touches the deadline. `sync_releases` counts holds released before their end
   (expiry or `flush_sync`), so a reader that does not take the damage can tell it has a frame to show.
 - **One blink state.** DECSCUSR and `?12` both read and write `DecMode::CursorBlink`.
-- **Resets.** RIS rebuilds `State` from the configuration at the current size and keeps the titles and xterm's
-  resource-backed modes. DECSTR acts on the active screen only; modes are terminal-wide.
+- **Resets.** RIS resets `State` in place (`State::reset`), building no grid: each grid blanks its rows and drops its
+  scrollback, keeping its row buffers. It keeps the configuration (and with it the size), the titles and their
+  stack, xterm's two resource-backed modes (`?1007`, `?1042`) and line numbering; everything else returns to what
+  `State::new` makes, and a synchronized update ends. DECSTR acts on the active screen only; modes are terminal-wide.
 
 ## Grid operations (plan 02)
 

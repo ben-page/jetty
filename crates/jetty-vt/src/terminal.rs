@@ -336,7 +336,7 @@ impl Terminal {
 
 fn kitty_flags(state: &State) -> KittyFlags {
     if state.config.features.kitty_keyboard {
-        state.screens.active().kitty.current
+        state.screens.active().kitty.current()
     } else {
         KittyFlags::empty()
     }

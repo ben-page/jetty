@@ -3,7 +3,7 @@
 use crate::config::ReplyKind;
 use crate::ops::Ctx;
 use crate::parser::Sequence;
-use crate::state::{KITTY_STACK_DEPTH, KittyFlags, KittyStack, ModifyOtherKeys};
+use crate::state::{KittyFlags, ModifyOtherKeys};
 
 /// How `CSI = flags ; mode u` combines `flags` with the current set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub(crate) fn kitty_query(ctx: &mut Ctx<'_>) {
     if !kitty_enabled(ctx) {
         return;
     }
-    let flags = ctx.screen().kitty.current.bits();
+    let flags = ctx.screen().kitty.current().bits();
     let text = format!("\x1b[?{flags}u");
     ctx.reply(ReplyKind::KittyKeyboard, text.as_bytes());
 }
@@ -72,7 +72,7 @@ pub(crate) fn kitty_set(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     };
     let flags = flags_param(seq);
     let kitty = &mut ctx.screen().kitty;
-    kitty.current = mode.apply(kitty.current, flags);
+    kitty.set_current(mode.apply(kitty.current(), flags));
 }
 
 /// Pushes kitty flags (`CSI > flags u`).
@@ -80,7 +80,7 @@ pub(crate) fn kitty_push(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     if !kitty_enabled(ctx) {
         return;
     }
-    push(&mut ctx.screen().kitty, flags_param(seq));
+    ctx.screen().kitty.push(flags_param(seq));
 }
 
 /// Pops kitty flags (`CSI < n u`).
@@ -88,7 +88,7 @@ pub(crate) fn kitty_pop(ctx: &mut Ctx<'_>, seq: &Sequence<'_>) {
     if !kitty_enabled(ctx) {
         return;
     }
-    pop(&mut ctx.screen().kitty, seq.params.value_or(0, 1));
+    ctx.screen().kitty.pop(seq.params.value_or(0, 1));
 }
 
 /// Whether programs may use the protocol; when off, every kitty sequence is ignored, even the query, so detection
@@ -101,30 +101,6 @@ fn flags_param(seq: &Sequence<'_>) -> KittyFlags {
     KittyFlags::from_bits_truncate(u8::try_from(seq.params.value(0)).unwrap_or(u8::MAX))
 }
 
-/// Saves the current flags and makes `flags` current, dropping the oldest saved set when the stack is full.
-fn push(stack: &mut KittyStack, flags: KittyFlags) {
-    if usize::from(stack.len) == KITTY_STACK_DEPTH {
-        stack.saved.copy_within(1.., 0);
-        stack.len -= 1;
-    }
-    stack.saved[usize::from(stack.len)] = stack.current;
-    stack.len += 1;
-    stack.current = flags;
-}
-
-/// Restores `count` saved sets; popping an empty stack clears the flags.
-fn pop(stack: &mut KittyStack, count: u16) {
-    for _ in 0..count {
-        if let Some(len) = stack.len.checked_sub(1) {
-            stack.len = len;
-            stack.current = stack.saved[usize::from(len)];
-        } else {
-            stack.current = KittyFlags::empty();
-            return;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,17 +111,5 @@ mod tests {
         assert_eq!(KittySetMode::from_param(2), Some(KittySetMode::Union));
         assert_eq!(KittySetMode::from_param(3), Some(KittySetMode::Remove));
         assert_eq!(KittySetMode::from_param(4), None);
-    }
-
-    #[test]
-    fn a_full_stack_drops_its_oldest_set() {
-        let mut stack = KittyStack::default();
-        for n in 1..=9u8 {
-            push(&mut stack, KittyFlags::from_bits_truncate(n));
-        }
-        assert_eq!(usize::from(stack.len), KITTY_STACK_DEPTH);
-        assert_eq!(stack.saved[0].bits(), 1);
-        pop(&mut stack, 8);
-        assert_eq!(stack.current.bits(), 1);
     }
 }
