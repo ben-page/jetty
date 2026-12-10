@@ -217,8 +217,8 @@ Rulings: [plan 03](../superpowers/plans/2026-12-08-jetty-vt-03-modes-replies-eve
 
 - `ops::cursor` motion, `go_to`, DECSC/DECRC; `ops::scroll` margins, IND, NEL, RI, SU, SD; `ops::erase` ED, EL, ECH;
   `ops::edit` ICH, DCH, IL, DL, REP, DECALN, insert mode; `ops::tabs` HT, CHT, CBT, HTS, TBC; `ops::charset` SO, SI,
-  designate; `ops::sgr` the pen and style collection. `state::tabs` holds the stops, `state::charset` G0-G3, GL and
-  DEC Special Graphics.
+  designate; `ops::sgr` the pen and style collection. `state::tabs` holds the stops, `state::charset` G0, G1, GL and
+  DEC Special Graphics (G2 and G3 are not kept: nothing invokes them).
 - An operation changes the screen only through `Grid` and `Row` primitives, so no operation writes cells itself.
   Blanks are `Screen::blank()`: the pen's background only, never its attributes.
 - Every span an erase, insert or delete cuts repairs the wide pair at each end (`Grid::clear_wide_pair`); half a
