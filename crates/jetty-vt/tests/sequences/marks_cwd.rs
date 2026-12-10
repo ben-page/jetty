@@ -151,6 +151,22 @@ fn a_narrowing_resize_keeps_the_folder_on_the_marked_row() {
     assert_eq!(cwd_at(&t, 3), some("file://h/a"));
 }
 
+#[test]
+fn cwd_at_looks_at_most_ten_thousand_rows_up() {
+    let mut t = small(20_000);
+    feed(&mut t, b"\x1b]7;file://h/a\x07\x1b]133;A\x07$\r\n");
+    feed(&mut t, "x\r\n".repeat(10_000).as_bytes());
+    // The mark is on the oldest row; the cursor's row is 10 001 rows below it.
+    let top = -i64::try_from(t.grid().history().len()).unwrap();
+    assert_eq!(cwd_at(&t, top), some("file://h/a"));
+    assert_eq!(
+        cwd_at(&t, top + 9_999),
+        some("file://h/a"),
+        "the 10 000th row"
+    );
+    assert_eq!(cwd_at(&t, top + 10_000), None, "past the walk's reach");
+}
+
 fn line(t: &Terminal, row: i64, col: u16, rows: usize, bytes: usize) -> (LineText, usize) {
     let mut out = LineText::default();
     let offset = t

@@ -437,7 +437,6 @@ impl Router {
             welcomed_wait: waits.handshake,
             links: LinkLookup::new(
                 jetty_platform::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
-                jetty_platform::host_name(),
             ),
         })
     }

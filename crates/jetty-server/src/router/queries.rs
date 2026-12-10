@@ -50,7 +50,7 @@ impl Router {
                 .guarded(w, t, "link at", |h| h.foreground_pid())
                 .flatten(),
             home: self.links.home.clone(),
-            local_host: self.links.local_host.clone(),
+            local_host: self.links.local_host(),
         };
         let ask = Ask::Link {
             request,
@@ -62,7 +62,7 @@ impl Router {
 
     /// Records whether terminal `t`'s latest OSC 7 named another host (`host`, empty for none).
     pub(super) fn note_cwd_host(&mut self, t: jetty_core::TerminalId, host: &str) {
-        if host_is_remote(host, &self.links.local_host) {
+        if host_is_remote(host, &self.links.local_host()) {
             self.links.remote_cwd.insert(t);
         } else {
             self.links.remote_cwd.remove(&t);
@@ -84,21 +84,51 @@ pub(super) struct LinkLookup {
     remote_cwd: HashSet<jetty_core::TerminalId>,
     /// The server's home folder, for `~/` paths.
     home: Option<String>,
-    /// This machine's host name; empty when unknown, so only an empty host or `localhost` is local.
-    local_host: String,
+    /// Reads this machine's host name, at each use: the machine may be renamed while the server runs.
+    hostname: fn() -> Option<String>,
 }
 
 impl LinkLookup {
-    pub(super) fn new(home: Option<String>, local_host: Option<String>) -> Self {
+    pub(super) fn new(home: Option<String>) -> Self {
+        Self::with_hostname(home, jetty_platform::host_name)
+    }
+
+    /// Like [`new`](Self::new), with the host name read by `hostname`.
+    fn with_hostname(home: Option<String>, hostname: fn() -> Option<String>) -> Self {
         Self {
             remote_cwd: HashSet::new(),
             home,
-            local_host: local_host.unwrap_or_default(),
+            hostname,
         }
+    }
+
+    /// This machine's host name, read now (`uname`, cheap); empty when unknown, so only an empty host or
+    /// `localhost` is local.
+    fn local_host(&self) -> String {
+        (self.hostname)().unwrap_or_default()
     }
 
     /// Forgets terminal `t`, which has ended.
     pub(super) fn forget(&mut self, t: jetty_core::TerminalId) {
         self.remote_cwd.remove(&t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_host_name_is_read_for_each_lookup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn counting() -> Option<String> {
+            let n = CALLS.fetch_add(1, Ordering::Relaxed);
+            (n > 0).then(|| format!("box{n}"))
+        }
+        let lookup = LinkLookup::with_hostname(None, counting);
+        assert_eq!(lookup.local_host(), "", "unknown: empty");
+        assert_eq!(lookup.local_host(), "box1");
+        assert_eq!(lookup.local_host(), "box2", "a renamed machine is seen");
     }
 }

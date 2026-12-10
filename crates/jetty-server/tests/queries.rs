@@ -807,9 +807,14 @@ fn a_remote_osc7_host_turns_paths_off() {
 
 #[test]
 fn a_remote_program_in_the_foreground_turns_paths_off() {
-    // A program whose name is `ssh` (`sleep` copied): its name is all the check reads.
+    // A script named `ssh`: its name is all the check reads. `sleep` runs as its child, not by `exec`, so
+    // the foreground process stays the script (a copied multi-call binary such as uutils or busybox won't
+    // run as `ssh`, and `/bin/sleep` is not everywhere).
     let (_d, dir) = canonical_tempdir();
-    std::fs::copy("/bin/sleep", format!("{dir}/ssh")).expect("copy sleep");
+    let script = format!("{dir}/ssh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 30\n:\n").expect("write the script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("make the script executable");
     let server = TestServer::start();
     let (mut c, t) = attach(&server);
     run(&mut c, t, "echo /etc/hosts", "/etc/hosts");
@@ -824,9 +829,38 @@ fn a_remote_program_in_the_foreground_turns_paths_off() {
     c.wait_until("the shell in the foreground", |c| {
         c.busy.get(&t) == Some(&false)
     });
-    c.type_str(t, &format!("{dir}/ssh 30\n"));
+    c.type_str(t, &format!("{script}\n"));
     c.wait_until("ssh in the foreground", |c| c.busy.get(&t) == Some(&true));
     assert_eq!(target_at(&mut c, t, 2, at), None);
+}
+
+#[test]
+fn the_run_under_the_pointer_survives_the_range_cap() {
+    let server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    // 70 runs of one link id, "a " each: 140 columns, two rows of 80.
+    run(
+        &mut c,
+        t,
+        "i=0; while [ $i -lt 70 ]; do printf '\\033]8;id=x;https://a.example\\033\\\\a\\033]8;;\\033\\\\ '; \
+         i=$((i+1)); done; echo; echo done70",
+        "done70",
+    );
+    let first = row_of(&c, t, "done70").expect("done70") - 2;
+    assert!(
+        c.screen_rows(t)[first].starts_with("a a a"),
+        "{:?}",
+        c.screen_rows(t)
+    );
+    // The 68th run, at column 134: row 2, column 54.
+    let at = pos(&c, t, first + 1, 54);
+    let link = link_at(&mut c, t, 1, at).expect("a link");
+    assert_eq!(link.ranges.len(), 64);
+    assert!(
+        link.ranges.iter().any(|r| r.start <= at && at <= r.end),
+        "the run under the pointer is kept: {:?}",
+        link.ranges.last()
+    );
 }
 
 #[test]

@@ -273,7 +273,9 @@ impl Query {
                 term,
                 request,
                 link: match (&self.work, found) {
-                    (Work::Link { context, .. }, Some(found)) => link::resolve(found, context),
+                    (Work::Link { at, context, .. }, Some(found)) => {
+                        link::resolve(found, *at, context)
+                    }
                     _ => None,
                 },
             },
