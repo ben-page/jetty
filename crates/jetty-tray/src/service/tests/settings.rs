@@ -256,8 +256,6 @@ fn a_replaced_notification_server_forgets_the_settings_notice() {
     assert_eq!(h.ended(), Ended::ServerGone);
     let mut closes: Vec<_> = h.note_calls.try_iter().collect();
     closes.sort_by_key(|c| format!("{c:?}"));
-    // An answer still on its way at the end may be closed twice, by the loop and by the retired worker.
-    closes.dedup();
     assert_eq!(
         closes,
         [closed(1), closed(2), NoteCall::Close(3, ":1.2".into())]

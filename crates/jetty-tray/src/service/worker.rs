@@ -2,7 +2,7 @@
 //! the service loop: it only queues work here and reads results back over a channel.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -63,8 +63,9 @@ pub(super) struct NoteWorker {
     /// Which server the client's answers are trusted from, starting from [`NotificationClient::owner`].
     pub(super) servers: Servers,
     /// Set by [`NoteWorker::retire`]: whatever the worker shows from then on, it closes itself, at the server that
-    /// showed it.
-    retired: Arc<AtomicBool>,
+    /// showed it, and does not report. The worker reports a show only while holding this lock and seeing it unset,
+    /// so each answered show is either reported (and closed by the loop) or closed by the worker: exactly once.
+    retired: Arc<Mutex<bool>>,
     /// The server generation whose capabilities the loop wants ([`NoteWorker::read_capabilities`]).
     wanted: Arc<AtomicU64>,
     /// The worker's thread.
@@ -88,7 +89,7 @@ impl NoteWorker {
         } = client;
         let (jobs, rx) = bounded(NOTIFY_QUEUE);
         let (tx, done) = unbounded();
-        let retired = Arc::new(AtomicBool::new(false));
+        let retired = Arc::new(Mutex::new(false));
         let wanted = Arc::new(AtomicU64::new(generation));
         let state = Shared {
             retired: Arc::clone(&retired),
@@ -115,11 +116,12 @@ impl NoteWorker {
 
     /// Starts retiring the worker; [`NoteWorker::into_retired`] finishes it. Every result it has reported so far
     /// is returned, in order; a notification still being shown is closed by the worker as soon as the server
-    /// answers (at that server, whoever owns the service's name by then), and a show still queued is never made.
-    /// The calls queued before (the closes) still go out.
+    /// answers (at that server, whoever owns the service's name by then) and never reported, and a show still
+    /// queued is never made. The calls queued before (the closes) still go out. Each answered show is thus either
+    /// in the list (the caller closes it) or closed by the worker, never both.
     pub(super) fn retire(&self) -> Vec<NoteDone> {
-        // The flag first: a result sent before the drain is in the list, one sent after sees the flag.
-        self.retired.store(true, Ordering::SeqCst);
+        // Under the lock the worker reports with: every report sent before it is in the list, and none follows.
+        *self.retired.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.done.try_iter().collect()
     }
 
@@ -209,7 +211,7 @@ impl Retired {
 
 /// What the worker thread shares with its [`NoteWorker`].
 struct Shared {
-    retired: Arc<AtomicBool>,
+    retired: Arc<Mutex<bool>>,
     wanted: Arc<AtomicU64>,
 }
 
@@ -242,7 +244,7 @@ fn serve_notes<N: Notifier>(
     for job in jobs {
         match job {
             NoteJob::Show { subject, note } => {
-                if retired.load(Ordering::SeqCst) {
+                if *retired.lock().unwrap_or_else(PoisonError::into_inner) {
                     continue;
                 }
                 if outdated(answered) {
@@ -250,14 +252,21 @@ fn serve_notes<N: Notifier>(
                 }
                 match n.notify(&note) {
                     Ok(Shown { id, server }) => {
-                        // Sent first, then the flag is read: see `NoteWorker::retire`.
-                        let _ = done.send(NoteDone::Shown {
-                            subject,
-                            id,
-                            server: server.clone(),
-                        });
+                        // Reported under the lock `NoteWorker::retire` sets the flag with, so it is either in
+                        // retire's list or closed here, never both.
+                        let reported = {
+                            let gone = retired.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !*gone {
+                                let _ = done.send(NoteDone::Shown {
+                                    subject,
+                                    id,
+                                    server: server.clone(),
+                                });
+                            }
+                            !*gone
+                        };
                         // At the server that answered: an id means nothing to any other.
-                        if retired.load(Ordering::SeqCst) {
+                        if !reported {
                             close(n, id, &server);
                         }
                     }
@@ -544,6 +553,43 @@ mod tests {
         // `:1.7` answers; whoever owns the service's name by now, the close goes to `:1.7`, which gave the id.
         gate_tx.send(()).unwrap();
         assert_eq!(closes.recv_timeout(wait).unwrap(), (1, ":1.7".to_owned()));
+    }
+
+    #[test]
+    fn a_show_answered_after_retirement_is_closed_once_and_never_reported() {
+        let wait = Duration::from_secs(2);
+        let (w, entered, gate_tx, closes) = gated();
+        assert!(w.show(Subject::Terminal(TerminalId::from(1)), note()));
+        entered.recv_timeout(wait).unwrap(); // the server hangs inside this show
+        assert!(matches!(w.retire().as_slice(), [NoteDone::Markup { .. }]));
+        gate_tx.send(()).unwrap();
+        // The worker closes it; nothing reports it, so nobody else closes it too.
+        assert_eq!(closes.recv_timeout(wait).unwrap(), (1, ":1.7".to_owned()));
+        w.close(9, ":1.1");
+        assert_eq!(closes.recv_timeout(wait).unwrap(), (9, ":1.1".to_owned()));
+        assert_eq!(w.done.try_recv().ok(), None);
+    }
+
+    #[test]
+    fn a_show_answered_before_retirement_is_reported_and_left_to_the_loop() {
+        let wait = Duration::from_secs(2);
+        let (w, entered, gate_tx, closes) = gated();
+        let term = Subject::Terminal(TerminalId::from(1));
+        assert!(w.show(term, note()));
+        entered.recv_timeout(wait).unwrap();
+        gate_tx.send(()).unwrap();
+        // A close queued after the show is made once the worker is done with the show.
+        w.close(9, ":1.1");
+        assert_eq!(closes.recv_timeout(wait).unwrap(), (9, ":1.1".to_owned()));
+        let shown = NoteDone::Shown {
+            subject: term,
+            id: 1,
+            server: ":1.7".into(),
+        };
+        assert!(w.retire().contains(&shown));
+        // The loop closes what retire reported; the worker does not close it as well.
+        w.close(10, ":1.1");
+        assert_eq!(closes.recv_timeout(wait).unwrap(), (10, ":1.1".to_owned()));
     }
 
     #[test]
