@@ -6,7 +6,11 @@ Read when: preparing a release, or running the windowed gates.
 
 - **The owner runs `scripts/release-gate.sh`; an agent never starts it.** It opens windows and types into them. Its
   header is the reference for refusals, outcomes, exit codes and the run folder.
-- **An agent may prepare (`cargo build --release --workspace`) and record the results.**
+- **An agent may prepare (`build_release_apps` in `scripts/bench-common.sh`: `cargo build --release --locked -p <app>`
+  for each app alone) and record the results.** Why: one build of several packages unifies features and links other
+  binaries than the gate runs.
+- **A gate run records every variable the caller set, and refuses test seams outside a test run.** `env.txt` and the
+  summary's first line name the knobs set (`CASES=scrolling` shows); the header lists the seams.
 - **A release is a commit on `main`.** The script runs on any clean commit, so the owner can also bisect a regression
   by running it from a worktree of an older commit that contains `scripts/release-gate.sh`; it measures the checkout it
   lives in. Commits before it need the individual gate scripts.

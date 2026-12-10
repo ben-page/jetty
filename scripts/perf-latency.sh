@@ -47,7 +47,7 @@ if [[ "$TARGET_B" == spike ]]; then
   (cd spike && cargo build --release --workspace)
 fi
 if [[ "$TARGET_B" == jetty ]]; then
-  cargo build --release -p jetty-server-app -p jetty-client-app
+  (BENCH_HEADLESS=1 BENCH_NO_OUT=1; source "$ROOT/scripts/bench-common.sh"; build_release_apps)
 fi
 cargo build --release -p jetty-latency-probe
 

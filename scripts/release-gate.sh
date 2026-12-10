@@ -23,10 +23,18 @@
 #   after a stop are NOT RUN. The summary is printed and written in every case.
 # Exit:  0 all gates pass · 1 a gate failed · 2 refused, preflight refused, build failed or a gate reported an
 #   unfit environment · 130 cancelled (Ctrl-C) · 143 a gate was terminated
-# Environment: REFRESH_HZ (required), BENCH_TOOLS (the reference tools; default <primary clone>/target/bench-tools), MAX_LOAD, GOVERNOR_FILE, LOADAVG_FILE (as in bench-common.sh), and for tests:
+# Environment: REFRESH_HZ (required). Every variable the gate scripts read is classified once, in the block below
+#   `set -uo pipefail`, which the repo tests read.
+#   Seams replace what is measured or judged, so any one set (the empty string too) is refused (exit 2, before the
+#   build) unless RELEASE_GATE_TEST=1, which labels the run TEST RUN in env.txt and on the summary's first line:
 #   RELEASE_GATE_IDLE, RELEASE_GATE_SLICE, RELEASE_GATE_LATENCY   paths of the gate scripts
-#   RELEASE_GATE_BUILD      build command (default: cargo build --release --workspace)
+#   RELEASE_GATE_BUILD      build command (default: bench-common.sh's build_release_apps, each app alone, --locked)
 #   RELEASE_GATE_PREFLIGHT  command run before each gate (default: bench-common.sh's `preflight`, in a subshell)
+#   GOVERNOR_FILE, LOADAVG_FILE   what the governor and load checks read
+#   Knobs change how a run measures or waits: each one set (a default value too) is written to env.txt and named on
+#   the summary's first line, so a stale `CASES=scrolling` shows. BENCH_TOOLS (the reference tools; default <primary
+#   clone>/target/bench-tools), MAX_LOAD, CASES, ROUNDS, RUNS, MAX_SECS, COLS, ROWS, SPIKE, SPIKE_BIN, SUMMARY_ONLY,
+#   TRAY_RUNS, IDLE_AGENT, BENCH_TRAY (as in the gate scripts), and
 #   RELEASE_GATE_LOAD_WAIT  seconds
 #   RELEASE_GATE_INHIBIT    command that blocks until killed; held for the whole run, from after the build to every
 #                           exit, to stop the screen locking (default: `kde-inhibit --power --screenSaver sleep
@@ -40,6 +48,34 @@
 # To abort: press Ctrl-C in the terminal running this script (exit 130); the folder and the summary are kept.
 set -uo pipefail
 
+# classification:begin
+# Every variable the gate scripts read from the environment with a default; scripts/tests/repo.test.sh fails on one
+# not listed here.
+SEAMS=(RELEASE_GATE_IDLE RELEASE_GATE_SLICE RELEASE_GATE_LATENCY RELEASE_GATE_BUILD RELEASE_GATE_PREFLIGHT GOVERNOR_FILE LOADAVG_FILE)
+KNOBS=(BENCH_TOOLS BENCH_TRAY CASES COLS IDLE_AGENT MAX_LOAD MAX_SECS RELEASE_GATE_INHIBIT RELEASE_GATE_LOAD_WAIT ROUNDS ROWS RUNS
+  SPIKE SPIKE_BIN SUMMARY_ONLY TRAY_RUNS)
+REQUIRED=(REFRESH_HZ)
+INTERNAL=(
+  'RELEASE_GATE_TEST|the test flag itself: it permits the seams and labels the run'
+  'ALLOW_NOISY|refused above (exit 2), so it is never set in a run'
+  'BENCH_TAG|handoff inside a gate script: marks the processes it started; the gate unsets a caller'"'"'s'
+  'OWNER_PID|handoff inside a gate script: which shell cleans up; the gate unsets a caller'"'"'s'
+  'JROOT|handoff inside a gate script: its private XDG root; the gate unsets a caller'"'"'s'
+  'BENCH_HEADLESS|set by the gate for its own sourcing of bench-common.sh; the gate unsets a caller'"'"'s'
+  'BENCH_NO_OUT|set by the gate for its own sourcing of bench-common.sh; the gate unsets a caller'"'"'s'
+  'OUT|set by the gate for the slice gate (the run folder); a caller'"'"'s value is overridden'
+  'LATENCY_TARGET|set by the gate to jetty for the latency gate; a caller'"'"'s value is overridden'
+  'WAYLAND_DISPLAY|the graphical session, recorded in env.txt, not chosen per run'
+  'XDG_RUNTIME_DIR|the graphical session, recorded in env.txt, not chosen per run'
+  'XDG_SESSION_ID|the graphical session, recorded in env.txt, not chosen per run'
+  'XDG_SESSION_TYPE|the graphical session, recorded in env.txt, not chosen per run'
+  'XDG_CURRENT_DESKTOP|the graphical session, recorded in env.txt, not chosen per run'
+)
+# classification:end
+
+# A caller's bench-internal state must not reach the gate scripts: they would take it for their own.
+unset BENCH_TAG OWNER_PID JROOT BENCH_HEADLESS BENCH_NO_OUT
+
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 START="$PWD"
 # The root is the checkout this script lives in, as for the gate scripts: running it from another checkout must not
@@ -52,6 +88,15 @@ cd "$ROOT" || exit 2
 [ -n "${REFRESH_HZ:-}" ] || { echo "release-gate: set REFRESH_HZ to your monitor's refresh rate in Hz" >&2; exit 2; }
 [ "${ALLOW_NOISY:-}" != 1 ] || { echo "release-gate: refuses ALLOW_NOISY=1 (not gate-grade); use the individual scripts for noisy runs" >&2; exit 2; }
 export REFRESH_HZ
+# Seams: refused unless this is a test run (a seam set to the empty string is set).
+if [ "${RELEASE_GATE_TEST:-}" != 1 ]; then
+  used=()
+  for v in "${SEAMS[@]}"; do [ -z "${!v+x}" ] || used+=("$v"); done
+  [ "${#used[@]}" = 0 ] || {
+    echo "release-gate: ${used[*]} replace(s) what the gate measures or judges; refused unless RELEASE_GATE_TEST=1 (a test run)" >&2
+    exit 2
+  }
+fi
 # Run from a checkout other than the script's own: refuse (a git work tree's toplevel from the original directory).
 CWD_TOP="$(git -C "$START" rev-parse --show-toplevel 2>/dev/null)" || CWD_TOP=""
 [ -z "$CWD_TOP" ] || [ "$CWD_TOP" = "$ROOT" ] || { echo "release-gate: run from $CWD_TOP, but this script belongs to $ROOT; run it from its own checkout" >&2; exit 2; }
@@ -69,7 +114,7 @@ LOCK="$(loginctl show-session "${XDG_SESSION_ID:-}" -p LockedHint --value 2>/dev
 IDLE="${RELEASE_GATE_IDLE:-$SCRIPTS/bench-idle-mem.sh}"
 SLICE="${RELEASE_GATE_SLICE:-$SCRIPTS/bench-slice.sh}"
 LATENCY="${RELEASE_GATE_LATENCY:-$SCRIPTS/perf-latency.sh}"
-BUILD="${RELEASE_GATE_BUILD:-cargo build --release --workspace}"
+BUILD="${RELEASE_GATE_BUILD:-$(printf 'BENCH_HEADLESS=1 BENCH_NO_OUT=1; source %q; build_release_apps' "$SCRIPTS/bench-common.sh")}"
 LOAD_WAIT="${RELEASE_GATE_LOAD_WAIT:-300}"
 
 INTERRUPTED=0
@@ -91,11 +136,31 @@ done
 RUN="$ROOT/$RUN"
 echo "release-gate: $RUN"
 
+# quote VALUE: the value as one shell word, unambiguous when it holds a space.
+quote() { case "$1" in *[!A-Za-z0-9_@%+=:,./-]*|"") printf "'%s'" "${1//\'/\'\\\'\'}" ;; *) printf '%s' "$1" ;; esac; }
+# The knobs set in the environment and the seams in use, for env.txt and the summary's first line (a default value is
+# named too).
+KNOB_LINES=""; KNOB_WORDS=""; SEAM_LINES=""
+while read -r v; do
+  [ -z "${!v+x}" ] || { KNOB_LINES+="knob: $v=$(quote "${!v}")"$'\n'; KNOB_WORDS+=" $v=$(quote "${!v}")"; }
+done < <(printf '%s\n' "${KNOBS[@]}" | LC_ALL=C sort)
+for v in "${SEAMS[@]}"; do [ -z "${!v+x}" ] || SEAM_LINES+="seam: $v=$(quote "${!v}")"$'\n'; done
+[ -n "$KNOB_LINES" ] || KNOB_LINES="knobs: none set"$'\n'
+[ -n "$KNOB_WORDS" ] || KNOB_WORDS=" none"
+FIRST="knobs:$KNOB_WORDS"
+KNOBS_ENV="$KNOB_LINES"
+if [ "${RELEASE_GATE_TEST:-}" = 1 ]; then
+  KNOBS_ENV="TEST RUN (RELEASE_GATE_TEST=1)"$'\n'"$SEAM_LINES$KNOB_LINES"
+  FIRST="TEST RUN; $FIRST"
+fi
+KNOBS_ENV="${KNOBS_ENV%$'\n'}"
+
 # bench-common.sh is only ever sourced in a subshell: it exports BENCH_TAG and OWNER_PID, and a gate script that
 # inherited OWNER_PID would treat its own shell as foreign.
 common() { ( BENCH_HEADLESS=1 OUT="$RUN/slice"; source "$SCRIPTS/bench-common.sh"; "$@" ); }
 {
   common env_report
+  echo "$KNOBS_ENV"
   echo "sha: $SHA"
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$RUN/env.txt" 2>&1
@@ -214,6 +279,7 @@ threshold() {
 
 summary() {
   local gate res
+  echo "$FIRST"
   echo "release-gate summary ($(git rev-parse --short HEAD), REFRESH_HZ=$REFRESH_HZ)"
   for gate in "${GATES[@]}"; do
     res="${RESULT[$gate]:-NOT RUN}"

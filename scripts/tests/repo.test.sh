@@ -165,6 +165,27 @@ PY
   [ -z "$out" ] && ok "$name" || bad "$name" "$out"
 }
 
+# Every variable the gate scripts read from the environment with a default is classified in release-gate.sh's lists (the one home): a
+# seam, a knob, required, or internal with a reason. A new one added to a gate script fails here until it is placed.
+t_every_variable_the_gates_read_is_classified() {
+  local name=${FUNCNAME[0]} s="$HERE/scripts" lists read missing="" v dup=""
+  lists="$(sed -n '/^# classification:begin/,/^# classification:end/p' "$s/release-gate.sh")"
+  [ -n "$lists" ] || { bad "$name" "no classification block in release-gate.sh"; return; }
+  eval "$lists"
+  local -a known=("${SEAMS[@]}" "${KNOBS[@]}" "${REQUIRED[@]}")
+  for v in "${INTERNAL[@]}"; do
+    [[ "$v" == *"|"?* ]] || missing+=" $v(no reason)"
+    known+=("${v%%|*}")
+  done
+  dup="$(printf '%s\n' "${known[@]}" | sort | uniq -d | tr '\n' ' ')"
+  read="$(cat "$s/release-gate.sh" "$s/bench-common.sh" "$s/bench-idle-mem.sh" "$s/bench-slice.sh" "$s/perf-latency.sh" \
+    | grep -oE '\$\{[A-Z][A-Z0-9_]*:-' | tr -d '${:-' | sort -u)"
+  for v in $read; do
+    printf '%s\n' "${known[@]}" | grep -qx "$v" || missing+=" $v"
+  done
+  [ -z "$missing" ] && [ -z "$dup" ] && ok "$name" || bad "$name" "unclassified or without a reason:$missing; classified twice: $dup"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do $t; done
 echo "Passed: $PASS, Failed: $FAIL"
 [ $FAIL -eq 0 ] || { printf 'failed: %s\n' "${FAILED[@]}"; exit 1; }

@@ -27,6 +27,14 @@ PIN_DATA_SIZE=104857662
 PIN_DATA_SHA256=7cb09521659fa77b2a1aabf8783738d41e640dec049d95f1232268a199c4f533
 SPIKE_CLIENT="$SPIKE_BIN/spike_client"
 SPIKE_SERVER="$SPIKE_BIN/spike-server"
+# build_release_apps: the one release build of the binaries the gates run, each app alone (a build of several packages
+# at once unifies their dependencies' features and links different binaries), from the lockfile. The app list is
+# install.sh's.
+source "$ROOT/scripts/install.sh"
+build_release_apps() {
+  local dir pkg
+  while read -r dir pkg; do cargo build --release --locked -p "$pkg" || return; done < <(apps)
+}
 JETTY="$ROOT/target/release/jetty"
 JETTY_SERVER="$ROOT/target/release/jetty-server"
 OUT="${OUT:-$ROOT/target/bench-slice}"

@@ -132,7 +132,8 @@ setup() {
   export RELEASE_GATE_IDLE="$STUBS/idle.sh" RELEASE_GATE_SLICE="$STUBS/slice.sh" RELEASE_GATE_LATENCY="$STUBS/latency.sh"
   export RELEASE_GATE_BUILD="bash $STUBS/build.sh" RELEASE_GATE_PREFLIGHT=true RELEASE_GATE_LOAD_WAIT=0
   export RELEASE_GATE_INHIBIT=none INHIBIT_PID_FILE="$T/inhibit.pid" INHIBIT_LOG="$T/inhibit.log" INHIBIT_ARGS_FILE="$T/inhibit.args"
-  export REFRESH_HZ=120 LOADAVG_FILE="$T/load.ok" GOVERNOR_FILE="$T/governor"
+  export REFRESH_HZ=120 LOADAVG_FILE="$T/load.ok" GOVERNOR_FILE="$T/governor" RELEASE_GATE_TEST=1
+  unset CASES ROUNDS RUNS MAX_SECS COLS ROWS SPIKE_BIN SPIKE SUMMARY_ONLY TRAY_RUNS IDLE_AGENT BENCH_TRAY MAX_LOAD
   unset ALLOW_NOISY IDLE_RC SLICE_RC LATENCY_RC IDLE_QUIET SLICE_READY PREFLIGHT_FAIL_ON MAX_LOAD IDLE_FAILLINE SLICE_FAILING
 }
 # Run release-gate in R. Sets OUT_TXT (stdout), ERR_TXT (stderr), rc and RUN (the newest run folder, if any).
@@ -356,6 +357,67 @@ t_env_txt_names_the_reference_versions() {
   [ $rc -eq 0 ] && grep -qx "alacritty: $P_ALA" "$RUN/env.txt" && grep -qx "hyperfine: $P_HYP" "$RUN/env.txt" \
     && grep -qx "vtebench commit: $P_VTE" "$RUN/env.txt" && grep -qx "test file: $P_SIZE bytes, sha256 $P_SHA" "$RUN/env.txt" \
     && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc env=$(cat "$RUN/env.txt")"
+}
+
+SEAMS=(RELEASE_GATE_IDLE RELEASE_GATE_SLICE RELEASE_GATE_LATENCY RELEASE_GATE_BUILD RELEASE_GATE_PREFLIGHT GOVERNOR_FILE LOADAVG_FILE)
+
+# Every knob set is written to env.txt as `knob: NAME=value` (quoted when it holds a space) and named on the summary's
+# first line, a default value too; with none set both say so. The run keeps no bench-internal state from the caller.
+t_knobs_are_recorded_and_named_in_the_summary() {
+  local msg=""
+  # The reference tools at the default place (<primary clone>/target/bench-tools, here the throwaway repo's own).
+  setup ka; mv "$BENCH_TOOLS" "$R/target-tools"; mkdir -p "$R/target"; mv "$R/target-tools" "$R/target/bench-tools"; unset BENCH_TOOLS
+  unset RELEASE_GATE_INHIBIT RELEASE_GATE_LOAD_WAIT; PATH="$STUBS/inh:$PATH" gate
+  { [ $rc -eq 0 ] && grep -qx 'knobs: none set' "$RUN/env.txt" && [ "$(head -1 "$RUN/summary.txt")" = 'TEST RUN; knobs: none' ]; } \
+    || msg+=" [none: rc=$rc env=$(grep -i knob "$RUN/env.txt") first=$(head -1 "$RUN/summary.txt")]"
+  setup kb; CASES=scrolling ROUNDS=3 gate
+  { [ $rc -eq 0 ] && grep -qx 'knob: CASES=scrolling' "$RUN/env.txt" && grep -qx 'knob: ROUNDS=3' "$RUN/env.txt" \
+    && [ "$(head -1 "$RUN/summary.txt")" = "TEST RUN; knobs: BENCH_TOOLS=$BENCH_TOOLS CASES=scrolling RELEASE_GATE_INHIBIT=none RELEASE_GATE_LOAD_WAIT=0 ROUNDS=3" ]; } \
+    || msg+=" [set: rc=$rc env=$(grep -i knob "$RUN/env.txt") first=$(head -1 "$RUN/summary.txt")]"
+  setup kc; CASES='scrolling cat' gate
+  { [ $rc -eq 0 ] && grep -qx "knob: CASES='scrolling cat'" "$RUN/env.txt" && head -1 "$RUN/summary.txt" | grep -qF "CASES='scrolling cat'"; } \
+    || msg+=" [space: rc=$rc env=$(grep -i knob "$RUN/env.txt")]"
+  setup kd; BENCH_TAG=x OWNER_PID=1 JROOT=/nonexistent BENCH_HEADLESS=1 BENCH_NO_OUT=1 gate
+  { [ $rc -eq 0 ] && ! cat "$STUB_ENV_DIR"/*.env | grep -qE '^(BENCH_TAG|OWNER_PID|JROOT|BENCH_HEADLESS|BENCH_NO_OUT)='; } \
+    || msg+=" [internal: rc=$rc]"
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
+}
+# A seam replaces what is measured or judged: any one set (the empty string too) is refused, before the build, unless
+# RELEASE_GATE_TEST is exactly 1.
+t_seams_are_refused_without_the_test_flag() {
+  local msg="" seam s n=0 v
+  for seam in "${SEAMS[@]}"; do
+    for v in "$STUBS/idle.sh" "" ; do
+      n=$((n+1)); setup "sf$n"; unset RELEASE_GATE_TEST; for s in "${SEAMS[@]}"; do unset "$s"; done
+      export "$seam=$v"; gate
+      { refused && grep -qF "$seam" <<<"$ERR_TXT" && grep -qF RELEASE_GATE_TEST <<<"$ERR_TXT"; } || msg+=" [$seam='$v' rc=$rc err=$ERR_TXT]"
+    done
+  done
+  setup sg; RELEASE_GATE_TEST=0 gate
+  refused || msg+=" [RELEASE_GATE_TEST=0 rc=$rc]"
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
+}
+# With the flag, the run says so in env.txt (with each seam in use) and on the summary's first line.
+t_test_run_is_labelled() {
+  setup tr; gate
+  { [ $rc -eq 0 ] && head -1 "$RUN/summary.txt" | grep -q '^TEST RUN' && grep -qx 'TEST RUN (RELEASE_GATE_TEST=1)' "$RUN/env.txt" \
+    && grep -qx "seam: RELEASE_GATE_IDLE=$STUBS/idle.sh" "$RUN/env.txt" && grep -qx 'seam: RELEASE_GATE_PREFLIGHT=true' "$RUN/env.txt"; } \
+    && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "rc=$rc first=$(head -1 "$RUN/summary.txt") env=$(cat "$RUN/env.txt")"
+}
+# The default build builds each app alone (one command in bench-common.sh, with --locked) and so does the latency
+# script's jetty target: building them together unifies features and changes the binaries.
+t_gate_and_latency_use_one_build_command() {
+  local want pkg dir n msg="" bin="$TMP/cargo-bin"
+  mkdir -p "$bin"; printf '#!/bin/sh\necho "$*" >> "$CARGO_LOG"\n' > "$bin/cargo"; chmod +x "$bin/cargo"
+  want="$(cd "$HERE/scripts" && bash -c 'source ./install.sh; apps' | while read -r dir pkg; do echo "build --release --locked -p $pkg"; done)"
+  n="$(wc -l <<<"$want")"
+  export CARGO_LOG="$TMP/cargo.log"
+  setup bc; unset RELEASE_GATE_BUILD; : > "$CARGO_LOG"; PATH="$bin:$PATH" gate
+  { [ $rc -eq 0 ] && [ "$(cat "$CARGO_LOG")" = "$want" ]; } || msg+=" [gate rc=$rc log=$(cat "$CARGO_LOG")]"
+  : > "$CARGO_LOG"; ( cd "$R" && PATH="$bin:$PATH" LATENCY_TARGET=jetty bash scripts/perf-latency.sh >/dev/null 2>&1 )
+  { [ "$(head -n "$n" "$CARGO_LOG")" = "$want" ] && [ "$(sed -n "$((n+1))p" "$CARGO_LOG")" = "build --release -p jetty-latency-probe" ]; } \
+    || msg+=" [latency log=$(cat "$CARGO_LOG")]"
+  [ -z "$msg" ] && ok "${FUNCNAME[0]}" || bad "${FUNCNAME[0]}" "$msg"
 }
 
 for t in $(declare -F | awk '$3 ~ /^t_/ {print $3}'); do "$t"; done
