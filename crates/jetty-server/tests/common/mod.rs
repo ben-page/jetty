@@ -59,6 +59,37 @@ impl HelperLauncher for FakeLauncher {
 /// Upper bound for any wait. Generous so loaded machines don't flake.
 pub const LIVENESS: Duration = Duration::from_secs(20);
 
+/// Polls `cond` until it holds, failing with `what` after [`LIVENESS`]. The
+/// sleep is only a polling interval, never a synchronisation point.
+pub fn poll_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = Instant::now() + LIVENESS;
+    while !cond() {
+        assert!(Instant::now() < deadline, "{what}: not within {LIVENESS:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether [`process_running`] can tell; tests that depend on it skip their
+/// check where it cannot (only Linux reads `/proc` so far).
+pub const CAN_CHECK_PROCESSES: bool = cfg!(target_os = "linux");
+
+/// Whether process `pid` is running (a zombie is not).
+#[cfg(target_os = "linux")]
+pub fn process_running(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The state follows the parenthesised command name.
+    stat.rsplit_once(')')
+        .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+}
+
+/// Not implemented here: check [`CAN_CHECK_PROCESSES`] first.
+#[cfg(not(target_os = "linux"))]
+pub fn process_running(_pid: u32) -> bool {
+    false
+}
+
 /// A server running `run` on its own thread.
 pub struct TestServer {
     _runtime: TempDir,
@@ -67,6 +98,9 @@ pub struct TestServer {
     pub state: PathBuf,
     /// The socket path.
     pub sock: PathBuf,
+    /// Ends the server and its terminals; `Drop` signals it, which no queue
+    /// budget can lose (a window's `QuitAll` can be).
+    shutdown: Sender<()>,
     done: Receiver<Result<(), ServerError>>,
     exited: bool,
 }
@@ -82,7 +116,7 @@ impl TestServer {
 
     /// A server with a fresh runtime dir and the given state dir.
     pub fn start_with_state(state: &Path) -> Self {
-        Self::start_inner(state, |_| {}, never(), ExitWaits::default())
+        Self::start_inner(state, |_| {}, ExitWaits::default())
     }
 
     /// A server with fresh dirs that ends everything, as on `SIGTERM`, when
@@ -98,9 +132,9 @@ impl TestServer {
         waits: ExitWaits,
     ) -> (Self, Sender<()>) {
         let state = tempfile::tempdir().expect("state dir");
-        let (tx, rx) = bounded(1);
-        let mut s = Self::start_inner(state.path(), tweak, rx, waits);
+        let mut s = Self::start_inner(state.path(), tweak, waits);
         s.state_tmp = Some(state);
+        let tx = s.shutdown.clone();
         (s, tx)
     }
 
@@ -115,7 +149,7 @@ impl TestServer {
     /// while a [`GatedStore`] is closed).
     pub fn start_with_waits(tweak: impl FnOnce(&mut ServerConfig), waits: ExitWaits) -> Self {
         let state = tempfile::tempdir().expect("state dir");
-        let mut s = Self::start_inner(state.path(), tweak, never(), waits);
+        let mut s = Self::start_inner(state.path(), tweak, waits);
         s.state_tmp = Some(state);
         s
     }
@@ -132,19 +166,14 @@ impl TestServer {
                 tweak(cfg);
                 cfg.live = rx;
             },
-            never(),
             ExitWaits::default(),
         );
         s.state_tmp = Some(state);
         (s, tx)
     }
 
-    fn start_inner(
-        state: &Path,
-        tweak: impl FnOnce(&mut ServerConfig),
-        shutdown: Receiver<()>,
-        waits: ExitWaits,
-    ) -> Self {
+    fn start_inner(state: &Path, tweak: impl FnOnce(&mut ServerConfig), waits: ExitWaits) -> Self {
+        let (shutdown_tx, shutdown) = bounded(1);
         let runtime = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir()
@@ -187,6 +216,7 @@ impl TestServer {
             state_tmp: None,
             state: state.to_path_buf(),
             sock,
+            shutdown: shutdown_tx,
             done,
             exited: false,
         }
@@ -234,19 +264,12 @@ impl Drop for TestServer {
         if self.exited {
             return;
         }
-        // End every terminal so no shell outlives the test.
-        if let Ok(s) = connect_at(&self.sock) {
-            let _ = write_msg(&mut &s, &hello());
-            let _ = write_msg(
-                &mut &s,
-                &ClientMsg::Attach {
-                    to: AttachTo::Default,
-                    launch: None,
-                },
-            );
-            let _ = write_msg(&mut &s, &ClientMsg::QuitAll);
-            let _ = self.done.recv_timeout(LIVENESS);
-        }
+        // End every terminal so no shell outlives the test. Not a window's
+        // `QuitAll`: under a tiny `queue_budget.msgs` the server drops that
+        // window for overflow before it handles the quit, and the drop would
+        // wait out `LIVENESS`.
+        let _ = self.shutdown.try_send(());
+        let _ = self.done.recv_timeout(LIVENESS);
     }
 }
 

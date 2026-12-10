@@ -1571,22 +1571,54 @@ fn a_connected_helper_that_crashes_is_restarted() {
     let _again = h.launched("restarted after the crash");
 }
 
-#[test]
-fn an_overflowing_tray_reaches_the_helper() {
-    const TABS: usize = 32;
-    const RENAMES: usize = 50;
-    let (dir, _) = common::canonical_tempdir();
-    let flag = dir.path().join("go");
+/// Tabs a stuck reader's workspace view grows by, and renames that fill its
+/// queue, in the overflow tests.
+const TABS: usize = 32;
+const RENAMES: usize = 50;
+
+/// A server with a fake helper launcher and a queue budget of two messages,
+/// and the receiver of its launches' exit reporters.
+fn overflow_server() -> (TestServer, crossbeam_channel::Receiver<HelperExit>) {
     let (tx, launches) = crossbeam_channel::unbounded();
     let fake = common::FakeLauncher {
         launches: tx,
         fail: std::sync::Arc::default(),
     };
-    let mut server = TestServer::start_with_config(|c| {
+    let server = TestServer::start_with_config(|c| {
         c.helper = Some(std::sync::Arc::new(fake));
-        // The tray's stuck writer holds the notifications queued.
+        // A reader that stops reading leaves its queue stuck.
         c.queue_budget.msgs = 2;
     });
+    (server, launches)
+}
+
+/// A title big enough that a few views fill a socket buffer.
+fn big_title(i: usize) -> String {
+    format!("{i:03}{}", "\u{1f600}".repeat(253))
+}
+
+/// Six program notifications, then a title change that follows them.
+const NOTIFY_THEN_TITLE: &str = concat!(
+    r"for i in 1 2 3 4 5 6; do printf '\033]777;notify;Build;done\007'; done; ",
+    r"printf '\033]2;after-notify\007'"
+);
+
+/// A raw connection that has said hello and attached to `to`, with a read
+/// timeout: the test reads what it wants and then reads nothing, so the
+/// server's session for it gets stuck writing.
+fn raw_attach(server: &TestServer, to: AttachTo) -> jetty_platform::Stream {
+    let stream = server.raw_stream();
+    common::send_hello(&stream);
+    write_msg(&mut &stream, &ClientMsg::Attach { to, launch: None }).expect("attach");
+    set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+    stream
+}
+
+#[test]
+fn an_overflowing_tray_reaches_the_helper() {
+    let (dir, _) = common::canonical_tempdir();
+    let flag = dir.path().join("go");
+    let (server, launches) = overflow_server();
     let (mut a, ta) = attach(&server);
     let exit = launches.recv_timeout(LIVENESS).expect("first launch");
     for _ in 1..TABS {
@@ -1596,37 +1628,27 @@ fn an_overflowing_tray_reaches_the_helper() {
 
     // A tray that reads its first Overview, then nothing: big Overviews
     // leave its session stuck writing.
-    let stream = server.raw_stream();
-    common::send_hello(&stream);
-    let attach_msg = ClientMsg::Attach {
-        to: AttachTo::Tray,
-        launch: None,
-    };
-    write_msg(&mut &stream, &attach_msg).expect("attach");
-    set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+    let stream = raw_attach(&server, AttachTo::Tray);
     let mut reader = FrameReader::new(&stream);
     while !matches!(
         reader.read_msg::<ServerMsg>().expect("read").expect("eof"),
         ServerMsg::Overview(_)
     ) {}
-    let big = |i: usize| format!("{i:03}{}", "\u{1f600}".repeat(253));
     for i in 0..RENAMES {
         a.send(&ClientMsg::RenameTab {
             tab: ws.tabs[0].id,
-            title: Some(big(i)),
+            title: Some(big_title(i)),
         });
     }
-    let last = big(RENAMES - 1);
+    let last = big_title(RENAMES - 1);
     a.wait_workspace(|w| w.tabs[0].title == last);
 
     // The terminal notifies once `go` exists, with no window to take them:
     // only the tray's queue fills.
-    let notify = r"printf '\033]777;notify;Build;done\007'";
-    let title = r"printf '\033]2;after-notify\007'";
     a.type_str(
         ta,
         &format!(
-            "until [ -e {} ]; do :; done; for i in 1 2 3 4 5 6; do {notify}; done; {title}\r",
+            "until [ -e {} ]; do :; done; {NOTIFY_THEN_TITLE}\r",
             flag.display()
         ),
     );
@@ -1643,35 +1665,14 @@ fn an_overflowing_tray_reaches_the_helper() {
     let _again = launches
         .recv_timeout(LIVENESS)
         .expect("started again after the drop");
-    // Quit here: the harness's `Drop` attaches an unread window, which this small budget (probably) overflows,
-    // so its quit is lost and the drop waits out LIVENESS. Not checked.
-    e.send(&ClientMsg::QuitAll);
-    server.wait_exit();
 }
 
 #[test]
 fn an_overflowing_window_starts_no_helper() {
-    const TABS: usize = 32;
-    const RENAMES: usize = 50;
-    let (tx, launches) = crossbeam_channel::unbounded();
-    let fake = common::FakeLauncher {
-        launches: tx,
-        fail: std::sync::Arc::default(),
-    };
-    let mut server = TestServer::start_with_config(|c| {
-        c.helper = Some(std::sync::Arc::new(fake));
-        c.queue_budget.msgs = 2;
-    });
+    let (server, launches) = overflow_server();
     // A window that reads up to a workspace of many tabs, then nothing:
     // big workspace views leave its session stuck writing.
-    let stream = server.raw_stream();
-    common::send_hello(&stream);
-    let attach_msg = ClientMsg::Attach {
-        to: AttachTo::Default,
-        launch: None,
-    };
-    write_msg(&mut &stream, &attach_msg).expect("attach");
-    set_read_timeout(&stream, Some(LIVENESS)).expect("timeout");
+    let stream = raw_attach(&server, AttachTo::Default);
     let mut reader = FrameReader::new(&stream);
     let mut view = |want: usize| loop {
         match reader.read_msg::<ServerMsg>().expect("read").expect("eof") {
@@ -1686,12 +1687,11 @@ fn an_overflowing_window_starts_no_helper() {
         write_msg(&mut &stream, &ClientMsg::NewTab { cwd_from: None }).expect("tab");
     }
     let ws = view(TABS);
-    let big = |i: usize| format!("{i:03}{}", "\u{1f600}".repeat(253));
     for tab in &ws.tabs {
         for i in 0..RENAMES {
             let rename = ClientMsg::RenameTab {
                 tab: tab.id,
-                title: Some(big(i)),
+                title: Some(big_title(i)),
             };
             write_msg(&mut &stream, &rename).expect("rename");
         }
@@ -1699,11 +1699,9 @@ fn an_overflowing_window_starts_no_helper() {
     // The window now reads nothing. Its terminal notifies, which counts
     // against its queue; a window that watches the Overview sees the title
     // that follows, so the router has dropped the window by then.
-    let notify = r"printf '\033]777;notify;Build;done\007'";
-    let title = r"printf '\033]2;after-notify\007'";
     let input = ClientMsg::Input {
         term: TerminalId::from(ta),
-        bytes: format!("for i in 1 2 3 4 5 6; do {notify}; done; {title}\r").into_bytes(),
+        bytes: format!("{NOTIFY_THEN_TITLE}\r").into_bytes(),
     };
     write_msg(&mut &stream, &input).expect("type");
     let mut e = attach_with(&server, AttachTo::Overview);
@@ -1715,8 +1713,6 @@ fn an_overflowing_window_starts_no_helper() {
         launches.recv_timeout(QUIET).is_err(),
         "started again for a window that was dropped"
     );
-    e.send(&ClientMsg::QuitAll);
-    server.wait_exit();
 }
 
 #[test]
