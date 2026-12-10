@@ -37,31 +37,25 @@
 //! By default the server is lean: `NoContext`, `NoAgents`, no shell
 //! integration. `--services`, in either mode, runs it with the services
 //! `jetty-server` composes, built by the same code (`jetty_server_app::compose`,
-//! see [`services`]); the run's first line says `services on` or `off`. The
+//! see `run::services`); the run's first line says `services on` or `off`. The
 //! help text ([`SERVICES_HELP`]) says what that measures and what it cannot.
 //! The agent host never offers or writes a change to Claude Code's
 //! `settings.json`.
 //!
+//! After the clock stops, a drain run waits for a sentinel line (`run::SENTINEL`), which the shell prints after the
+//! timestamps are written, to show on the terminal's screen, and fails without it. The timed window is the two
+//! timestamps and does not include the wait.
+//!
 //! Profile with, for example, `perf record -m 16 -F 2999 -p <pid>` while it
 //! runs; the reader thread is `jetty-pty-read-<id>`.
 
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+mod client;
+mod run;
+mod waits;
+
+use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-use jetty_persist::JsonSessionStore;
-use jetty_platform::{Stream, connect_at, listen_at, runtime_dir_in, socket_path_in};
-use jetty_protocol::{
-    AttachTo, ClientMsg, FrameReader, LayoutNode, PROTO_VERSION, ServerMsg, TerminalId,
-    WorkspaceView, write_msg,
-};
-use jetty_pty::PtySpawner;
-use jetty_server::{QueueBudget, ServerConfig, run};
-use jetty_server_app::{Composition, Services, compose};
 
 const USAGE: &str = "usage: jetty-drainbench [--runs N] [--grid COLSxROWS] [--hz HZ] [--scrollback N] [--thread-stats] [--services] (FILE | --cmd CMD)\n       jetty-drainbench --idle SECS [--terminals N] [--services] [--cwd DIR] [--cmd CMD]";
 /// What `--services` measures and what it cannot; printed by `--help`.
@@ -75,8 +69,6 @@ integration scripts: the workload runs under `sh -c`, and only bash, zsh and fis
 arguments but -l, --login or -i get a script, so no prompt or command marks (OSC 133) are emitted and
 command tracking stays idle. Claude Code's config folder (CLAUDE_CONFIG_DIR, else ~/.claude) is read, never
 written: the bench gives the agent host no hook command, so no settings.json change is offered or made.";
-/// Longest any one step may take before the run is abandoned.
-const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the terminal's shell runs between the two timestamps.
 #[derive(Debug, PartialEq, Eq)]
@@ -85,6 +77,23 @@ enum Workload {
     Cat(PathBuf),
     /// An arbitrary shell command.
     Cmd(String),
+}
+
+impl Workload {
+    /// For the run's first line.
+    fn describe(&self) -> String {
+        match self {
+            Self::Cat(f) => format!("cat {}", f.display()),
+            Self::Cmd(c) => format!("cmd {c}"),
+        }
+    }
+}
+
+/// What the run measures. A mode is a type apart from the workload: only a drain has one.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    /// The default: time a workload inside the terminal.
+    Drain(Workload),
     /// `--idle`: no timed workload; measure the idle server instead.
     Idle(Idle),
 }
@@ -112,12 +121,12 @@ struct Args {
     thread_stats: bool,
     /// Compose the server's services as `jetty-server` does.
     services: bool,
-    workload: Workload,
+    mode: Mode,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
     let mut args = parse_args_from(std::env::args().skip(1))?;
-    if let Workload::Cat(path) = &mut args.workload {
+    if let Mode::Drain(Workload::Cat(path)) = &mut args.mode {
         *path = path.canonicalize().context("the FILE to cat")?;
     }
     Ok(args)
@@ -132,7 +141,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
         scrollback: 10_000,
         thread_stats: false,
         services: false,
-        workload: Workload::Cmd(String::new()),
+        mode: Mode::Drain(Workload::Cmd(String::new())),
     };
     let mut file = None;
     let mut cmd = None;
@@ -168,7 +177,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
             _ => bail!("unexpected argument {a}\n{USAGE}"),
         }
     }
-    args.workload = if let Some(secs) = idle_secs {
+    args.mode = if let Some(secs) = idle_secs {
         if file.is_some() {
             bail!("--idle and FILE are exclusive\n{USAGE}");
         }
@@ -176,7 +185,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
         if secs == 0 || terminals == 0 {
             bail!("--idle and --terminals must be at least 1");
         }
-        Workload::Idle(Idle {
+        Mode::Idle(Idle {
             secs,
             terminals,
             cwd,
@@ -187,8 +196,8 @@ fn parse_args_from(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args>
     } else {
         match (file, cmd) {
             (Some(_), Some(_)) => bail!("give either FILE or --cmd, not both\n{USAGE}"),
-            (Some(f), None) => Workload::Cat(f),
-            (None, Some(c)) => Workload::Cmd(c),
+            (Some(f), None) => Mode::Drain(Workload::Cat(f)),
+            (None, Some(c)) => Mode::Drain(Workload::Cmd(c)),
             (None, None) => bail!("{USAGE}"),
         }
     };
@@ -272,11 +281,6 @@ fn deltas(before: &[ThreadStat], after: &[ThreadStat]) -> Vec<ThreadStat> {
         .collect()
 }
 
-/// `s` quoted for `sh`.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 fn print_threads(threads: &[ThreadStat]) {
     for t in threads.iter().filter(|t| t.cpu_ns + t.vcsw + t.nvcsw > 0) {
         #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
@@ -290,25 +294,22 @@ fn print_threads(threads: &[ThreadStat]) {
 
 fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
-    if let Workload::Idle(idle) = &args.workload {
-        return idle_main(&args, idle);
-    }
-    let what = match &args.workload {
-        Workload::Cat(f) => format!("cat {}", f.display()),
-        Workload::Cmd(c) => format!("cmd {c}"),
-        Workload::Idle(_) => unreachable!("handled above"),
+    let workload = match &args.mode {
+        Mode::Idle(idle) => return run::idle(&args, idle),
+        Mode::Drain(workload) => workload,
     };
     println!(
-        "jetty-drainbench: {what} at {}x{}, {} runs, services {}, pid {}",
+        "jetty-drainbench: {} at {}x{}, {} runs, services {}, pid {}",
+        workload.describe(),
         args.cols,
         args.rows,
         args.runs,
-        on_off(args.services),
+        run::on_off(args.services),
         std::process::id()
     );
     let mut drains = Vec::with_capacity(args.runs);
     for i in 1..=args.runs {
-        let (ms, threads) = one_run(&args).with_context(|| format!("run {i}"))?;
+        let (ms, threads) = run::drain(&args, workload).with_context(|| format!("run {i}"))?;
         println!("run {i}: drain {ms:.1} ms");
         print_threads(&threads);
         drains.push(ms);
@@ -326,406 +327,6 @@ fn main() -> anyhow::Result<()> {
         drains.len()
     );
     Ok(())
-}
-
-/// "on" or "off", for the run's first line.
-fn on_off(b: bool) -> &'static str {
-    if b { "on" } else { "off" }
-}
-
-/// A server running `sh -c cmd` in every terminal, with no context host, no
-/// agent host, no shell integration and no tray helper: the lean composition
-/// ([`services`] adds the server's).
-fn server_config(cmd: String, scrollback: usize, state: &Path) -> ServerConfig {
-    ServerConfig {
-        shell: vec!["sh".into(), "-c".into(), cmd],
-        fallback_shells: Vec::new(),
-        scrollback,
-        kitty_keyboard: true,
-        store: Box::new(JsonSessionStore::new(state)),
-        spawner: Arc::new(PtySpawner),
-        queue_budget: QueueBudget::default(),
-        integration_dir: None,
-        shell_integration: false,
-        rerun_prompt_timeout: Duration::from_secs(5),
-        selection_limit: jetty_server::MAX_SELECTION_BYTES,
-        context: Box::new(jetty_server::NoContext),
-        status: jetty_core::StatusThresholds::default(),
-        agents: Arc::new(jetty_server::NoAgents),
-        agent_events: jetty_server::AgentEvents::default(),
-        hook_socket: None,
-        helper: None,
-        latency_trace: false,
-        live: crossbeam_channel::never(),
-        helper_wanted: false,
-    }
-}
-
-/// How long `--idle` lets the server settle before the first snapshot.
-const IDLE_SETTLE: Duration = Duration::from_secs(5);
-
-/// Gives `cfg` the server's services, composed by `jetty_server_app::compose`
-/// as `jetty-server` composes them (the git context host, the agent host with
-/// its adapters, consent store and hook socket, the shell integration folder),
-/// and turns shell integration on, `jetty-server`'s default.
-///
-/// The differences are [`Composition::bench`]'s fields. A service that
-/// cannot start fails the run instead of being left out
-/// (`OnFailure::Fail`): a bench that quietly measured a different server
-/// would report numbers for something else.
-///
-/// Safety: this bench must never write the owner's Claude Code configuration.
-/// The Claude Code adapter reads the owner's real config folder (the same
-/// `ClaudeConfig::from_env` lookup as the server) so its monitor polls as in
-/// daily use, but `Composition::bench` gives it no hook command, which leaves
-/// it without a global integration: no `settings.json` change can be offered
-/// or made. `bench_services_offer_no_settings_edit` in `apps/server` tests
-/// that same constructor. The consent store and the hook socket live in this
-/// run's temporary state and runtime folders.
-fn services(cfg: &mut ServerConfig, runtime: &Path, state: &Path) -> anyhow::Result<()> {
-    let Services {
-        context,
-        agents,
-        agent_events,
-        hook_socket,
-        integration_dir,
-    } = compose(&Composition::bench(runtime, state)).context("compose the server's services")?;
-    cfg.context = context;
-    cfg.agents = agents;
-    cfg.agent_events = agent_events;
-    cfg.hook_socket = hook_socket;
-    cfg.integration_dir = integration_dir;
-    cfg.shell_integration = true;
-    Ok(())
-}
-
-/// The `--idle` run: the in-process server with `idle.terminals` tabs, then
-/// the threads' CPU over `idle.secs`. The terminals start in `idle.cwd` by a
-/// `cd` ahead of the command: the server starts every terminal from its
-/// configured shell command, and `ClientMsg::NewTab` only inherits another
-/// terminal's folder.
-fn idle_main(args: &Args, idle: &Idle) -> anyhow::Result<()> {
-    let cwd = match &idle.cwd {
-        Some(d) => d.canonicalize().context("--cwd")?,
-        None => std::env::current_dir().context("the current folder")?,
-    };
-    println!(
-        "jetty-drainbench: idle {} s, {} terminal(s) running {:?} in {}, services {}, pid {}",
-        idle.secs,
-        idle.terminals,
-        idle.cmd,
-        cwd.display(),
-        on_off(args.services),
-        std::process::id()
-    );
-    let runtime = private_tempdir().context("runtime dir")?;
-    let state = tempfile::tempdir().context("state dir")?;
-    let dir = runtime_dir_in(runtime.path())?;
-    let sock = socket_path_in(&dir);
-    let listener = listen_at(&sock)?;
-    let cmd = format!("cd {} && {}", sh_quote(&cwd.to_string_lossy()), idle.cmd);
-    let mut cfg = server_config(cmd, args.scrollback, state.path());
-    if args.services {
-        services(&mut cfg, &dir, state.path())?;
-    }
-    let (done_tx, done) = mpsc::channel();
-    thread::Builder::new()
-        .name("drainbench-server".into())
-        .spawn(move || {
-            let _ = done_tx.send(run(listener, cfg));
-        })?;
-
-    let client = Client::connect(&sock, args.hz)?;
-    let term = client.wait_terminal()?;
-    client.send(&ClientMsg::Resize {
-        term: TerminalId::from(term),
-        cols: args.cols,
-        rows: args.rows,
-    })?;
-    client.wait_size(term, args.cols, args.rows)?;
-    for _ in 1..idle.terminals {
-        client.send(&ClientMsg::NewTab { cwd_from: None })?;
-    }
-    client.wait_tabs(idle.terminals)?;
-    thread::sleep(IDLE_SETTLE);
-    let before = snapshot_threads();
-    let start = Instant::now();
-    thread::sleep(Duration::from_secs(idle.secs));
-    let after = snapshot_threads();
-    let elapsed = start.elapsed();
-    let threads = deltas(&before, &after);
-    print_threads(&threads);
-    let busy_ns: u64 = threads.iter().map(|t| t.cpu_ns).sum();
-    #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
-    let total_ms = busy_ns as f64 / 1e6;
-    let percent = total_ms / 1e3 / elapsed.as_secs_f64() * 100.0;
-    println!(
-        "total cpu {total_ms:.1} ms over {:.1} s = {percent:.2}% of one core",
-        elapsed.as_secs_f64()
-    );
-
-    let _ = client.send(&ClientMsg::QuitAll);
-    match done.recv_timeout(STEP_TIMEOUT) {
-        Ok(r) => r.context("server")?,
-        Err(_) => bail!("server did not exit"),
-    }
-    Ok(())
-}
-
-/// What the client's reader thread tells the run.
-enum Seen {
-    /// Terminals of the active tab, and how many tabs there are.
-    Workspace(Vec<u64>, usize),
-    /// A terminal's size from an update.
-    Size(u64, u16, u16),
-}
-
-/// A temporary folder with no group or other bits, as the runtime base must be (`tempdir` makes 0755).
-fn private_tempdir() -> io::Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir()
-}
-
-/// One server, one client, one workload; returns the in-terminal drain time in
-/// ms and, with `--thread-stats`, what each thread did meanwhile.
-fn one_run(args: &Args) -> anyhow::Result<(f64, Vec<ThreadStat>)> {
-    let runtime = private_tempdir().context("runtime dir")?;
-    let state = tempfile::tempdir().context("state dir")?;
-    let out = state.path().join("drain-times");
-    let dir = runtime_dir_in(runtime.path())?;
-    let sock = socket_path_in(&dir);
-    let listener = listen_at(&sock)?;
-    let work = match &args.workload {
-        Workload::Cat(f) => format!("cat {}", sh_quote(&f.to_string_lossy())),
-        Workload::Cmd(c) => c.clone(),
-        Workload::Idle(_) => unreachable!("idle runs go through idle_main"),
-    };
-    let cmd = format!(
-        "read x; s=$(date +%s%N); {work}; e=$(date +%s%N); echo $s $e >> {}{}",
-        sh_quote(&out.to_string_lossy()),
-        // Keep the shell, and so the reader thread, alive for the snapshot.
-        if args.thread_stats { "; read y" } else { "" }
-    );
-    let mut cfg = server_config(cmd, args.scrollback, state.path());
-    if args.services {
-        services(&mut cfg, &dir, state.path())?;
-    }
-    let (done_tx, done) = mpsc::channel();
-    thread::Builder::new()
-        .name("drainbench-server".into())
-        .spawn(move || {
-            let _ = done_tx.send(run(listener, cfg));
-        })?;
-
-    let client = Client::connect(&sock, args.hz)?;
-    let term = client.wait_terminal()?;
-    client.send(&ClientMsg::Resize {
-        term: TerminalId::from(term),
-        cols: args.cols,
-        rows: args.rows,
-    })?;
-    client.wait_size(term, args.cols, args.rows)?;
-    let before = args.thread_stats.then(snapshot_threads);
-    client.send(&ClientMsg::Input {
-        term: TerminalId::from(term),
-        bytes: b"\n".to_vec(),
-    })?;
-    let ms = wait_times(&out)?;
-    let threads = if let Some(before) = before {
-        let threads = deltas(&before, &snapshot_threads());
-        // Release the shell so it exits.
-        client.send(&ClientMsg::Input {
-            term: TerminalId::from(term),
-            bytes: b"\n".to_vec(),
-        })?;
-        threads
-    } else {
-        Vec::new()
-    };
-
-    // The shell has exited; end whatever is left and wait for the server.
-    let _ = client.send(&ClientMsg::QuitAll);
-    match done.recv_timeout(STEP_TIMEOUT) {
-        Ok(r) => r.context("server")?,
-        Err(_) => bail!("server did not exit"),
-    }
-    Ok((ms, threads))
-}
-
-/// Waits until the shell wrote `s e` (ns) to `out`; returns `e - s` in ms.
-fn wait_times(out: &Path) -> anyhow::Result<f64> {
-    let deadline = Instant::now() + STEP_TIMEOUT;
-    loop {
-        if let Ok(text) = std::fs::read_to_string(out)
-            && text.ends_with('\n')
-        {
-            let mut it = text.split_whitespace().map(str::parse::<u64>);
-            if let (Some(Ok(s)), Some(Ok(e))) = (it.next(), it.next()) {
-                #[allow(clippy::cast_precision_loss)] // ns spans well under 2^52
-                return Ok(e.saturating_sub(s) as f64 / 1e6);
-            }
-            bail!("unexpected timing line {text:?}");
-        }
-        if Instant::now() > deadline {
-            bail!("the workload did not finish within {STEP_TIMEOUT:?}");
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// A protocol client that acknowledges every update at once and reports
-/// workspace views and terminal sizes.
-struct Client {
-    stream: Arc<Stream>,
-    write_lock: Arc<Mutex<()>>,
-    seen: Receiver<Seen>,
-}
-
-struct SharedStream(Arc<Stream>);
-
-impl io::Read for SharedStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&*self.0).read(buf)
-    }
-}
-
-fn send_on(stream: &Stream, lock: &Mutex<()>, msg: &ClientMsg) -> io::Result<()> {
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    write_msg(&mut &*stream, msg)
-}
-
-impl Client {
-    fn connect(sock: &Path, hz: f32) -> anyhow::Result<Self> {
-        let stream = Arc::new(connect_at(sock)?);
-        let write_lock = Arc::new(Mutex::new(()));
-        send_on(
-            &stream,
-            &write_lock,
-            &ClientMsg::Hello {
-                proto: PROTO_VERSION,
-                client_version: "drainbench".into(),
-            },
-        )?;
-        send_on(
-            &stream,
-            &write_lock,
-            &ClientMsg::Attach {
-                to: AttachTo::Default,
-                launch: None,
-                env: Box::default(),
-            },
-        )?;
-        let mut reader = FrameReader::new(SharedStream(Arc::clone(&stream)));
-        match reader.read_msg::<ServerMsg>()? {
-            Some(ServerMsg::Welcome { .. }) => {}
-            other => bail!("expected Welcome, got {other:?}"),
-        }
-        send_on(&stream, &write_lock, &ClientMsg::Pace { refresh_hz: hz })?;
-        let (tx, seen) = mpsc::channel();
-        thread::Builder::new()
-            .name("drainbench-client".into())
-            .spawn({
-                let stream = Arc::clone(&stream);
-                let lock = Arc::clone(&write_lock);
-                move || read_loop(reader, &stream, &lock, &tx)
-            })?;
-        Ok(Self {
-            stream,
-            write_lock,
-            seen,
-        })
-    }
-
-    fn send(&self, msg: &ClientMsg) -> io::Result<()> {
-        send_on(&self.stream, &self.write_lock, msg)
-    }
-
-    fn next(&self, what: &str, deadline: Instant) -> anyhow::Result<Seen> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match self.seen.recv_timeout(left) {
-            Ok(s) => Ok(s),
-            Err(RecvTimeoutError::Timeout) => bail!("timed out waiting for {what}"),
-            Err(RecvTimeoutError::Disconnected) => bail!("server closed while waiting for {what}"),
-        }
-    }
-
-    /// The first terminal of the active tab.
-    fn wait_terminal(&self) -> anyhow::Result<u64> {
-        let deadline = Instant::now() + STEP_TIMEOUT;
-        loop {
-            if let Seen::Workspace(terms, _) = self.next("a terminal", deadline)?
-                && let Some(&t) = terms.first()
-            {
-                return Ok(t);
-            }
-        }
-    }
-
-    /// Waits until the workspace has `n` tabs.
-    fn wait_tabs(&self, n: usize) -> anyhow::Result<()> {
-        let deadline = Instant::now() + STEP_TIMEOUT;
-        loop {
-            if let Seen::Workspace(_, tabs) = self.next("the tabs", deadline)?
-                && tabs >= n
-            {
-                return Ok(());
-            }
-        }
-    }
-
-    /// Waits for an update showing `term` at `cols` x `rows`.
-    fn wait_size(&self, term: u64, cols: u16, rows: u16) -> anyhow::Result<()> {
-        let deadline = Instant::now() + STEP_TIMEOUT;
-        loop {
-            if let Seen::Size(t, c, r) = self.next("the resize", deadline)?
-                && (t, c, r) == (term, cols, rows)
-            {
-                return Ok(());
-            }
-        }
-    }
-}
-
-fn active_terms(ws: &WorkspaceView) -> Vec<u64> {
-    ws.tabs.get(ws.active_tab as usize).map_or_default(|tab| {
-        tab.layout
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                LayoutNode::Leaf(t) => Some(t.0),
-                _ => None,
-            })
-            .collect()
-    })
-}
-
-fn read_loop(
-    mut reader: FrameReader<SharedStream>,
-    stream: &Stream,
-    lock: &Mutex<()>,
-    tx: &Sender<Seen>,
-) {
-    while let Ok(Some(msg)) = reader.read_msg::<ServerMsg>() {
-        let seen = match msg {
-            ServerMsg::TermUpdate(u) => {
-                let done = ClientMsg::FrameDone {
-                    seq: u.seq,
-                    draw_ms: 1.0,
-                };
-                if send_on(stream, lock, &done).is_err() {
-                    return;
-                }
-                Seen::Size(u.term.0, u.cols, u.rows)
-            }
-            ServerMsg::Workspace(w) => Seen::Workspace(active_terms(&w), w.tabs.len()),
-            _ => continue,
-        };
-        // The run may have finished and stopped listening; keep acking anyway.
-        let _ = tx.send(seen);
-    }
 }
 
 #[cfg(test)]
@@ -750,12 +351,12 @@ mod tests {
     fn cmd_and_file_are_exclusive() {
         assert!(args(&["--cmd", "true", "f"]).is_err());
         assert_eq!(
-            args(&["--cmd", "true"]).unwrap().workload,
-            Workload::Cmd("true".into())
+            args(&["--cmd", "true"]).unwrap().mode,
+            Mode::Drain(Workload::Cmd("true".into()))
         );
         assert_eq!(
-            args(&["f"]).unwrap().workload,
-            Workload::Cat(PathBuf::from("f"))
+            args(&["f"]).unwrap().mode,
+            Mode::Drain(Workload::Cat(PathBuf::from("f")))
         );
         assert!(args(&[]).is_err());
     }
@@ -784,8 +385,8 @@ mod tests {
         .unwrap();
         assert!(a.services);
         assert_eq!(
-            a.workload,
-            Workload::Idle(Idle {
+            a.mode,
+            Mode::Idle(Idle {
                 secs: 30,
                 terminals: 4,
                 cwd: Some(PathBuf::from("/work")),
@@ -803,13 +404,13 @@ mod tests {
     fn drain_accepts_services() {
         let a = args(&["--services", "f"]).unwrap();
         assert!(a.services);
-        assert_eq!(a.workload, Workload::Cat(PathBuf::from("f")));
+        assert_eq!(a.mode, Mode::Drain(Workload::Cat(PathBuf::from("f"))));
         let a = args(&["--cmd", "true", "--services"]).unwrap();
         assert!(a.services);
-        assert_eq!(a.workload, Workload::Cmd("true".into()));
+        assert_eq!(a.mode, Mode::Drain(Workload::Cmd("true".into())));
         let a = args(&["--services", "--idle", "5"]).unwrap();
         assert!(a.services);
-        assert!(matches!(a.workload, Workload::Idle(_)));
+        assert!(matches!(a.mode, Mode::Idle(_)));
         assert!(!args(&["f"]).unwrap().services);
         assert!(!args(&["--cmd", "true"]).unwrap().services);
         // --terminals and --cwd still need --idle, with or without --services.
@@ -828,8 +429,8 @@ mod tests {
         let a = args(&["--idle", "10"]).unwrap();
         assert!(!a.services);
         assert_eq!(
-            a.workload,
-            Workload::Idle(Idle {
+            a.mode,
+            Mode::Idle(Idle {
                 secs: 10,
                 terminals: 1,
                 cwd: None,

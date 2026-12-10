@@ -1754,6 +1754,7 @@ dependencies = [
  "jetty-server",
  "jetty-server-app",
  "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
