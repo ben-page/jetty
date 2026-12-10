@@ -678,3 +678,48 @@ fn the_overview_preview_gets_the_platform_bits_and_keypad_multiply() {
         ]
     );
 }
+
+#[test]
+fn a_fast_double_tap_of_keypad_multiply_releases_before_it_presses_again() {
+    // The first release and the second press drain in the frame of the second press's text.
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![text("*")]);
+    tap.push(multiply(KeyAction::Release));
+    tap.push(multiply(KeyAction::Press));
+    app.key_frame(vec![text("*")]);
+    tap.push(multiply(KeyAction::Release));
+    app.key_frame(Vec::new());
+    let release = (KeyKind::Release, KP_MUL, String::new());
+    assert_eq!(
+        keys_to(&app.take_sent(), term(1)),
+        [
+            press(KP_MUL, "*"),
+            release.clone(),
+            press(KP_MUL, "*"),
+            release,
+        ]
+    );
+}
+
+#[test]
+fn two_taps_of_keypad_multiply_in_one_frame_press_and_release_in_turn() {
+    let tap = FakeTap::default();
+    let mut app = ClientApp::with_key_tap(&tap);
+    for _ in 0..2 {
+        tap.push(multiply(KeyAction::Press));
+        tap.push(multiply(KeyAction::Release));
+    }
+    app.key_frame(vec![text("*"), text("*")]);
+    let release = (KeyKind::Release, KP_MUL, String::new());
+    assert_eq!(
+        keys_to(&app.take_sent(), term(1)),
+        [
+            press(KP_MUL, "*"),
+            release.clone(),
+            press(KP_MUL, "*"),
+            release,
+        ]
+    );
+}

@@ -45,6 +45,9 @@ pub(crate) struct TextKeypad {
     pub kind: KeyKind,
     /// Every modifier, from the tap: egui reports none with a `Text`.
     pub mods: KeyMods,
+    /// A press whose key's earlier release is due: that release goes before this press (a fast second tap, its
+    /// release and press drained together), not at the end of the frame.
+    pub release_first: bool,
 }
 
 /// A press record waiting for the egui press (or, for a text-only key, the text) it predicts.
@@ -176,12 +179,26 @@ impl KeyTagger {
 
     /// What `text` is when the key router would send it as bare text (no key press behind it): a press of the
     /// oldest pending text-only record that types it, which is consumed; else, while such a key is held (its press
-    /// matched, its release record not drained before this frame), a repeat; else `None`, and it stays text.
+    /// matched, its release record not drained before this frame), a repeat; else `None`, and it stays text. A
+    /// press takes the key's release still due in this frame, drained before it, as `release_first`.
+    ///
+    /// When a mode takes the `*` text before the router (the search bar, a preedit, menu mode, the Overview's list
+    /// search), its record is not consumed: it stays pending up to the age limit and may tag one later bare
+    /// `Text("*")`. Only Keypad `*` itself, a Compose result or synthetic input make one; a main-row press is never
+    /// tagged, since Shift+8's text pairs with its press.
     pub(crate) fn tag_text(&mut self, text: &str) -> Option<TextKeypad> {
         let types = |k: KeypadKey| keypad_text(k) == Some(text);
         if let Some(i) = self.pending.iter().position(|p| types(p.record.key)) {
             let p = self.pending.remove(i);
             let key = p.record.key;
+            // A release due for the key now was drained before this press: the key went up before it went down.
+            let release_first = match self.releases.iter().position(|&k| k == key) {
+                Some(r) => {
+                    self.releases.remove(r);
+                    true
+                }
+                None => false,
+            };
             if p.released {
                 self.releases.push(key);
             } else {
@@ -202,6 +219,7 @@ impl KeyTagger {
                 key,
                 kind: KeyKind::Press,
                 mods: p.record.mods,
+                release_first,
             });
         }
         // A key released in this frame was still down for the frame's events: they came before its record.
@@ -215,6 +233,7 @@ impl KeyTagger {
             key,
             kind: KeyKind::Repeat,
             mods: self.mods_now.unwrap_or_default(),
+            release_first: false,
         })
     }
 

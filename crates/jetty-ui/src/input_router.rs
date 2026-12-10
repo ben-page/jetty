@@ -193,16 +193,25 @@ impl KeyRouter {
         self.send_waiting(out);
         self.suppress_text = false;
         tagger.take_releases(&mut self.releases);
-        for key in self.releases.drain(..) {
-            let Some(i) = self.held_text.iter().position(|&k| k == key) else {
-                continue;
-            };
-            self.held_text.swap_remove(i);
-            let mut release = KeyEvent::new(KeyCode::Named(keypad_name(key)), KeyKind::Release);
-            // egui reports no event for the key, so every modifier is the tap's.
-            release.mods = tagger.mods_now().map_or(0, KeyMods::bits);
-            out.push(Routed::Key(release));
+        let mods = tagger.mods_now();
+        for i in 0..self.releases.len() {
+            let key = self.releases[i];
+            self.send_text_release(key, mods, out);
         }
+        self.releases.clear();
+    }
+
+    /// Sends a text-only keypad key's release, with the frame's modifiers
+    /// (`mods`), if this router sent its press.
+    fn send_text_release(&mut self, key: KeypadKey, mods: Option<KeyMods>, out: &mut Vec<Routed>) {
+        let Some(i) = self.held_text.iter().position(|&k| k == key) else {
+            return;
+        };
+        self.held_text.swap_remove(i);
+        let mut release = KeyEvent::new(KeyCode::Named(keypad_name(key)), KeyKind::Release);
+        // egui reports no event for the key, so every modifier is the tap's.
+        release.mods = mods.map_or(0, KeyMods::bits);
+        out.push(Routed::Key(release));
     }
 
     /// Forgets the presses sent and not released, so their releases are not
@@ -249,7 +258,12 @@ impl KeyRouter {
         } else if !std::mem::take(&mut self.suppress_text) {
             // Bare text: Keypad `*` when the tagger has its record.
             match tagger.tag_text(text) {
-                Some(keypad) => self.send_text_keypad(keypad, text, out),
+                Some(keypad) => {
+                    if keypad.release_first {
+                        self.send_text_release(keypad.key, tagger.mods_now(), out);
+                    }
+                    self.send_text_keypad(keypad, text, out);
+                }
                 None => out.push(Routed::Text(text.to_owned())),
             }
         }

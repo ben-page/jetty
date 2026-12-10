@@ -373,6 +373,7 @@ fn text_keypad(kind: KeyKind, mods: KeyMods) -> TextKeypad {
         key: KeypadKey::Multiply,
         kind,
         mods,
+        release_first: false,
     }
 }
 
@@ -602,7 +603,39 @@ fn text_only_frames_allocate_nothing_once_warm() {
         }
         out.clear();
         rig.tagger.take_releases(&mut out);
+        // Held: the press matched in one frame, its release drained in a later one.
+        rig.frame(&[multiply(KeyAction::Press, KeyMods::NUM_LOCK)]);
+        rig.tagger.tag_text("*");
+        rig.frame(&[multiply(KeyAction::Release, KeyMods::NUM_LOCK)]);
+        out.clear();
+        rig.tagger.take_releases(&mut out);
+        assert_eq!(out, [KeypadKey::Multiply]);
     }
     assert_eq!(rig.tagger.capacities(), before);
     assert_eq!(out.capacity(), MAX_KEY_RECORDS);
+}
+
+#[test]
+fn a_press_after_its_keys_release_in_one_drain_takes_the_release_first() {
+    let mut rig = Rig::new();
+    rig.frame(&[multiply(KeyAction::Press, KeyMods::NUM_LOCK)]);
+    rig.tagger.tag_text("*");
+    rig.frame(&[
+        multiply(KeyAction::Release, KeyMods::NUM_LOCK),
+        multiply(KeyAction::Press, KeyMods::NUM_LOCK),
+    ]);
+    assert_eq!(
+        rig.tagger.tag_text("*"),
+        Some(TextKeypad {
+            release_first: true,
+            ..text_keypad(KeyKind::Press, KeyMods::NUM_LOCK)
+        })
+    );
+    assert_eq!(rig.releases(), [], "the release went with the press");
+    rig.frame(&[multiply(KeyAction::Release, KeyMods::NUM_LOCK)]);
+    assert_eq!(
+        rig.releases(),
+        [KeypadKey::Multiply],
+        "the second press is held"
+    );
 }
