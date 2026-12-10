@@ -25,14 +25,15 @@ server and the tray log each error.
 Open it with File > Settings..., Ctrl+, or Open Settings in the command palette. Look-related changes preview in this
 window as you make them: colours, fonts, cursor, opacity, tabs, Overview rows and the activity panel. Everything else
 (workspace preferences, keyboard, notifications, tray and server settings) applies at Save. Save writes the file and
-every window follows. While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows
-(or a window and the tray) saving at once both land; the file stays afterwards and is safe to leave in place. Cancel or
-Escape puts this window back; with edits made, it asks "Discard changes?" first.
+every window follows. Cancel or Escape puts this window back; with edits made, it asks "Discard changes?" first.
+
+While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows (or a window and the
+tray) saving at once both land; the file stays afterwards and is safe to leave in place.
 
 A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
 
 The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
-When the file has errors, a banner at the top of the dialog lists every one until a reload has none. Save still works
+When the file has errors, a banner at the top of the dialog lists the first ten, then "and N more", until a reload has none. Save still works
 beside an error elsewhere in the file, and that text is kept as it is. It is refused only when the file is not TOML,
 or when a table (or top-level setting) that the Save changes still has an error afterwards: fix that one in the file.
 

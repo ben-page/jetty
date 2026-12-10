@@ -208,20 +208,36 @@ fn apply(doc: &mut DocumentMut, edit: &SettingEdit) -> Result<(), String> {
 pub(crate) const COMMENTED: &str =
     "# mine\nscrollback_lines = 5000 # lines\n\n[font]\nfamily = \"Fira Code\" # good\n";
 
+/// Helpers the writer's tests and this module's tests share.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::Path;
+
+    use super::*;
+
+    pub(crate) fn scroll() -> SettingChange {
+        SettingChange::TabStyle(TabStyle::Scroll)
+    }
+
+    pub(crate) fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
+        SettingEdit { key, value }
+    }
+
+    /// The settings `text` loads to; it must have no error.
+    pub(crate) fn loaded(text: &str) -> Settings {
+        let l = parse(Path::new("config.toml"), text, &Settings::default());
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        l.settings
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
+    use super::test_support::{edit, loaded, scroll};
     use super::*;
     use crate::schema::settings::PanelSide;
-
-    fn scroll() -> SettingChange {
-        SettingChange::TabStyle(TabStyle::Scroll)
-    }
-
-    fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
-        SettingEdit { key, value }
-    }
 
     /// `edits` applied to `text`; the edit must be accepted.
     fn done(text: &str, edits: &[SettingEdit]) -> String {
@@ -238,11 +254,10 @@ mod tests {
         edit_text(Path::new("config.toml"), text, edits).unwrap_err()
     }
 
-    /// The settings `text` loads to; it must have no error.
-    fn loaded(text: &str) -> Settings {
+    /// The text of the first error `text` has.
+    fn first_error(text: &str) -> String {
         let l = parse(Path::new("config.toml"), text, &Settings::default());
-        assert!(l.errors.is_empty(), "{:?}", l.errors);
-        l.settings
+        l.errors[0].to_string()
     }
 
     #[test]
@@ -322,10 +337,20 @@ mod tests {
         assert!(err.to_string().contains("font.size_px"), "{err}");
     }
 
-    /// The text of the first error `text` has.
-    fn first_error(text: &str) -> String {
-        let l = parse(Path::new("config.toml"), text, &Settings::default());
-        l.errors[0].to_string()
+    #[test]
+    fn the_first_error_in_file_order_is_the_one_returned() {
+        // Both touched keys fail afterwards; the batch lists the later one
+        // first, so the order is the file's, not the batch's.
+        let text = "scrollback_lines = 10\n[font]\nsize_px = 14.0\n";
+        let err = refused(
+            text,
+            &[
+                edit("font.size_px", Some(SettingValue::Float(999.0))),
+                edit("scrollback_lines", Some(SettingValue::Int(2_000_000))),
+            ],
+        );
+        assert_eq!(err.key(), Some("scrollback_lines"), "{err:?}");
+        assert!(err.to_string().starts_with("config.toml:1:"), "{err}");
     }
 
     #[test]

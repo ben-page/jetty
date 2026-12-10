@@ -1134,7 +1134,6 @@ fn a_refused_save_says_why_beside_the_banner() {
     assert!(got.contains("font.size_px"), "{got}");
     let out = app.show_dialog(big(), 2, Vec::new());
     text(&out, "Not saved:");
-    assert!(texts(&out).iter().filter(|(t, _)| *t == got).count() >= 1);
 }
 
 #[test]

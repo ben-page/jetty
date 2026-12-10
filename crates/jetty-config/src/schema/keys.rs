@@ -697,23 +697,37 @@ mod tests {
 
     #[test]
     fn every_named_key_is_classified() {
-        for k in NAMED_KEYS {
-            let bare = takes_typing(&chord(false, false, false, k));
-            let shifted = takes_typing(&chord(false, true, false, k));
-            let nav = matches!(
-                *k,
-                "pageup"
-                    | "pagedown"
-                    | "home"
-                    | "end"
-                    | "insert"
-                    | "left"
-                    | "right"
-                    | "up"
-                    | "down"
+        // (key, whether Shift+key types or edits text); bare, every key does.
+        const EXPECTED: &[(&str, bool)] = &[
+            ("plus", true),
+            ("minus", true),
+            ("comma", true),
+            ("equals", true),
+            ("tab", true),
+            ("pageup", false),
+            ("pagedown", false),
+            ("home", false),
+            ("end", false),
+            ("insert", false),
+            ("delete", true),
+            ("left", false),
+            ("right", false),
+            ("up", false),
+            ("down", false),
+            ("space", true),
+            ("enter", true),
+            ("escape", true),
+            ("backspace", true),
+        ];
+        let listed: Vec<&str> = EXPECTED.iter().map(|(k, _)| *k).collect();
+        assert_eq!(listed, NAMED_KEYS, "a new named key needs a row here");
+        for (k, shifted_types) in EXPECTED {
+            assert!(takes_typing(&chord(false, false, false, k)), "bare {k}");
+            assert_eq!(
+                takes_typing(&chord(false, true, false, k)),
+                *shifted_types,
+                "shift+{k}"
             );
-            assert!(bare, "bare {k}");
-            assert_eq!(shifted, !nav, "shift+{k}");
             assert!(!takes_typing(&chord(true, false, false, k)), "ctrl+{k}");
             assert!(!takes_typing(&chord(false, false, true, k)), "alt+{k}");
         }
@@ -743,6 +757,10 @@ mod tests {
 
     #[test]
     fn every_binding_problem_is_reported() {
+        // Relies on two default chords: `new_tab` is Ctrl+Shift+T and
+        // `new_window` is Ctrl+Shift+N, so `new_tab = "ctrl+shift+n"` clashes
+        // with `new_window`; `paste` is Ctrl+Shift+V, so `copy = "ctrl+shift+v"`
+        // clashes with it.
         let o = ov(&[
             ("bogus", "ctrl+shift+k"),
             ("close_pane", "ctrl+shift+bogus"),
@@ -765,6 +783,19 @@ mod tests {
         let p = binding_problems(&o);
         assert_eq!(p.len(), 3, "{p:?}");
         assert!(bindings(&o).is_err());
+    }
+
+    #[test]
+    fn a_failed_override_keeps_its_default_chord() {
+        // Pins today's behaviour, noise included: `new_tab = "ctrl+"` fails
+        // and `new_tab` keeps its default Ctrl+Shift+T, so `copy` on that
+        // chord also reports a clash, naming `new_tab`, though the file never
+        // gave `new_tab` that chord.
+        let p = binding_problems(&ov(&[("new_tab", "ctrl+"), ("copy", "ctrl+shift+t")]));
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(p[0].action, "new_tab");
+        assert_eq!(p[1].action, "copy");
+        assert!(p[1].message.contains("new_tab"), "{p:?}");
     }
 
     #[test]

@@ -244,7 +244,8 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::schema::{COMMENTED, SettingValue, Settings, TabStyle, parse};
+    use crate::schema::test_support::{edit, loaded, scroll};
+    use crate::schema::{COMMENTED, SettingValue};
 
     fn file(dir: &tempfile::TempDir, text: &str) -> PathBuf {
         let p = dir.path().join("config.toml");
@@ -265,19 +266,14 @@ mod tests {
     /// What a write leaves beside `config.toml`: the file and its lock.
     const LEFT: [&str; 2] = [".config.toml.jetty-lock", "config.toml"];
 
-    fn scroll() -> SettingChange {
-        SettingChange::TabStyle(TabStyle::Scroll)
-    }
-
-    fn edit(key: &'static str, value: Option<SettingValue>) -> SettingEdit {
-        SettingEdit { key, value }
-    }
-
-    /// The settings `text` loads to; it must have no error.
-    fn loaded(text: &str) -> Settings {
-        let l = parse(Path::new("config.toml"), text, &Settings::default());
-        assert!(l.errors.is_empty(), "{:?}", l.errors);
-        l.settings
+    #[test]
+    fn the_write_settings_doc_states_the_constants() {
+        // The doc says "2 s" and "three times"; these fail when a constant
+        // changes without it.
+        let doc = include_str!("write.rs");
+        assert!(doc.contains(&format!("bounded by {} s", LOCK_WAIT.as_secs())));
+        assert_eq!(ATTEMPTS, 3, "the doc says \"up to three times\"");
+        assert!(doc.contains("up to three times"));
     }
 
     #[test]

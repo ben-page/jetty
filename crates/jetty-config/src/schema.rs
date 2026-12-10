@@ -16,6 +16,8 @@ mod settings;
 pub use catalogue::{Applies, Category, Entry, Kind, entries, entry};
 #[cfg(test)]
 pub(crate) use edit::COMMENTED;
+#[cfg(test)]
+pub(crate) use edit::test_support;
 pub use edit::{SettingChange, SettingEdit, SettingValue, edit_text};
 pub use keys::{Action, Chord, bindings, default_bindings, parse_chord};
 pub use notifications::{NotificationSettings, NotifyWhen, TraySettings};
