@@ -1,4 +1,4 @@
-//! The hook socket: `jetty-server hook` sends one line per hook event (D3).
+//! The hook socket: `jetty-server hook <adapter-id>` sends one line per hook event (ADR-0019).
 //!
 //! One accept thread; each connection gets a short thread of its own that checks the peer's user
 //! and reads one line of at most [`MAX_LINE`] bytes within the configured line timeout (standards §1.5), so a
@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
+use jetty_core::agent::AdapterId;
 use jetty_core::ids::TerminalId;
 use jetty_platform::{
     Listener, Stream, accept, listen_at, peer_is_us, set_read_timeout, shutdown_listener,
@@ -138,8 +139,12 @@ fn serve(stream: &Stream, host: &Sender<HostMsg>, line_timeout: Duration) {
         tracing::debug!("hook connection dropped: no line within the limits");
         return;
     };
-    if let Some((terminal, json)) = parse_line(&line) {
-        let _ = host.send(HostMsg::Hook { terminal, json });
+    if let Some((terminal, adapter, json)) = parse_line(&line) {
+        let _ = host.send(HostMsg::Hook {
+            terminal,
+            adapter,
+            json,
+        });
     } else {
         tracing::debug!("malformed hook line ignored");
     }
@@ -178,12 +183,22 @@ fn read_line(stream: &Stream, timeout: Duration) -> Option<Vec<u8>> {
     }
 }
 
-/// `{"terminal":<u64>,"event":{…}}` as the terminal and the event's JSON.
-fn parse_line(line: &[u8]) -> Option<(TerminalId, Vec<u8>)> {
+/// `{"terminal":<u64>,"adapter":"<id>","event":{…}}` as the terminal, the adapter and the
+/// event's JSON. A line with no `adapter` names none (the bare `hook` of a global hook written
+/// before hook commands named their adapter); one whose `adapter` is not a valid id is refused.
+fn parse_line(line: &[u8]) -> Option<(TerminalId, Option<AdapterId>, Vec<u8>)> {
     let v: Value = serde_json::from_slice(line).ok()?;
     let terminal = v.get("terminal")?.as_u64()?;
+    let adapter = match v.get("adapter") {
+        None => None,
+        Some(a) => Some(AdapterId::new(a.as_str()?).ok()?),
+    };
     let event = v.get("event").filter(|e| e.is_object())?;
-    Some((TerminalId::from(terminal), serde_json::to_vec(event).ok()?))
+    Some((
+        TerminalId::from(terminal),
+        adapter,
+        serde_json::to_vec(event).ok()?,
+    ))
 }
 
 #[cfg(test)]
@@ -192,9 +207,10 @@ mod tests {
 
     #[test]
     fn parse_line_takes_terminal_and_event_object() {
-        let (t, json) =
+        let (t, adapter, json) =
             parse_line(br#"{"terminal":7,"event":{"hook_event_name":"Stop"}}"#).unwrap();
         assert_eq!(t, TerminalId::from(7));
+        assert_eq!(adapter, None, "a line without an id names no adapter");
         assert_eq!(json, br#"{"hook_event_name":"Stop"}"#);
         for bad in [
             &br#"{"terminal":"7","event":{}}"#[..],
@@ -203,6 +219,30 @@ mod tests {
             br#"{"terminal":7}"#,
             b"[]",
             b"not json",
+        ] {
+            assert_eq!(parse_line(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn parse_line_takes_the_adapter_id_and_drops_a_bad_one() {
+        let (t, adapter, json) =
+            parse_line(br#"{"terminal":7,"adapter":"claude-code","event":{"a":1}}"#).unwrap();
+        assert_eq!(t, TerminalId::from(7));
+        assert_eq!(adapter, Some(AdapterId::new("claude-code").unwrap()));
+        assert_eq!(json, br#"{"a":1}"#);
+        let long = format!(
+            r#"{{"terminal":7,"adapter":"{}","event":{{}}}}"#,
+            "a".repeat(65)
+        );
+        for bad in [
+            &br#"{"terminal":7,"adapter":7,"event":{}}"#[..],
+            br#"{"terminal":7,"adapter":null,"event":{}}"#,
+            br#"{"terminal":7,"adapter":["claude-code"],"event":{}}"#,
+            br#"{"terminal":7,"adapter":"","event":{}}"#,
+            br#"{"terminal":7,"adapter":"Claude","event":{}}"#,
+            br#"{"terminal":7,"adapter":"a b","event":{}}"#,
+            long.as_bytes(),
         ] {
             assert_eq!(parse_line(bad), None, "{}", String::from_utf8_lossy(bad));
         }

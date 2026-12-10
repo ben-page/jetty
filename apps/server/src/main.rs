@@ -18,16 +18,20 @@
 //! one `info` line on target `jetty_latency` per key (see
 //! `scripts/latency-split.sh`). That target reaches the log only then.
 //!
-//! `jetty-server hook` is the agent hook client (D3): Claude Code runs it for
-//! each hook event with the event's JSON on stdin. It sends one reduced line to
-//! the hook socket named by `JETTY_HOOK_SOCKET` for the terminal named by
-//! `JETTY_TERMINAL_ID`, never starts a server, and always exits 0.
+//! `jetty-server hook <adapter-id>` is the agent hook client (ADR-0019): an
+//! agent runs it for each hook event with the event's JSON on stdin. The named
+//! adapter reduces the event, and the client sends it as one line to the hook
+//! socket named by `JETTY_HOOK_SOCKET` for the terminal named by
+//! `JETTY_TERMINAL_ID`. A bare `hook` (global hooks written before hook
+//! commands named their adapter) means Claude Code. It never starts a server,
+//! prints nothing and always exits 0.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -36,12 +40,11 @@ use std::time::Duration;
 use anyhow::Context;
 use jetty_agents::{
     AgentHost, AgentService, AgentsError, ClaudeCodeAdapter, ClaudeConfig, GenericAdapter,
-    reduce_hook_payload,
 };
 use jetty_config::StatusSettings;
 use jetty_context::{GitProvider, HostConfig, HostSpawner};
 use jetty_core::StatusThresholds;
-use jetty_core::agent::AgentAdapter;
+use jetty_core::agent::{AdapterId, AgentAdapter, MAX_HOOK_PAYLOAD};
 use jetty_persist::{JsonConsentStore, JsonSessionStore};
 use jetty_platform::{
     PlatformError, config_path, connect_at, create_private_dir_all, listen_at, lock_server,
@@ -56,13 +59,13 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
-const USAGE: &str = "usage: jetty-server [--foreground | hook]";
+const USAGE: &str = "usage: jetty-server [--foreground | hook [<adapter-id>]]";
 /// How long a re-run waits for the reopened shell's first prompt.
 const RERUN_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The hook socket's file name in the runtime directory.
 const HOOK_SOCKET: &str = "hooks.sock";
 /// Most bytes of a hook payload read from stdin.
-const HOOK_STDIN_MAX: u64 = 16 * 1024 * 1024;
+const HOOK_STDIN_MAX: u64 = MAX_HOOK_PAYLOAD as u64;
 /// The longest line the hook socket accepts, newline excluded.
 const HOOK_LINE_MAX: usize = 64 * 1024;
 /// The hook client gives up after this long in total.
@@ -113,11 +116,17 @@ fn main() -> anyhow::Result<ExitCode> {
     match args.as_slice() {
         [] => daemonize().map(|()| ExitCode::SUCCESS),
         [flag] if flag == "--foreground" => serve().map(|()| ExitCode::SUCCESS),
-        [cmd] if cmd == "hook" => Ok(hook_client(
-            std::io::stdin(),
-            std::env::var_os("JETTY_TERMINAL_ID"),
-            std::env::var_os("JETTY_HOOK_SOCKET"),
-        )),
+        [cmd, adapter @ ..] if cmd == "hook" && adapter.len() <= 1 => {
+            // The client prints nothing, not even an adapter's panic.
+            std::panic::set_hook(Box::new(|_| {}));
+            Ok(hook_client(
+                std::io::stdin(),
+                adapter.first().map(String::as_str),
+                agent_adapters(),
+                std::env::var_os("JETTY_TERMINAL_ID"),
+                std::env::var_os("JETTY_HOOK_SOCKET"),
+            ))
+        }
         _ => {
             eprintln!("{USAGE}");
             Ok(ExitCode::from(2))
@@ -125,14 +134,24 @@ fn main() -> anyhow::Result<ExitCode> {
     }
 }
 
-/// `jetty-server hook`: reads a hook payload from `stdin` (at most 16 MiB),
-/// reduces it, and sends `{"terminal":<id>,"event":{…}}` as one line to the
-/// hook socket after checking the server runs as this user. Runs before
-/// tracing is set up and prints nothing. Always exits 0, so a hook can never
-/// fail Claude: missing variables, a bad payload, no server, or more than
-/// [`HOOK_TIMEOUT`] in total all end it silently.
+/// The adapter a bare `jetty-server hook` is for: the global hooks Jetty wrote
+/// before hook commands named their adapter were Claude Code's.
+fn bare_hook_adapter() -> AdapterId {
+    AdapterId::claude_code()
+}
+
+/// `jetty-server hook [<adapter-id>]`: reads a hook payload from `stdin` (at
+/// most 16 MiB), has the adapter named `adapter` among `adapters` reduce it,
+/// and sends `{"terminal":<id>,"adapter":"<adapter-id>","event":{…}}` as one
+/// line to the hook socket after checking the server runs as this user. Runs
+/// before tracing is set up and prints nothing. Always exits 0, so a hook can
+/// never fail its agent: missing variables, an unknown or invalid adapter id, a
+/// bad payload, a panicking adapter, no server, or more than [`HOOK_TIMEOUT`]
+/// in total all end it silently.
 fn hook_client(
     stdin: impl Read + Send + 'static,
+    adapter: Option<&str>,
+    adapters: Vec<Arc<dyn AgentAdapter>>,
     terminal: Option<OsString>,
     socket: Option<OsString>,
 ) -> ExitCode {
@@ -142,11 +161,14 @@ fn hook_client(
     let Some(terminal) = terminal.to_str().and_then(|t| t.parse::<u64>().ok()) else {
         return ExitCode::SUCCESS;
     };
+    let Ok(id) = adapter.map_or_else(|| Ok(bare_hook_adapter()), AdapterId::new) else {
+        return ExitCode::SUCCESS;
+    };
     let (done_tx, done) = crossbeam_channel::bounded(1);
     let worker = std::thread::Builder::new()
         .name("hook".to_owned())
         .spawn(move || {
-            send_hook(stdin, terminal, Path::new(&socket));
+            send_hook(stdin, &adapters, &id, terminal, Path::new(&socket));
             let _ = done_tx.send(());
         });
     if worker.is_ok() {
@@ -157,7 +179,13 @@ fn hook_client(
 }
 
 /// The hook client's work; `None` wherever it gives up.
-fn send_hook(stdin: impl Read, terminal: u64, socket: &Path) -> Option<()> {
+fn send_hook(
+    stdin: impl Read,
+    adapters: &[Arc<dyn AgentAdapter>],
+    id: &AdapterId,
+    terminal: u64,
+    socket: &Path,
+) -> Option<()> {
     let mut payload = Vec::new();
     stdin
         .take(HOOK_STDIN_MAX + 1)
@@ -166,8 +194,13 @@ fn send_hook(stdin: impl Read, terminal: u64, socket: &Path) -> Option<()> {
     if payload.len() as u64 > HOOK_STDIN_MAX {
         return None;
     }
-    let event = reduce_hook_payload(&payload)?;
-    let mut line = format!("{{\"terminal\":{terminal},\"event\":").into_bytes();
+    let event = reduce_hook(adapters, id, &payload)?;
+    if event.contains(&b'\n') {
+        return None;
+    }
+    // An adapter id is `[a-z0-9_-]`: nothing in it needs escaping in JSON.
+    let mut line =
+        format!("{{\"terminal\":{terminal},\"adapter\":\"{id}\",\"event\":").into_bytes();
     line.extend_from_slice(&event);
     line.extend_from_slice(b"}\n");
     if line.len() > HOOK_LINE_MAX + 1 {
@@ -180,12 +213,19 @@ fn send_hook(stdin: impl Read, terminal: u64, socket: &Path) -> Option<()> {
     (&stream).write_all(&line).ok()
 }
 
-/// Claude Code's config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
-fn claude_config_dir() -> Option<PathBuf> {
-    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    set("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".claude")))
+/// What the adapter `id` among `adapters` makes of a hook `payload`; `None`
+/// for an unknown adapter, one with no integration, or one that panics.
+fn reduce_hook(
+    adapters: &[Arc<dyn AgentAdapter>],
+    id: &AdapterId,
+    payload: &[u8],
+) -> Option<Vec<u8>> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let adapter = adapters.iter().find(|a| a.id() == *id)?;
+        adapter.integration()?.reduce_hook(payload)
+    }))
+    .ok()
+    .flatten()
 }
 
 /// What Linux appends to `/proc/self/exe` once the running executable was
@@ -204,32 +244,46 @@ fn hook_exe(exe: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     }
 }
 
-/// Starts the agent host with the Claude Code and generic adapters, the
-/// consent store in `state`, the hook socket in `runtime`, and `events` as
-/// its sink (bound to the router when the server starts). Returns the
-/// service and the hook socket's path for the terminals' environment; with
-/// no host (logged: terminals then run without agent features) the service
-/// does nothing and there is no hook socket.
+/// The hook client's command line before the adapter id: this executable by
+/// absolute path (ADR-0019), then `hook`. Empty, so no hooks, when the
+/// executable is gone or its path is not UTF-8.
+fn hook_command() -> Vec<String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| hook_exe(&p, Path::exists))
+        .and_then(|p| p.to_str().map(|s| vec![s.to_owned(), "hook".to_owned()]))
+        .unwrap_or_default()
+}
+
+/// Every adapter the server registers: Claude Code when its config folder is
+/// known (`claude`), then the generic adapter. The agent host and the hook
+/// client both take this list, so a hook names only an adapter the host runs.
+fn registered_adapters(claude: Option<ClaudeConfig>) -> Vec<Arc<dyn AgentAdapter>> {
+    let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
+    if let Some(config) = claude {
+        adapters.push(Arc::new(ClaudeCodeAdapter::new(config)));
+    }
+    adapters.push(Arc::new(GenericAdapter::new()));
+    adapters
+}
+
+/// [`registered_adapters`] from this process's environment.
+fn agent_adapters() -> Vec<Arc<dyn AgentAdapter>> {
+    registered_adapters(ClaudeConfig::from_env(hook_command()))
+}
+
+/// Starts the agent host with the [`agent_adapters`], the consent store in
+/// `state`, the hook socket in `runtime`, and `events` as its sink (bound to
+/// the router when the server starts). Returns the service and the hook
+/// socket's path for the terminals' environment; with no host (logged:
+/// terminals then run without agent features) the service does nothing and
+/// there is no hook socket.
 fn start_agents(
     runtime: &Path,
     state: &Path,
     events: &AgentEvents,
 ) -> (Arc<dyn AgentService>, Option<String>) {
-    let mut adapters: Vec<Arc<dyn AgentAdapter>> = Vec::new();
-    if let Some(config_dir) = claude_config_dir() {
-        // The global hook runs this executable by absolute path (D12); a
-        // non-UTF-8 path leaves Claude Code without hooks.
-        let hook_command = std::env::current_exe()
-            .ok()
-            .and_then(|p| hook_exe(&p, Path::exists))
-            .and_then(|p| p.to_str().map(|s| vec![s.to_owned(), "hook".to_owned()]))
-            .unwrap_or_default();
-        adapters.push(Arc::new(ClaudeCodeAdapter::new(ClaudeConfig {
-            config_dir,
-            hook_command,
-        })));
-    }
-    adapters.push(Arc::new(GenericAdapter::new()));
+    let adapters = agent_adapters();
     let start = |socket| {
         AgentHost::start(
             adapters.clone(),
@@ -533,6 +587,7 @@ fn serve() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jetty_core::agent::AgentIntegration;
     use std::io::{BufRead, BufReader, Cursor};
     use std::time::Instant;
 
@@ -664,11 +719,123 @@ mod tests {
         assert_eq!(socket.as_deref(), good.to_str());
     }
 
+    /// The adapters the server registers, with a Claude config folder that need not exist.
+    fn registered() -> Vec<Arc<dyn AgentAdapter>> {
+        registered_adapters(Some(ClaudeConfig {
+            config_dir: PathBuf::from("/no/such/.claude"),
+            hook_command: vec!["/opt/jetty/jetty-server".into(), "hook".into()],
+        }))
+    }
+
+    /// Runs the hook client for `adapter` (none: a bare `hook`) over `adapters`, as terminal 5.
+    fn hook(
+        adapters: Vec<Arc<dyn AgentAdapter>>,
+        adapter: Option<&str>,
+        stdin: &str,
+        socket: &Path,
+    ) -> ExitCode {
+        hook_client(
+            Cursor::new(stdin.as_bytes().to_vec()),
+            adapter,
+            adapters,
+            Some("5".into()),
+            Some(socket.as_os_str().to_owned()),
+        )
+    }
+
+    /// The next line the hook socket receives.
+    fn next_line(listener: &jetty_platform::Listener) -> String {
+        let stream = jetty_platform::accept(listener).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        line
+    }
+
+    /// Asserts the hook client sent nothing before this: a bare hook sent now is the next line.
+    fn assert_sent_nothing(listener: &jetty_platform::Listener, socket: &Path) {
+        assert_eq!(hook(registered(), None, PAYLOAD, socket), ExitCode::SUCCESS);
+        assert_eq!(
+            next_line(listener),
+            REDUCED_LINE,
+            "an earlier line was sent"
+        );
+    }
+
+    const REDUCED_LINE: &str = "{\"terminal\":5,\"adapter\":\"claude-code\",\"event\":{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\"}}\n";
+
+    /// A test adapter whose integration reduces every hook to `{"by":"<id>"}`, or panics.
+    struct Named {
+        id: &'static str,
+        panics: bool,
+    }
+
+    struct Silent;
+
+    impl jetty_core::agent::AgentMonitor for Silent {
+        fn handle(
+            &mut self,
+            _: jetty_core::agent::AgentInput,
+        ) -> Vec<jetty_core::agent::AgentOutput> {
+            Vec::new()
+        }
+    }
+
+    impl AgentAdapter for Named {
+        fn id(&self) -> AdapterId {
+            AdapterId::new(self.id).unwrap()
+        }
+        fn display_name(&self) -> String {
+            self.id.to_owned()
+        }
+        fn detect(&self, _: &jetty_core::agent::DetectContext) -> jetty_core::agent::Detection {
+            jetty_core::agent::Detection::No
+        }
+        fn monitor(
+            &self,
+            _: jetty_core::agent::MonitorContext,
+        ) -> (
+            Box<dyn jetty_core::agent::AgentMonitor>,
+            Vec<jetty_core::agent::AgentOutput>,
+        ) {
+            (Box::new(Silent), Vec::new())
+        }
+        fn integration(&self) -> Option<&dyn AgentIntegration> {
+            Some(self)
+        }
+    }
+
+    impl AgentIntegration for Named {
+        fn global_integration(&self) -> Option<jetty_core::agent::GlobalIntegration> {
+            None
+        }
+        fn integration_present(&self, _: Option<&[u8]>) -> bool {
+            false
+        }
+        fn apply_integration(
+            &self,
+            _: Option<&[u8]>,
+        ) -> Result<Vec<u8>, jetty_core::agent::IntegrationError> {
+            Err(jetty_core::agent::IntegrationError::Unsupported(
+                "test".into(),
+            ))
+        }
+        fn reduce_hook(&self, _: &[u8]) -> Option<Vec<u8>> {
+            assert!(!self.panics, "a panicking reduce_hook");
+            Some(format!("{{\"by\":\"{}\"}}", self.id).into_bytes())
+        }
+    }
+
     #[test]
     fn hook_client_exits_zero_without_env() {
         let started = Instant::now();
         assert_eq!(
-            hook_client(Cursor::new(PAYLOAD.as_bytes().to_vec()), None, None),
+            hook_client(
+                Cursor::new(PAYLOAD.as_bytes().to_vec()),
+                None,
+                registered(),
+                None,
+                None
+            ),
             ExitCode::SUCCESS
         );
         let dir = tempfile::tempdir().unwrap();
@@ -683,6 +850,8 @@ mod tests {
             assert_eq!(
                 hook_client(
                     Cursor::new(stdin.as_bytes().to_vec()),
+                    None,
+                    registered(),
                     terminal.map(Into::into),
                     socket
                 ),
@@ -698,20 +867,127 @@ mod tests {
         let path = dir.path().join("hooks.sock");
         let listener = listen_at(&path).unwrap();
         assert_eq!(
-            hook_client(
-                Cursor::new(PAYLOAD.as_bytes().to_vec()),
-                Some("5".into()),
-                Some(path.clone().into_os_string())
-            ),
+            hook(registered(), Some("claude-code"), PAYLOAD, &path),
             ExitCode::SUCCESS
         );
-        let stream = jetty_platform::accept(&listener).unwrap();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert_eq!(next_line(&listener), REDUCED_LINE);
+    }
+
+    /// The line names the adapter the argument names, and carries that adapter's reduction.
+    #[test]
+    fn hook_client_sends_the_adapter_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        let mut adapters = registered();
+        adapters.push(Arc::new(Named {
+            id: "other",
+            panics: false,
+        }));
         assert_eq!(
-            line,
-            "{\"terminal\":5,\"event\":{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\"}}\n"
+            hook(adapters, Some("other"), PAYLOAD, &path),
+            ExitCode::SUCCESS
         );
+        assert_eq!(
+            next_line(&listener),
+            "{\"terminal\":5,\"adapter\":\"other\",\"event\":{\"by\":\"other\"}}\n"
+        );
+    }
+
+    /// A global hook installed before hook commands named their adapter runs a bare `hook`.
+    #[test]
+    fn bare_hook_means_claude_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        assert_eq!(hook(registered(), None, PAYLOAD, &path), ExitCode::SUCCESS);
+        assert_eq!(next_line(&listener), REDUCED_LINE);
+    }
+
+    #[test]
+    fn hook_for_an_unknown_adapter_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        // Unknown; not a valid id; registered but with no integration (no hooks to reduce).
+        for id in ["nobody", "Claude", "", "a b", "generic"] {
+            assert_eq!(
+                hook(registered(), Some(id), PAYLOAD, &path),
+                ExitCode::SUCCESS,
+                "{id:?}"
+            );
+        }
+        assert_sent_nothing(&listener, &path);
+    }
+
+    #[test]
+    fn hook_client_survives_a_panicking_adapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(Named {
+            id: "panicky",
+            panics: true,
+        })];
+        assert_eq!(
+            hook(adapters, Some("panicky"), PAYLOAD, &path),
+            ExitCode::SUCCESS
+        );
+        assert_sent_nothing(&listener, &path);
+    }
+
+    /// The id is part of the line's size: an event that would fit only without it is dropped
+    /// whole, never cut.
+    #[test]
+    fn an_event_that_fits_only_without_the_id_is_dropped_whole() {
+        // The JSON text of `n` U+0001 characters: each is escaped again, to 6 bytes, when
+        // reduced.
+        let ctrl = |n: usize| "\\u0001".repeat(n);
+        let payload = |pad: usize| {
+            format!(
+                r#"{{"hook_event_name":"Stop","cwd":"{c}","source":"{c}","reason":"{c}","tool_name":"{c}","notification_type":"{c}","message":"{m}","session_id":"{p}"}}"#,
+                c = ctrl(2048),
+                m = ctrl(500),
+                p = "a".repeat(pad),
+            )
+        };
+        let adapters = registered();
+        let claude = adapters
+            .iter()
+            .find(|a| a.id() == AdapterId::claude_code())
+            .unwrap();
+        let reduced = |pad: usize| {
+            claude
+                .integration()
+                .unwrap()
+                .reduce_hook(payload(pad).as_bytes())
+                .unwrap()
+                .len()
+        };
+        // The event that makes the line without the id exactly the longest the socket takes.
+        let fits_without_id = HOOK_LINE_MAX + 1 - "{\"terminal\":5,\"event\":".len() - "}\n".len();
+        let pad = fits_without_id - reduced(0);
+        assert!(pad <= 2048, "{pad}");
+        assert_eq!(reduced(pad), fits_without_id);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.sock");
+        let listener = listen_at(&path).unwrap();
+        assert_eq!(
+            hook(registered(), None, &payload(pad), &path),
+            ExitCode::SUCCESS
+        );
+        assert_sent_nothing(&listener, &path);
+        // One byte less and it fits with the id.
+        let shorter = HOOK_LINE_MAX + 1
+            - "{\"terminal\":5,\"adapter\":\"claude-code\",\"event\":".len()
+            - "}\n".len();
+        let pad = shorter - reduced(0);
+        assert_eq!(
+            hook(registered(), None, &payload(pad), &path),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(next_line(&listener).len(), HOOK_LINE_MAX + 1);
     }
 
     /// Stdin that never ends.
@@ -732,7 +1008,13 @@ mod tests {
         let (_keep, rx) = crossbeam_channel::bounded(0);
         let started = Instant::now();
         assert_eq!(
-            hook_client(Endless(rx), Some("5".into()), Some(path.into_os_string())),
+            hook_client(
+                Endless(rx),
+                None,
+                registered(),
+                Some("5".into()),
+                Some(path.into_os_string())
+            ),
             ExitCode::SUCCESS
         );
         let took = started.elapsed();

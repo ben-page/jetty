@@ -282,9 +282,9 @@ fn cut(s: &str, max: usize) -> String {
 ///
 /// Keeps the [`KEPT_FIELDS`] that are strings, the first line of `error` and
 /// `tool_input.command`, each cut to 2048 characters. Everything else (notably `tool_response`,
-/// which holds a command's whole output) is dropped. The hook client (`jetty-server hook`) sends
-/// the result.
-pub fn reduce_hook_payload(json: &[u8]) -> Option<Vec<u8>> {
+/// which holds a command's whole output) is dropped. The result is compact (no line break): the
+/// adapter's `reduce_hook`, which the hook client sends.
+pub(crate) fn reduce_hook_payload(json: &[u8]) -> Option<Vec<u8>> {
     let v: Value = serde_json::from_slice(json).ok()?;
     let obj = v.as_object()?;
     let mut out = Map::new();
@@ -347,6 +347,8 @@ pub(crate) fn parse_hook(json: &[u8]) -> Option<HookPayload> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::{ClaudeCodeAdapter, ClaudeConfig};
+    use jetty_core::agent::AgentIntegration;
     use serde_json::Value;
 
     fn cmd() -> Vec<String> {
@@ -409,6 +411,16 @@ mod tests {
         let echo = vec!["/bin/echo".to_owned(), "hook".to_owned()];
         assert_eq!(run(&echo, Some("/s")), (Some(0), "hook\n".to_owned()));
         assert_eq!(run(&echo, None), (Some(0), String::new()));
+        // The adapter id reaches the client as an argument of its own.
+        let with_id = vec![
+            "/bin/echo".to_owned(),
+            "hook".to_owned(),
+            "claude-code".to_owned(),
+        ];
+        assert_eq!(
+            run(&with_id, Some("/s")),
+            (Some(0), "hook claude-code\n".to_owned())
+        );
         let gone = vec!["/no/such/jetty-server".to_owned(), "hook".to_owned()];
         assert_eq!(run(&gone, Some("/s")), (Some(0), String::new()));
         // Quotes and `$` in the path survive both quoting layers.
@@ -417,6 +429,31 @@ mod tests {
             "hook".to_owned(),
         ];
         assert_eq!(run(&odd, Some("/s")), (Some(0), String::new()));
+    }
+
+    /// The global command the adapter writes passes its id to the hook client as an argument
+    /// of its own, after `hook`.
+    #[cfg(unix)]
+    #[test]
+    fn the_global_command_passes_the_adapter_id_as_its_own_argument() {
+        let adapter = ClaudeCodeAdapter::new(ClaudeConfig {
+            config_dir: "/home/u/.claude".into(),
+            hook_command: vec!["/bin/echo".to_owned(), "hook".to_owned()],
+        });
+        let addition = parse(adapter.global_integration().unwrap().addition.as_bytes());
+        let command = addition["hooks"]["Stop"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .env("JETTY_HOOK_SOCKET", "/s")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "hook claude-code\n");
     }
 
     #[test]
@@ -550,6 +587,62 @@ mod tests {
             merge_hooks(Some(&out), &addition()).unwrap(),
             out,
             "idempotent"
+        );
+    }
+
+    /// A global entry written before hook commands named their adapter (same executable, no id)
+    /// is Jetty's but stale: the integration is not present, and one merge replaces it.
+    #[test]
+    fn an_entry_without_the_adapter_id_is_stale_and_replaced() {
+        let adapter = ClaudeCodeAdapter::new(ClaudeConfig {
+            config_dir: "/home/u/.claude".into(),
+            hook_command: cmd(),
+        });
+        let old = guarded_hook_command(&cmd()).unwrap();
+        let current = serde_json::json!({
+            "hooks": {
+                "Stop": [
+                    {"hooks": [{"type": "command", "command": "notify-send done"}]},
+                    {"hooks": [{"type": "command", "command": old.clone(), "async": true}]}
+                ],
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": old, "async": true}]}
+                ]
+            }
+        });
+        let current = serde_json::to_vec(&current).unwrap();
+        assert!(
+            !adapter.integration_present(Some(&current)),
+            "an entry without the id is stale"
+        );
+
+        let once = adapter.apply_integration(Some(&current)).unwrap();
+        let v = parse(&once);
+        for event in EVENTS {
+            let jetty: Vec<&str> = v["hooks"][event]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|g| g["hooks"].as_array().unwrap().iter())
+                .filter_map(|h| h["command"].as_str())
+                .filter(|c| c.contains(HOOK_MARKER))
+                .collect();
+            assert_eq!(jetty.len(), 1, "{event}: {jetty:?}");
+            assert!(
+                jetty[0].contains("hook claude-code; exit 0"),
+                "{event}: {}",
+                jetty[0]
+            );
+        }
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "notify-send done"
+        );
+        assert!(adapter.integration_present(Some(&once)));
+        assert_eq!(
+            adapter.apply_integration(Some(&once)).unwrap(),
+            once,
+            "a second merge changes nothing"
         );
     }
 

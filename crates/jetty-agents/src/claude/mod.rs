@@ -5,6 +5,7 @@ mod monitor;
 mod pidfile;
 pub(crate) mod transcript;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use jetty_core::agent::{
@@ -16,26 +17,60 @@ use jetty_core::agent::{
 /// The `app` Claude Code reports in OSC 7501 status.
 const STATUS_APP: &str = "claude-code";
 
-/// Where Claude Code keeps its files and how its hooks reach Jetty. Built in `apps/server`.
+/// Where Claude Code keeps its files and how its hooks reach Jetty.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeConfig {
     /// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub config_dir: PathBuf,
-    /// The hook client's command line: `[<jetty-server>, "hook"]`.
+    /// The hook client's command line: `[<jetty-server>, "hook"]`. The adapter adds its id as
+    /// the next argument; empty means no hooks.
     pub hook_command: Vec<String>,
+}
+
+impl ClaudeConfig {
+    /// The config folder from the environment, `CLAUDE_CONFIG_DIR`, else `$HOME/.claude` (an
+    /// empty value counts as unset), with `hook_command`; `None` when neither is set.
+    #[must_use]
+    pub fn from_env(hook_command: Vec<String>) -> Option<Self> {
+        Self::from_vars(hook_command, |k| std::env::var_os(k))
+    }
+
+    /// [`from_env`](Self::from_env) with the variables from `var`.
+    fn from_vars(
+        hook_command: Vec<String>,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<Self> {
+        let set = |k: &str| var(k).filter(|v| !v.is_empty());
+        let config_dir = set("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".claude")))?;
+        Some(Self {
+            config_dir,
+            hook_command,
+        })
+    }
 }
 
 /// The Claude Code adapter.
 #[derive(Debug)]
 pub struct ClaudeCodeAdapter {
     config: ClaudeConfig,
+    /// The hook command Jetty writes: the config's, then this adapter's id; empty for none.
+    hook_argv: Vec<String>,
 }
 
 impl ClaudeCodeAdapter {
     /// An adapter for the Claude Code install described by `config`.
     #[must_use]
     pub fn new(config: ClaudeConfig) -> Self {
-        Self { config }
+        let hook_argv = if config.hook_command.is_empty() {
+            Vec::new()
+        } else {
+            let mut argv = config.hook_command.clone();
+            argv.push(AdapterId::claude_code().as_str().to_owned());
+            argv
+        };
+        Self { config, hook_argv }
     }
 }
 
@@ -118,13 +153,13 @@ impl AgentAdapter for ClaudeCodeAdapter {
 
     /// Per-process hooks: `--settings <hooks block>` running the plain hook command.
     fn launch_plan(&self, _req: &LaunchRequest) -> Option<LaunchPlan> {
-        if self.config.hook_command.is_empty() {
+        if self.hook_argv.is_empty() {
             return None;
         }
         Some(LaunchPlan {
             args: vec![
                 "--settings".to_owned(),
-                hooks::hook_settings_json(&self.config.hook_command),
+                hooks::hook_settings_json(&self.hook_argv),
             ],
             env: Vec::new(),
         })
@@ -139,13 +174,13 @@ impl AgentIntegration for ClaudeCodeAdapter {
     /// The guarded hooks block (D12) added to `<config_dir>/settings.json`; `None` without a hook
     /// command or when the path is not UTF-8 (a lossy path would name another file).
     fn global_integration(&self) -> Option<GlobalIntegration> {
-        if self.config.hook_command.is_empty() {
+        if self.hook_argv.is_empty() {
             return None;
         }
         let path = self.config.config_dir.join("settings.json");
         Some(GlobalIntegration {
             path: path.to_str()?.to_owned(),
-            addition: hooks::global_hook_settings_json(&self.config.hook_command),
+            addition: hooks::global_hook_settings_json(&self.hook_argv),
         })
     }
 
@@ -159,6 +194,11 @@ impl AgentIntegration for ClaudeCodeAdapter {
             return Err(IntegrationError::Unsupported("no hook command".to_owned()));
         };
         hooks::merge_hooks(current, &g.addition)
+    }
+
+    /// The payload cut to the fields the monitor reads; `None` if it is not a JSON object.
+    fn reduce_hook(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        hooks::reduce_hook_payload(payload)
     }
 }
 
@@ -277,11 +317,43 @@ mod tests {
             let entry = &groups[0]["hooks"][0];
             assert_eq!(entry["type"], "command");
             assert_eq!(entry["async"], true);
-            assert_eq!(entry["command"], "/opt/jetty/jetty-server hook");
+            assert_eq!(entry["command"], "/opt/jetty/jetty-server hook claude-code");
             let tool_event = event.contains("ToolUse");
             assert_eq!(groups[0].get("matcher").is_some(), tool_event, "{event}");
         }
         assert_eq!(plan.env, Vec::new());
+    }
+
+    #[test]
+    fn config_from_env_prefers_the_config_dir() {
+        let cmd = vec!["/opt/jetty/jetty-server".to_owned(), "hook".to_owned()];
+        let from = |vars: &[(&str, &str)]| {
+            let vars: Vec<(String, std::ffi::OsString)> = vars
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).into()))
+                .collect();
+            ClaudeConfig::from_vars(cmd.clone(), |k| {
+                vars.iter()
+                    .find(|(name, _)| name == k)
+                    .map(|(_, v)| v.clone())
+            })
+        };
+        let dir = |c: Option<ClaudeConfig>| c.map(|c| c.config_dir);
+        // Both set: the config folder wins.
+        let both = from(&[("CLAUDE_CONFIG_DIR", "/cfg"), ("HOME", "/home/u")]);
+        assert_eq!(
+            both.as_ref().map(|c| c.hook_command.clone()),
+            Some(cmd.clone())
+        );
+        assert_eq!(dir(both), Some(PathBuf::from("/cfg")));
+        // An empty value counts as unset.
+        assert_eq!(
+            dir(from(&[("CLAUDE_CONFIG_DIR", ""), ("HOME", "/home/u")])),
+            Some(PathBuf::from("/home/u/.claude"))
+        );
+        assert_eq!(dir(from(&[("CLAUDE_CONFIG_DIR", ""), ("HOME", "")])), None);
+        // Neither set.
+        assert_eq!(dir(from(&[])), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use super::{
     AdapterId, AgentAdapter, AgentInput, AgentIntegration, AgentOutput, DetectContext, Detection,
-    MonitorContext,
+    MAX_HOOK_PAYLOAD, MonitorContext,
 };
 use crate::ids::TerminalId;
 
@@ -112,8 +112,9 @@ pub fn adapter_conformance(a: &dyn AgentAdapter, samples: &[DetectContext]) {
 }
 
 /// Asserts that an adapter's integration meets its contract: `global_integration` answers the
-/// same on every call, `apply_integration` refuses unparsable bytes, and what it returns has the
-/// integration (`integration_present`).
+/// same on every call, `apply_integration` refuses unparsable bytes, what it returns has the
+/// integration (`integration_present`), and `reduce_hook` answers empty, garbage, non-object and
+/// largest payloads with nothing or one JSON object on one line.
 fn integration_conformance(i: &dyn AgentIntegration) {
     let first = i.global_integration();
     for _ in 0..3 {
@@ -141,6 +142,182 @@ fn integration_conformance(i: &dyn AgentIntegration) {
     }
     let _ = i.integration_present(None);
     let _ = i.integration_present(Some(b"not json"));
+
+    let mut largest = br#"{"hook_event_name":"Stop","x":""#.to_vec();
+    largest.resize(MAX_HOOK_PAYLOAD - 2, b'a');
+    largest.extend_from_slice(b"\"}");
+    let garbage = garbage_bytes(512);
+    let payloads: [&[u8]; 9] = [
+        b"",
+        &garbage,
+        b"not json",
+        b"{\"a\":",
+        b"[]",
+        b"null",
+        b"\"s\"",
+        b"1",
+        &largest,
+    ];
+    for p in payloads {
+        if let Some(event) = i.reduce_hook(p) {
+            let what: String = String::from_utf8_lossy(p).chars().take(40).collect();
+            assert!(
+                is_one_json_object(&event),
+                "reduce_hook must return nothing or one JSON object on one line (for {what:?})"
+            );
+        }
+    }
+}
+
+/// Deepest nesting [`is_one_json_object`] follows.
+const MAX_JSON_DEPTH: usize = 128;
+
+/// Whether `b` is exactly one JSON object (RFC 8259), UTF-8, with no line break: what a hook
+/// line can carry.
+fn is_one_json_object(b: &[u8]) -> bool {
+    if b.contains(&b'\n') || b.contains(&b'\r') || std::str::from_utf8(b).is_err() {
+        return false;
+    }
+    let mut p = Json { b, i: 0 };
+    p.ws();
+    if p.peek() != Some(b'{') || !p.value(0) {
+        return false;
+    }
+    p.ws();
+    p.i == b.len()
+}
+
+/// A JSON validator over bytes: each method consumes one production and says whether it held.
+struct Json<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl Json<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        let hit = self.peek() == Some(c);
+        if hit {
+            self.i += 1;
+        }
+        hit
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    fn literal(&mut self, s: &[u8]) -> bool {
+        let hit = self.b[self.i..].starts_with(s);
+        if hit {
+            self.i += s.len();
+        }
+        hit
+    }
+
+    fn value(&mut self, depth: usize) -> bool {
+        if depth > MAX_JSON_DEPTH {
+            return false;
+        }
+        self.ws();
+        match self.peek() {
+            Some(b'{') => self.seq(b'}', depth, |p, d| {
+                p.string()
+                    && {
+                        p.ws();
+                        p.eat(b':')
+                    }
+                    && p.value(d)
+            }),
+            Some(b'[') => self.seq(b']', depth, Self::value),
+            Some(b'"') => self.string(),
+            Some(b't') => self.literal(b"true"),
+            Some(b'f') => self.literal(b"false"),
+            Some(b'n') => self.literal(b"null"),
+            _ => self.number(),
+        }
+    }
+
+    /// `open close`, or `open item (, item)* close`; `open` is the byte at the cursor.
+    fn seq(&mut self, close: u8, depth: usize, item: fn(&mut Self, usize) -> bool) -> bool {
+        self.i += 1;
+        self.ws();
+        if self.eat(close) {
+            return true;
+        }
+        loop {
+            self.ws();
+            if !item(self, depth + 1) {
+                return false;
+            }
+            self.ws();
+            if self.eat(close) {
+                return true;
+            }
+            if !self.eat(b',') {
+                return false;
+            }
+        }
+    }
+
+    fn string(&mut self) -> bool {
+        if !self.eat(b'"') {
+            return false;
+        }
+        while let Some(c) = self.peek() {
+            self.i += 1;
+            match c {
+                b'"' => return true,
+                b'\\' => match self.peek() {
+                    Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => self.i += 1,
+                    Some(b'u') => {
+                        let hex = self.b.get(self.i + 1..self.i + 5);
+                        if !hex.is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) {
+                            return false;
+                        }
+                        self.i += 5;
+                    }
+                    _ => return false,
+                },
+                0..=0x1f => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn digits(&mut self) -> bool {
+        let start = self.i;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.i += 1;
+        }
+        self.i > start
+    }
+
+    fn number(&mut self) -> bool {
+        self.eat(b'-');
+        if !self.eat(b'0') && !self.digits() {
+            return false;
+        }
+        if self.eat(b'.') && !self.digits() {
+            return false;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.i += 1;
+            if !self.eat(b'+') {
+                self.eat(b'-');
+            }
+            if !self.digits() {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +379,8 @@ mod tests {
         UnsteadyIntegration,
         /// `apply_integration` returns contents `integration_present` does not accept.
         AppliesWithoutPresence,
+        /// `reduce_hook` returns its input as is, which need not be one JSON object.
+        ReducesToNonObject,
     }
 
     struct Flawed {
@@ -285,6 +464,12 @@ mod tests {
             out.push(b'\n');
             Ok(out)
         }
+        fn reduce_hook(&self, payload: &[u8]) -> Option<Vec<u8>> {
+            if self.flaw == Flaw::ReducesToNonObject {
+                return Some(payload.to_vec());
+            }
+            (!payload.is_empty()).then(|| format!("{{\"len\":{}}}", payload.len()).into_bytes())
+        }
     }
 
     #[test]
@@ -320,5 +505,54 @@ mod tests {
     #[should_panic(expected = "integration_present")]
     fn applying_without_presence_fails_conformance() {
         adapter_conformance(&flawed(Flaw::AppliesWithoutPresence), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "one JSON object")]
+    fn reducing_a_hook_to_a_non_object_fails_conformance() {
+        adapter_conformance(&flawed(Flaw::ReducesToNonObject), &[]);
+    }
+
+    #[test]
+    fn the_object_check_accepts_exactly_one_json_object_on_one_line() {
+        for good in [
+            &b"{}"[..],
+            b" { } ",
+            br#"{"a":[1,-2.5e3,0,true,false,null,{"b":"\u00e9\n\""}],"c":"\u00e9"}"#,
+            "{\"\u{e9}\":1E+2}".as_bytes(),
+        ] {
+            assert!(
+                is_one_json_object(good),
+                "{}",
+                String::from_utf8_lossy(good)
+            );
+        }
+        for bad in [
+            &b""[..],
+            b"[]",
+            b"null",
+            b"\"s\"",
+            b"1",
+            b"{",
+            b"{} {}",
+            b"{}x",
+            br#"{"a":}"#,
+            br#"{"a":1,}"#,
+            br#"{"a" 1}"#,
+            br"{a:1}",
+            br#"{"a":01}"#,
+            br#"{"a":-}"#,
+            br#"{"a":1.}"#,
+            br#"{"a":"\x"}"#,
+            br#"{"a":"\u12"}"#,
+            b"{\"a\":\"\x01\"}",
+            b"{\"a\":\"\xff\"}",
+            b"{\n}",
+            b"{\"a\":\"b\"}\r",
+        ] {
+            assert!(!is_one_json_object(bad), "{}", String::from_utf8_lossy(bad));
+        }
+        let deep = format!("{{\"a\":{}{}}}", "[".repeat(1000), "]".repeat(1000));
+        assert!(!is_one_json_object(deep.as_bytes()), "nesting is bounded");
     }
 }

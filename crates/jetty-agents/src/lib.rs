@@ -31,7 +31,7 @@ mod host;
 mod service;
 mod settings_write;
 
-pub use claude::hooks::{hook_settings_json, hooks_present, merge_hooks, reduce_hook_payload};
+pub use claude::hooks::{hook_settings_json, hooks_present, merge_hooks};
 pub use claude::transcript::TranscriptParser;
 pub use claude::{ClaudeCodeAdapter, ClaudeConfig, encode_project_dir};
 pub use generic::GenericAdapter;

@@ -159,9 +159,10 @@ impl Registered {
 /// What reaches the host thread.
 pub(crate) enum HostMsg {
     Cmd(AgentCmd),
-    /// A hook line for a terminal: the event's JSON.
+    /// A hook line for a terminal: the adapter it names, if any, and the event's JSON.
     Hook {
         terminal: TerminalId,
+        adapter: Option<AdapterId>,
         json: Vec<u8>,
     },
     Stop,
@@ -308,8 +309,8 @@ impl HostThread {
             select! {
                 recv(rx) -> msg => match msg {
                     Ok(HostMsg::Cmd(cmd)) => self.on_cmd(cmd),
-                    Ok(HostMsg::Hook { terminal, json }) => {
-                        self.feed(terminal, AgentInput::Hook { json });
+                    Ok(HostMsg::Hook { terminal, adapter, json }) => {
+                        self.on_hook(terminal, adapter.as_ref(), json);
                     }
                     Ok(HostMsg::Stop) | Err(_) => break,
                 },
@@ -482,6 +483,24 @@ impl HostThread {
                 }
             }
         }
+    }
+
+    /// A hook event for `terminal`: it reaches the terminal's monitor only if the line names
+    /// that monitor's adapter, or names none (a global hook written before hook commands named
+    /// their adapter).
+    fn on_hook(&mut self, terminal: TerminalId, adapter: Option<&AdapterId>, json: Vec<u8>) {
+        if let Some(id) = adapter {
+            let ours = self
+                .terminals
+                .get(&terminal)
+                .and_then(|t| t.agent.as_ref())
+                .is_some_and(|a| self.adapters[a.adapter].id == *id);
+            if !ours {
+                tracing::debug!(adapter = %id, "hook for another adapter's terminal dropped");
+                return;
+            }
+        }
+        self.feed(terminal, AgentInput::Hook { json });
     }
 
     /// Hands `input` to `terminal`'s monitor, if it has one.

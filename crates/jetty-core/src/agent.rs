@@ -14,6 +14,9 @@ pub mod conformance;
 pub const MAX_ADAPTER_ID: usize = 64;
 /// Longest [`AgentSessionId`] and [`ActivityKey`], in bytes.
 pub const MAX_KEY_LEN: usize = 128;
+/// Longest hook payload the hook client reads and hands to
+/// [`AgentIntegration::reduce_hook`], in bytes.
+pub const MAX_HOOK_PAYLOAD: usize = 16 * 1024 * 1024;
 
 /// A rejected identifier.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -324,8 +327,10 @@ pub trait AgentAdapter: Send + Sync {
 }
 
 /// An adapter's global integration: a change to the agent's own settings file, made only with
-/// the user's consent. Called on the agent host thread only; the host reads and writes the file
-/// (ADR-0019). Implementations must not block, do I/O, or panic on any input.
+/// the user's consent, and the reduction of the hook events that change makes the agent send.
+/// Called on the agent host thread, except [`reduce_hook`](Self::reduce_hook); the host reads
+/// and writes the file (ADR-0019). Implementations must not block, do I/O, or panic on any
+/// input.
 pub trait AgentIntegration {
     /// The change it would make, if it can make one now. The same answer on every call.
     fn global_integration(&self) -> Option<GlobalIntegration>;
@@ -337,6 +342,11 @@ pub trait AgentIntegration {
     /// # Errors
     /// [`IntegrationError`] when `current` cannot be safely extended.
     fn apply_integration(&self, current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError>;
+    /// The event to send for one hook `payload` (the agent's raw bytes, at most
+    /// [`MAX_HOOK_PAYLOAD`]): one compact JSON object with no line break, or `None` to send
+    /// nothing. The hook client (`jetty-server hook <adapter-id>`, a short-lived process) calls
+    /// it; the host hands the event to this adapter's monitor as [`AgentInput::Hook`].
+    fn reduce_hook(&self, payload: &[u8]) -> Option<Vec<u8>>;
 }
 
 /// One terminal's agent state machine. Called on the agent host thread only; must not block, do

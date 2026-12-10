@@ -943,6 +943,120 @@ fn hook_for_an_unknown_terminal_is_ignored_and_host_drop_removes_socket() {
     assert!(!socket.exists(), "the hook socket goes with the host");
 }
 
+/// A hook line naming `adapter`, as the hook client sends since hook commands carry the id.
+fn hook_line_for(adapter: &str, terminal: u64, session_id: &str) -> String {
+    format!(
+        "{{\"terminal\":{terminal},\"adapter\":\"{adapter}\",\"event\":{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"{session_id}\"}}}}\n"
+    )
+}
+
+fn send_line(socket: &Path, line: &str) {
+    let mut s = UnixStream::connect(socket).unwrap();
+    s.write_all(line.as_bytes()).unwrap();
+}
+
+/// The sessions reported until `last` arrives, and for a short while after it.
+fn sessions_through(h: &Host, last: &str) -> Vec<String> {
+    let name = |e: &AgentEvent| match e {
+        AgentEvent::Session { session, .. } => Some(session.as_str().to_owned()),
+        _ => None,
+    };
+    let mut seen: Vec<String> = Vec::new();
+    while !seen.iter().any(|s| s == last) {
+        seen.extend(name(&h.expect("Session", |e| name(e).is_some())));
+    }
+    seen.extend(
+        h.collect_for(Duration::from_millis(200))
+            .iter()
+            .filter_map(name),
+    );
+    seen
+}
+
+#[test]
+fn a_hook_for_another_adapter_is_dropped() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    let h = hook_host(&fx, &socket, SHORT);
+    // Terminal 1 runs Claude Code's monitor: a line for another adapter, known or not, never
+    // reaches it.
+    send_line(&socket, &hook_line_for("generic", 1, "s-generic"));
+    send_line(&socket, &hook_line_for("codex", 1, "s-codex"));
+    send_line(&socket, &hook_line_for("claude-code", 1, "s-claude"));
+    assert_eq!(sessions_through(&h, "s-claude"), ["s-claude"]);
+}
+
+#[test]
+fn a_hook_line_without_an_id_is_still_delivered() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    let h = hook_host(&fx, &socket, SHORT);
+    // The line a global hook installed before hook commands named their adapter still sends.
+    send_line(&socket, &hook_line(1, "s-bare"));
+    assert_eq!(sessions_through(&h, "s-bare"), ["s-bare"]);
+}
+
+/// A global hook installed before hook commands named their adapter: its entry is stale, so a
+/// stored `Added` asks once more, and Add leaves one Jetty entry per event, carrying the id.
+#[test]
+fn an_old_global_hook_asks_once_and_add_leaves_one_entry_per_event() {
+    let fx = fixture();
+    let store = MemStore::default();
+    store
+        .save(&[(AdapterId::claude_code(), ConsentState::Added)])
+        .unwrap();
+    let old = r#"sh -c '[ -n \"$JETTY_HOOK_SOCKET\" ] && [ -x \"/opt/jetty/jetty-server\" ] && exec \"/opt/jetty/jetty-server\" hook; exit 0' 'jetty-server hook'"#;
+    let entry = format!(r#"{{"hooks":[{{"type":"command","command":"{old}","async":true}}]}}"#);
+    let tool = format!(
+        r#"{{"matcher":"Bash","hooks":[{{"type":"command","command":"{old}","async":true}}]}}"#
+    );
+    let events = [
+        ("SessionStart", &entry),
+        ("SessionEnd", &entry),
+        ("Notification", &entry),
+        ("Stop", &entry),
+        ("PreToolUse", &tool),
+        ("PostToolUse", &tool),
+        ("PostToolUseFailure", &tool),
+    ];
+    let hooks: Vec<String> = events
+        .iter()
+        .map(|(event, group)| format!(r#""{event}":[{group}]"#))
+        .collect();
+    fs::write(
+        fx.settings(),
+        format!(r#"{{"hooks":{{{}}}}}"#, hooks.join(",")),
+    )
+    .unwrap();
+
+    let mut h = fx.start(&store, None, procs("claude"));
+    h.ask_consent(1);
+    h.claude_in(2);
+    let seen = h.barrier();
+    assert!(!seen.iter().any(is_consent_needed), "asked once: {seen:?}");
+    h.send(add(AdapterId::claude_code()));
+    let seen = h.barrier();
+    assert!(seen.is_empty(), "{seen:?}");
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(fx.settings()).unwrap()).unwrap();
+    for (event, _) in events {
+        let commands: Vec<&str> = written["hooks"][event]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["hooks"].as_array().unwrap().iter())
+            .filter_map(|h| h["command"].as_str())
+            .collect();
+        assert_eq!(commands.len(), 1, "{event}: {commands:?}");
+        assert!(
+            commands[0].contains("hook claude-code;"),
+            "{event}: {}",
+            commands[0]
+        );
+    }
+}
+
 #[test]
 fn launch_plan_comes_from_the_named_adapter() {
     let fx = fixture();
@@ -1116,6 +1230,10 @@ impl AgentIntegration for Scripted {
     fn apply_integration(&self, _current: Option<&[u8]>) -> Result<Vec<u8>, IntegrationError> {
         self.enter(Call::ApplyIntegration);
         Ok(b"scripted".to_vec())
+    }
+    /// The host never reduces hooks: the hook client does.
+    fn reduce_hook(&self, _payload: &[u8]) -> Option<Vec<u8>> {
+        None
     }
 }
 
