@@ -682,7 +682,7 @@ fn connect_or_start_at(
         Err(first) => {
             tracing::info!(error = %first, "no server running; starting one");
             start().map_err(UiError::StartServer)?;
-            (retry_connect(path, wait)?, attach_after_start(attach))
+            (retry_connect(path, wait)?, attach)
         }
     };
     if !peer_is_us(&stream) {
@@ -696,17 +696,6 @@ fn connect_or_start_at(
         repaint,
         trace,
     )
-}
-
-/// The attach for a server this window just started: a window with no
-/// workspace attaches as by default instead (only `jetty --overview`
-/// on the command line can start the server, as a tray implies a running
-/// one), and opens the Overview over its workspace.
-fn attach_after_start(attach: AttachTo) -> AttachTo {
-    match attach {
-        AttachTo::Overview => AttachTo::Default,
-        other => other,
-    }
 }
 
 fn retry_connect(path: &Path, wait: Duration) -> Result<Stream, UiError> {
@@ -1570,7 +1559,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overview_attach_that_starts_the_server_attaches_by_default() {
+    fn an_overview_attach_that_starts_the_server_stays_an_overview() {
         // A running server: the window has no workspace.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("s.sock");
@@ -1590,7 +1579,9 @@ mod tests {
         assert_eq!(c.attach(), &AttachTo::Overview);
         drop(c);
 
-        // No server: it is started, and the window attaches by default.
+        // No server: it is started, and the window still attaches with no
+        // workspace (the empty window keeps the server, ADR-0035): no stray
+        // shell.
         let path = dir.path().join("t.sock");
         let server = Arc::new(Mutex::new(None));
         let (slot, p) = (Arc::clone(&server), path.clone());
@@ -1609,18 +1600,9 @@ mod tests {
         )
         .unwrap();
         let handle = lock(&server).take().unwrap();
-        assert_eq!(handle.join().unwrap(), AttachTo::Default);
-        assert_eq!(c.attach(), &AttachTo::Default, "what the app reads");
+        assert_eq!(handle.join().unwrap(), AttachTo::Overview);
+        assert_eq!(c.attach(), &AttachTo::Overview, "what the app reads");
         drop(c);
-        // Other attaches are kept when the server is started.
-        assert_eq!(
-            attach_after_start(AttachTo::Workspace(3.into())),
-            AttachTo::Workspace(3.into())
-        );
-        assert_eq!(
-            attach_after_start(AttachTo::NewWorkspace { cwd_from: None }),
-            AttachTo::NewWorkspace { cwd_from: None }
-        );
     }
 
     #[test]

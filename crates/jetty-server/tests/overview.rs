@@ -1560,8 +1560,7 @@ fn crashed() -> HelperEnd {
 fn a_running_helper_is_started_once() {
     // The first window starts it; while it runs, neither an empty window,
     // the tray connecting nor a second window starts another. That
-    // observers alone never launch is the Helper unit tests' job (a server
-    // with only observers has no terminals and exits).
+    // observers alone never launch is the Helper unit tests' job.
     let h = HelperServer::start();
     let (_w1, _) = attach(&h.server);
     let _running = h.launched("the first real window starts it");

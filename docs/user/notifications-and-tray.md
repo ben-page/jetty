@@ -61,6 +61,11 @@ A window opened from the tray while no Jetty window is open shows only the Overv
 has a **Close** button). Pick a detached workspace, or New Window, and it attaches in place. Closing the Overview
 closes that window.
 
+`jetty --overview` opens the same window from a terminal or a launcher. With no Jetty running, after a reboot say, it
+starts Jetty and shows Recently closed and any restored workspaces, without opening a shell you did not ask for.
+While that window is open Jetty keeps running; close it with nothing running and Jetty exits. The tray alone never
+keeps Jetty running.
+
 ## Settings
 
 In `~/.config/jetty/config.toml`; the defaults are shown.

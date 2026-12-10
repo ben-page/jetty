@@ -24,8 +24,11 @@
 //! Overview (the tray's Open Overview, and the server's `OpenOverview` when
 //! no window is open, start it so); with `--confirm-quit-all` the Overview
 //! opens asking to quit Jetty (the tray's Close All…). It excludes the two
-//! options above. If no server is running, the window starts one and
-//! attaches as by default, with the Overview open.
+//! options above. If no server is running, the window starts one and still
+//! shows only the Overview (Recently closed, and any restored workspaces),
+//! with no new workspace: the empty window keeps the server (ADR-0035).
+//! `--confirm-quit-all` with no server has nothing to quit: it starts none
+//! and exits 0.
 //!
 //! Debugging and GUI-check options:
 //! - `--foreground-server`: if no server is running, start
@@ -283,6 +286,22 @@ fn power_pref_ignored(raw: Option<&OsStr>, parsed: Option<eframe::wgpu::PowerPre
     raw.is_some() && parsed.is_none()
 }
 
+/// Whether this launch has nothing to do: the tray's Close All…
+/// (`--overview --confirm-quit-all`) when no server answers (`server_running`)
+/// has nothing to quit, so it starts no server and exits 0.
+fn nothing_to_quit(
+    overview: Option<OverviewRequest>,
+    server_running: impl FnOnce() -> bool,
+) -> bool {
+    overview == Some(OverviewRequest::ConfirmQuitAll) && !server_running()
+}
+
+/// Whether a server answers on this user's socket (a connection only; it is
+/// dropped before any handshake).
+fn server_running() -> bool {
+    jetty_platform::socket_path().is_ok_and(|p| jetty_platform::connect_at(&p).is_ok())
+}
+
 /// Whether `JETTY_LATENCY_TRACE` turns the latency split trace on: only `1`.
 fn latency_trace(value: Option<&str>) -> bool {
     value == Some("1")
@@ -492,6 +511,10 @@ fn main() -> anyhow::Result<ExitCode> {
     let settings_errors = loaded.errors.iter().map(ToString::to_string).collect();
     let settings = loaded.settings;
     let env = client_env(|name| std::env::var(name).ok());
+    if nothing_to_quit(args.overview, server_running) {
+        tracing::info!("no server is running: nothing to quit");
+        return Ok(ExitCode::SUCCESS);
+    }
     let Start::Window(connection) = hand_off(&args, &settings, &env, latency_trace) else {
         return Ok(ExitCode::SUCCESS);
     };
@@ -877,6 +900,18 @@ mod tests {
         ] {
             assert!(!may_hand_off(&parse(debug).unwrap()), "{debug:?}");
         }
+    }
+
+    #[test]
+    fn confirm_quit_all_with_no_server_has_nothing_to_do() {
+        let quit = Some(OverviewRequest::ConfirmQuitAll);
+        assert!(nothing_to_quit(quit, || false));
+        assert!(!nothing_to_quit(quit, || true), "a running server asks");
+        // A plain Overview, or any other launch, never asks whether one runs.
+        assert!(!nothing_to_quit(Some(OverviewRequest::Show), || panic!(
+            "not asked"
+        )));
+        assert!(!nothing_to_quit(None, || panic!("not asked")));
     }
 
     #[test]

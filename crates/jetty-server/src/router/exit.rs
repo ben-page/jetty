@@ -1,6 +1,7 @@
 //! How the router lets go of its listener and its connections.
 //!
-//! Once the router decides to exit (no terminals and no clients, Quit All,
+//! Once the router decides to exit (no terminals and no window or empty
+//! window left, ADR-0035; Quit All,
 //! a shutdown, or a panic no terminal is blamed for), it stops listening
 //! before it closes any window: no window is welcomed by a server that will
 //! not serve it, and a launch can start a new server on the same socket
@@ -64,11 +65,26 @@ impl Router {
         }
     }
 
+    /// The connections that keep a server without terminals alive: every
+    /// window, and every empty window showing only the Overview (ADR-0035:
+    /// after a reboot `jetty --overview` shows Recently closed without a
+    /// stray shell). Never the tray helper, which has no window to show, and
+    /// no empty window once everything is ending (Quit All, a shutdown).
+    pub(super) fn keeping_alive(&self) -> usize {
+        let empty = if self.ending { 0 } else { self.empty_windows() };
+        self.clients.len() + empty
+    }
+
+    /// The server holds nothing and nobody keeps it: it exits (once a client
+    /// came, see `had_client`).
+    pub(super) fn nothing_left(&self) -> bool {
+        self.model.should_exit(self.keeping_alive())
+    }
+
     /// No client came within the wait, and the server holds nothing: it
     /// exits.
     pub(super) fn nobody_came(&self) -> bool {
-        self.no_client_wait().is_some_and(|at| Instant::now() >= at)
-            && self.model.should_exit(self.clients.len())
+        self.no_client_wait().is_some_and(|at| Instant::now() >= at) && self.nothing_left()
     }
 
     /// The router has decided to exit: stops listening (see

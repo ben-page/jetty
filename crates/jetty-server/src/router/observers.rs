@@ -84,8 +84,9 @@ impl Router {
     /// A connection without a workspace attached: no model change. It gets
     /// the Recently closed list, a first Overview at the end of this router
     /// iteration, and (an empty window) a held desktop hint; it is
-    /// subscribed from now on. It counts as a client for the server's start
-    /// (an observer alone does not keep a server without terminals alive).
+    /// subscribed from now on. It counts as a client for the server's start;
+    /// an empty window, never the tray, keeps a server without terminals
+    /// alive while it is open (ADR-0035, `Router::keeping_alive`).
     pub(super) fn attach_observer(&mut self, link: ClientLink) {
         let w = link.window;
         let role = if link.attach == AttachTo::Tray {
@@ -113,6 +114,14 @@ impl Router {
         if role == Role::EmptyWindow {
             self.give_held_hint(w);
         }
+    }
+
+    /// How many empty windows (observers that are not the tray) are open.
+    pub(super) fn empty_windows(&self) -> usize {
+        self.observers
+            .values()
+            .filter(|o| o.role == Role::EmptyWindow)
+            .count()
     }
 
     /// Forgets observer `w` and ends its connection. Returns whether it was

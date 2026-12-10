@@ -51,9 +51,10 @@ impl EmptyWindow {
         }
     }
 
-    /// The connection attached as `attach`: a window opened with no
-    /// workspace whose server had to be started attached by default,
-    /// so it gets a workspace and keeps the overlay open over it.
+    /// The connection attached as `attach`. A window opened with no
+    /// workspace attaches as asked, even when it had to start the server
+    /// (the empty window keeps it, ADR-0035); were it to attach any other
+    /// way, it would get a workspace and keep the overlay open over it.
     pub(super) fn connected(&mut self, attach: &AttachTo) {
         self.empty &= matches!(attach, AttachTo::Overview);
     }
@@ -214,8 +215,8 @@ mod tests {
         assert_eq!(w.close_step(false), CloseStep::Overlay);
         assert!(!w.workspace_arrived(), "later views close nothing");
 
-        // `jetty --overview` that started the server attached by default:
-        // a normal window, and its view leaves the overlay open.
+        // A window with no workspace that attached any other way: a normal
+        // window, and its view leaves the overlay open.
         let mut w = EmptyWindow::new(&AttachTo::Overview);
         w.connected(&AttachTo::Default);
         assert!(!w.is_empty());

@@ -238,6 +238,9 @@ pub(crate) struct Router {
     /// Something the Overview shows may have changed since it was last
     /// published.
     overview_dirty: bool,
+    /// Everything is ending (Quit All, a shutdown, a panic): an empty window
+    /// no longer keeps the server (`keeping_alive`).
+    ending: bool,
     /// The Overview last published to subscribers.
     last_overview: Option<OverviewView>,
     /// Subscribers that asked for the Overview (they just attached or
@@ -384,6 +387,7 @@ impl Router {
             clients: BTreeMap::new(),
             observers: BTreeMap::new(),
             overview_dirty: false,
+            ending: false,
             last_overview: None,
             fresh_overview: Vec::new(),
             desktop: DesktopServicesView::default(),
@@ -529,8 +533,8 @@ impl Router {
         if stale {
             self.publish_needs_you();
         }
-        if self.had_client && self.model.should_exit(self.clients.len()) {
-            tracing::info!("no terminals and no clients left; exiting");
+        if self.had_client && self.nothing_left() {
+            tracing::info!("no terminals and no windows left; exiting");
             return Turn::Exit;
         }
         if self.nobody_came() {
@@ -578,6 +582,7 @@ impl Router {
     /// returned effects are applied). The user's Quit and End Everything
     /// also clears the saved layouts ([`quit_all_clearing`](Self::quit_all_clearing)).
     fn end_everything(&mut self, now: UnixSeconds) -> Vec<Effect> {
+        self.ending = true;
         self.stop_listening();
         let ts: Vec<TerminalId> = self.terms.keys().copied().collect();
         self.observe_cwds(&ts);

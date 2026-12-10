@@ -5,8 +5,8 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    ClientOptions, Gate, GatedStore, LIVENESS, TestServer, attach, canonical_tempdir, leaves,
-    send_hello, welcomed,
+    ClientOptions, Gate, GatedStore, LIVENESS, TestServer, attach, attach_with, canonical_tempdir,
+    leaves, round_trip, send_hello, welcomed,
 };
 use jetty_platform::{accept, connect_at, listen_at, set_read_timeout};
 use jetty_protocol::{
@@ -145,6 +145,60 @@ fn server_exits_when_no_terminals_and_no_clients() {
     c.type_str(t, "exit\n");
     // The last terminal ended: its window closes, then the server exits.
     c.wait_eof();
+    server.wait_exit();
+}
+
+/// `jetty --overview` on a fresh server (after a reboot, say): the empty
+/// window keeps the server, with no terminal, until it closes (ADR-0035).
+#[test]
+fn an_empty_overview_window_keeps_a_server_without_terminals() {
+    let mut server = TestServer::start();
+    let mut empty = attach_with(&server, AttachTo::Overview);
+    round_trip(&mut empty);
+    empty.drain_quiet(Duration::from_millis(300));
+    assert!(server.running(), "the empty window keeps it");
+    assert!(empty.workspace.is_none(), "no stray workspace or shell");
+    empty.send(&ClientMsg::Detach);
+    empty.wait_eof();
+    server.wait_exit();
+}
+
+/// The last terminal ends while an empty window shows the Overview: the
+/// server stays for that window, then exits when it closes.
+#[test]
+fn an_empty_window_outlasts_the_last_terminal() {
+    let mut server = TestServer::start();
+    let (mut c, t) = attach(&server);
+    let mut empty = attach_with(&server, AttachTo::Overview);
+    round_trip(&mut empty);
+    c.type_str(t, "exit\n");
+    c.wait_eof();
+    empty.drain_quiet(Duration::from_millis(300));
+    assert!(server.running(), "the empty window keeps it");
+    empty.send(&ClientMsg::Detach);
+    empty.wait_eof();
+    server.wait_exit();
+}
+
+/// Quit and End Everything from an empty window (the tray's Close All… with
+/// no window open) still ends the server: the empty window keeps nothing
+/// once the server is ending.
+#[test]
+fn quit_all_from_an_empty_window_ends_the_server() {
+    let mut server = TestServer::start();
+    let (mut c, _) = attach(&server);
+    let mut empty = attach_with(&server, AttachTo::Overview);
+    round_trip(&mut empty);
+    empty.send(&ClientMsg::QuitAll);
+    c.wait_eof();
+    server.wait_exit();
+}
+
+/// The tray helper alone keeps nothing alive: it has no window to show.
+#[test]
+fn the_tray_alone_does_not_keep_a_server_without_terminals() {
+    let mut server = TestServer::start();
+    let _tray = attach_with(&server, AttachTo::Tray);
     server.wait_exit();
 }
 
