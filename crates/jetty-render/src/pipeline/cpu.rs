@@ -18,6 +18,9 @@ pub(crate) struct CpuState {
     cursor_shape: DrawnShape,
     /// How opaque the default background is, 0.0 to 1.0.
     opacity: f32,
+    /// How far an unfocused pane is dimmed toward the default background, 0.0 to 1.0. A
+    /// uniform, so changing it bumps no epoch and rebuilds no row.
+    unfocused_dim: f32,
     /// The ligature planner while `[font] ligatures` is on.
     ligatures: Option<LigaturePlanner>,
     /// Bumped when a setting kept here changes: colours, cursor shape, opacity or ligatures. The
@@ -33,6 +36,7 @@ impl CpuState {
             palette: Palette::new(colors),
             cursor_shape: DrawnShape::Block,
             opacity: 1.0,
+            unfocused_dim: 0.0,
             ligatures: ligatures.then(LigaturePlanner::new),
             settings_epoch: 0,
         }
@@ -77,6 +81,15 @@ impl CpuState {
         }
     }
 
+    /// Sets how far an unfocused grid is dimmed (clamped to 0.0..=1.0; NaN reads as 0.0).
+    pub(crate) fn set_unfocused_dim(&mut self, dim: f32) {
+        self.unfocused_dim = if dim.is_nan() {
+            0.0
+        } else {
+            dim.clamp(0.0, 1.0)
+        };
+    }
+
     /// Applies a new font/scale and fallback list; the atlas bumps its own epoch.
     pub(crate) fn set_font(&mut self, f: &FontSettings, scale: f32) {
         self.atlas.set_font(f, scale);
@@ -119,6 +132,10 @@ impl CpuState {
 
     pub(crate) fn opacity(&self) -> f32 {
         self.opacity
+    }
+
+    pub(crate) fn unfocused_dim(&self) -> f32 {
+        self.unfocused_dim
     }
 
     pub(crate) fn atlas_mut(&mut self) -> &mut Atlas {

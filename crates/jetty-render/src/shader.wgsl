@@ -4,9 +4,13 @@
 // The atlas has one mip level, so sampling is at an explicit level 0 (valid in non-uniform flow).
 // Glyphs are cut on the CPU one cell past their span (ADR-0032), not at their cells: backgrounds are an earlier layer of the instance buffer.
 
+// An unfocused pane is drawn `dim` of the way toward `dim_to` (the default background): every
+// premultiplied color c becomes mix(c, dim_to * c.a, dim), so alpha is kept.
 struct Uniforms {
     viewport: vec2<f32>,
-    _pad: vec2<f32>,
+    dim: f32,
+    _pad: f32,
+    dim_to: vec4<f32>,
 };
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -41,14 +45,18 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Instance) -> VOut {
     return out;
 }
 
+fn dimmed(c: vec4<f32>) -> vec4<f32> {
+    return mix(c, u.dim_to * c.a, u.dim);
+}
+
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     if in.kind == 0u {
-        return in.color;
+        return dimmed(in.color);
     }
     let t = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0);
     if in.kind == 1u {
-        return in.color * t.a;
+        return dimmed(in.color * t.a);
     }
-    return t;
+    return dimmed(t);
 }

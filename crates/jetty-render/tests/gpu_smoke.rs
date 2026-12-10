@@ -20,7 +20,7 @@ use gpu::headless_device;
 use jetty_config::{ColorScheme, FontSettings};
 use jetty_protocol::{Color, CursorShape, DecodedCell, Style, TerminalId, flags};
 use jetty_render::{
-    GridView, RenderResources, RenderShared, SelRange, ValidationPolicy, ViewKey,
+    GridView, PaneFocus, RenderResources, RenderShared, SelRange, ValidationPolicy, ViewKey,
     uncaptured_error_handler,
 };
 
@@ -541,4 +541,72 @@ fn a_validation_error_panics_under_the_debug_policy_naming_its_label() {
         .cloned()
         .unwrap_or_default();
     assert!(msg.contains(INVALID_LABEL), "{msg}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn an_unfocused_grid_is_dimmed_with_a_hollow_cursor() {
+    let (device, queue) = headless_device();
+    let colors = ColorScheme::default();
+    let mut shared = test_shared(&device, &FontSettings::default(), &colors);
+    shared.set_unfocused_dim(0.5);
+    let (cw, ch) = shared.cell_size();
+    let mut res = RenderResources::new(shared);
+    // A red cell, a full block in the foreground colour, a blank and the cursor's cell.
+    let mut grid = GridView::new(4, 1);
+    *cell_mut(&mut grid, 0) = cell(" ", style(Color::Default, Color::Rgb(200, 0, 0), 0));
+    *cell_mut(&mut grid, 1) = cell("\u{2588}", Style::default());
+    grid.cursor.col = 3;
+    grid.cursor.visible = true;
+    grid.cursor.shape = CursorShape::Block;
+    let size = ((cw * 4.0) as u32, ch as u32);
+    let read = |data: &[u8], row_bytes: u32, x: f32, y: f32| {
+        let i = (y as u32 * row_bytes + x as u32 * 4) as usize;
+        [data[i], data[i + 1], data[i + 2]]
+    };
+    let (data, rb) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+    let (red, block, blank) = (
+        read(&data, rb, cw * 0.5, ch * 0.5),
+        read(&data, rb, cw * 1.5, ch * 0.5),
+        read(&data, rb, cw * 2.5, ch * 0.5),
+    );
+    let cursor_middle = read(&data, rb, cw * 3.5, ch * 0.5);
+    assert_eq!(red, [200, 0, 0], "a focused grid is drawn as is");
+    let bg = colors.background;
+    let bgc = [bg.0, bg.1, bg.2];
+    assert_eq!(blank, bgc);
+    assert_ne!(
+        cursor_middle, blank,
+        "a focused block cursor fills its cell"
+    );
+
+    grid.focus = PaneFocus::Unfocused;
+    let (data, rb) = draw_offscreen(&device, &queue, &mut res, &mut grid, size);
+    let halfway = |a: [u8; 3], b: [u8; 3]| {
+        let mut out = [0; 3];
+        for i in 0..3 {
+            out[i] = ((u16::from(a[i]) + u16::from(b[i])) / 2) as u8;
+        }
+        out
+    };
+    let near = |got: [u8; 3], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1);
+    let got = read(&data, rb, cw * 0.5, ch * 0.5);
+    assert!(near(got, halfway(red, bgc)), "red dimmed halfway: {got:?}");
+    let got = read(&data, rb, cw * 1.5, ch * 0.5);
+    assert!(
+        near(got, halfway(block, bgc)),
+        "text dimmed halfway: {got:?}"
+    );
+    assert_eq!(
+        read(&data, rb, cw * 2.5, ch * 0.5),
+        bgc,
+        "the background stays"
+    );
+    // The cursor is a hollow box: its middle shows the background, its edge does not.
+    assert_eq!(read(&data, rb, cw * 3.5, ch * 0.5), bgc, "hollow");
+    assert_ne!(
+        read(&data, rb, cw * 3.0, ch * 0.5),
+        bgc,
+        "the box's left edge"
+    );
 }

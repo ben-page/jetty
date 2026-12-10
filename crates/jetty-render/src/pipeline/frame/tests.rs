@@ -1,5 +1,5 @@
 use super::*;
-use crate::grid::SLOTS_PER_CELL;
+use crate::grid::{CURSOR_SLOTS, PaneFocus, SLOTS_PER_CELL};
 use jetty_protocol::flags;
 
 const VP: [f32; 2] = [80.0, 48.0];
@@ -67,7 +67,7 @@ fn sel(start: (u16, u16), end: (u16, u16)) -> SelRange {
 }
 
 fn slots_for(cols: u16, rows: u16) -> u64 {
-    2 + u64::from(cols) * u64::from(rows) * SLOTS_PER_CELL as u64
+    1 + u64::from(cols) * u64::from(rows) * SLOTS_PER_CELL as u64 + CURSOR_SLOTS as u64
 }
 
 #[test]
@@ -284,6 +284,19 @@ fn the_cursor_is_rewritten_when_it_moves_or_its_cell_turns_wide() {
         frame_at(&mut fm, &mut g, 9, VP).cursor,
         "a full rebuild rewrites it"
     );
+}
+
+#[test]
+fn a_focus_change_rewrites_the_cursor_and_rebuilds_no_row() {
+    let mut grid = GridView::new(4, 3);
+    let mut fm = drawn(&mut grid);
+    grid.focus = PaneFocus::Unfocused;
+    let seen = frame(&mut fm, &mut grid);
+    assert!(!seen.full && seen.rows.is_empty(), "{seen:?}");
+    assert!(seen.cursor, "the hollow cursor is written");
+    assert!(!frame(&mut fm, &mut grid).cursor, "then left alone");
+    grid.focus = PaneFocus::Focused;
+    assert!(frame(&mut fm, &mut grid).cursor, "and back");
 }
 
 #[test]

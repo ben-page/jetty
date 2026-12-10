@@ -57,9 +57,10 @@ fn bind_group_layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::Bi
     });
     let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("jetty_uniform_bgl"),
+        // The vertex stage reads the viewport, the fragment stage the dim.
         entries: &[bgl_entry(
             0,
-            wgpu::ShaderStages::VERTEX,
+            both,
             wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -250,6 +251,14 @@ impl RenderShared {
     /// it: cells with a background of their own stay opaque.
     pub fn set_opacity(&mut self, opacity: f32) {
         self.cpu.set_opacity(opacity);
+    }
+
+    /// Sets how far a grid whose [`GridView::focus`](crate::grid::GridView::focus) is
+    /// [`PaneFocus::Unfocused`](crate::grid::PaneFocus::Unfocused) is dimmed toward the default
+    /// background (clamped to 0.0..=1.0; 0 turns dimming off). Grids pick it up on their next
+    /// `prepare` with no rebuild: it is a uniform.
+    pub fn set_unfocused_dim(&mut self, dim: f32) {
+        self.cpu.set_unfocused_dim(dim);
     }
 
     /// Applies a new font/scale and fallback list (also use on pixels-per-point changes); the

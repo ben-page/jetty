@@ -29,7 +29,7 @@ mod sheet;
 // What other crates use, and nothing else (standards §2).
 pub use families::FontFamilies;
 pub use gpu_errors::{ValidationPolicy, device_lost_callback, uncaptured_error_handler};
-pub use grid::{GridView, SelRange};
+pub use grid::{GridView, PaneFocus, SelRange};
 pub use pipeline::{
     PaintStamp, PrepareStats, RenderResources, RenderShared, TermCallback, ViewKey,
 };

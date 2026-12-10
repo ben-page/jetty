@@ -5,24 +5,55 @@ use super::cpu::CpuState;
 use super::frame::{CursorCell, FrameMemory};
 use super::{INSTANCE_SIZE, PrepareStats, RenderShared, until_stable};
 use crate::grid::{
-    FG_SLOTS_PER_CELL, GridView, Instance, RowLayers, RowSearch, SLOTS_PER_CELL, build_row,
-    cursor_instance, premul,
+    CURSOR_SLOTS, FG_SLOTS_PER_CELL, GridView, Instance, PaneFocus, RowLayers, RowSearch,
+    SLOTS_PER_CELL, build_row, cursor_instance, hollow_cursor, premul,
 };
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
 use jetty_config::Rgb;
 use std::time::Instant;
 
+/// One grid's uniforms; the layout matches `Uniforms` in `shader.wgsl`.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 struct Uniforms {
     viewport: [f32; 2],
-    _pad: [f32; 2],
+    /// How far every pixel moves toward `dim_to`: 0 draws the grid as is.
+    dim: f32,
+    _pad: f32,
+    /// The default background, opaque, in 0..=1 (the framebuffer's gamma space).
+    dim_to: [f32; 4],
+}
+
+/// The uniforms of a grid drawn at `viewport_px` with `focus`: an unfocused grid is dimmed by
+/// `unfocused_dim` toward `background`, a focused one not at all.
+fn uniforms(
+    viewport_px: [f32; 2],
+    focus: PaneFocus,
+    unfocused_dim: f32,
+    background: Rgb,
+) -> Uniforms {
+    let channel = |c: u8| f32::from(c) / 255.0;
+    Uniforms {
+        viewport: viewport_px,
+        dim: match focus {
+            PaneFocus::Focused => 0.0,
+            PaneFocus::Unfocused => unfocused_dim,
+        },
+        _pad: 0.0,
+        dim_to: [
+            channel(background.0),
+            channel(background.1),
+            channel(background.2),
+            1.0,
+        ],
+    }
 }
 
 /// Per-terminal GPU state: the instance buffer with the fixed slot layout `[0]` clear, then the
 /// background layer `[1 + cell]`, then the foreground layer
-/// `[1 + cells + FG_SLOTS_PER_CELL * cell ..]` (`cell = row * cols + col`), last: cursor. It is
+/// `[1 + cells + FG_SLOTS_PER_CELL * cell ..]` (`cell = row * cols + col`), last: the cursor's
+/// [`CURSOR_SLOTS`]. It is
 /// drawn in buffer order, so every background is below every glyph.
 pub(crate) struct GridRenderer {
     pub(super) frame: FrameMemory,
@@ -37,6 +68,8 @@ struct GridBuffers {
     instances: wgpu::Buffer,
     uniforms: wgpu::Buffer,
     uniform_bg: Option<wgpu::BindGroup>,
+    /// The uniforms last written; `None` writes them.
+    last_uniforms: Option<Uniforms>,
 }
 
 /// Builds rows into reused scratch and uploads them.
@@ -79,6 +112,7 @@ impl GridBuffers {
                 mapped_at_creation: false,
             }),
             uniform_bg: None,
+            last_uniforms: None,
         }
     }
 
@@ -104,16 +138,17 @@ impl GridBuffers {
         }
     }
 
-    /// Writes the uniforms and the clear instance of a full rebuild.
+    /// Writes the uniforms when they changed: the viewport, the focus, the dim or the
+    /// background.
+    fn write_uniforms(&mut self, queue: &wgpu::Queue, u: Uniforms) {
+        if self.last_uniforms != Some(u) {
+            self.last_uniforms = Some(u);
+            queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        }
+    }
+
+    /// Writes the clear instance of a full rebuild.
     fn write_frame_start(&self, queue: &wgpu::Queue, cpu: &CpuState, viewport_px: [f32; 2]) {
-        queue.write_buffer(
-            &self.uniforms,
-            0,
-            bytemuck::bytes_of(&Uniforms {
-                viewport: viewport_px,
-                _pad: [0.0; 2],
-            }),
-        );
         let clear = Instance {
             size: viewport_px,
             color: clear_color(cpu.palette().background, cpu.opacity()),
@@ -122,7 +157,8 @@ impl GridBuffers {
         queue.write_buffer(&self.instances, 0, bytemuck::bytes_of(&clear));
     }
 
-    /// Writes the cursor instance, the last slot of a `cols` by `rows` grid.
+    /// Writes the cursor's instances, the last [`CURSOR_SLOTS`] of a `cols` by `rows` grid: the
+    /// shape's quad in a focused pane, a hollow box in an unfocused one.
     fn write_cursor(
         &self,
         queue: &wgpu::Queue,
@@ -130,20 +166,34 @@ impl GridBuffers {
         at: CursorCell,
         (cols, rows): (u16, u16),
     ) {
-        let inst = cursor_instance(
-            at.cursor,
-            cpu.cursor_shape(),
-            (cols, rows),
-            at.wide,
-            at.under,
-            cpu.metrics(),
-            cpu.palette(),
-        );
+        let insts = match at.focus {
+            PaneFocus::Focused => {
+                let mut out = [Instance::default(); CURSOR_SLOTS];
+                out[0] = cursor_instance(
+                    at.cursor,
+                    cpu.cursor_shape(),
+                    (cols, rows),
+                    at.wide,
+                    at.under,
+                    cpu.metrics(),
+                    cpu.palette(),
+                );
+                out
+            }
+            PaneFocus::Unfocused => hollow_cursor(
+                at.cursor,
+                (cols, rows),
+                at.wide,
+                at.under,
+                cpu.metrics(),
+                cpu.palette(),
+            ),
+        };
         let n = u64::from(cols) * u64::from(rows);
         queue.write_buffer(
             &self.instances,
             (1 + n * SLOTS_PER_CELL as u64) * INSTANCE_SIZE,
-            bytemuck::bytes_of(&inst),
+            bytemuck::cast_slice(&insts),
         );
     }
 }
@@ -231,6 +281,15 @@ impl GridRenderer {
         };
         self.buffers
             .ensure(device, &shared.uniform_bgl, plan.grow_to);
+        self.buffers.write_uniforms(
+            queue,
+            uniforms(
+                viewport_px,
+                grid.focus,
+                shared.cpu.unfocused_dim(),
+                shared.cpu.palette().background,
+            ),
+        );
         if plan.full {
             self.buffers
                 .write_frame_start(queue, &shared.cpu, viewport_px);
@@ -320,5 +379,28 @@ mod clear_color_tests {
                 "{opacity}: effective {effective}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod uniforms_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_unfocused_grid_is_dimmed_toward_the_background() {
+        let bg = Rgb(0, 51, 255);
+        let focused = uniforms([800.0, 600.0], PaneFocus::Focused, 0.2, bg);
+        assert_eq!(focused.viewport, [800.0, 600.0]);
+        assert_eq!(focused.dim, 0.0);
+        let unfocused = uniforms([800.0, 600.0], PaneFocus::Unfocused, 0.2, bg);
+        assert_eq!(unfocused.dim, 0.2);
+        assert_eq!(unfocused.dim_to, [0.0, 0.2, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn uniforms_match_the_shader_layout() {
+        // viewport (8) + dim (4) + pad (4) + dim_to (16, 16-aligned).
+        assert_eq!(std::mem::size_of::<Uniforms>(), 32);
+        assert_eq!(std::mem::offset_of!(Uniforms, dim_to), 16);
     }
 }

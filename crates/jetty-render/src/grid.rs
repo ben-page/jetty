@@ -50,6 +50,21 @@ pub(crate) struct Instance {
     pub kind: u32,
 }
 
+/// Instances reserved for the cursor: one quad for a solid shape, four edges for a hollow box.
+pub(crate) const CURSOR_SLOTS: usize = 4;
+
+/// Whether a pane has the keyboard, for how it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaneFocus {
+    /// It has the keyboard, or it is the only pane: drawn as is.
+    #[default]
+    Focused,
+    /// Another pane has the keyboard: dimmed toward the background by the window's unfocused dim
+    /// ([`RenderShared::set_unfocused_dim`](crate::pipeline::RenderShared::set_unfocused_dim)),
+    /// with a hollow box for a cursor.
+    Unfocused,
+}
+
 /// A selection in viewport cell coordinates, inclusive and ordered (`start` <= `end` in
 /// reading order; for blocks only the column extremes matter).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +131,8 @@ pub struct GridView {
     /// The other search matches visible (reused: the app clears and refills it). Changing them
     /// needs no dirty-row bookkeeping.
     pub search_matches: Vec<SelRange>,
+    /// Whether the pane has the keyboard. Changing it needs no dirty-row bookkeeping.
+    pub focus: PaneFocus,
 }
 
 impl GridView {
@@ -692,6 +709,36 @@ pub(crate) fn cursor_instance(
     }
 }
 
+/// The cursor of an unfocused pane: a hollow box over the cell, whatever the shape, so the
+/// cursor stays findable without looking like the keyboard's. Its edges take the colour a thin
+/// cursor would over `under` ([`cursor_color_over`]). Zero-size when hidden or outside the grid.
+pub(crate) fn hollow_cursor(
+    cursor: CursorView,
+    (grid_cols, grid_rows): (u16, u16),
+    wide: bool,
+    under: CellColours,
+    m: &CellMetrics,
+    palette: &Palette,
+) -> [Instance; CURSOR_SLOTS] {
+    if !cursor.visible || cursor.col >= grid_cols || cursor.row >= grid_rows {
+        return [Instance::default(); CURSOR_SLOTS];
+    }
+    let (x, y) = (f32::from(cursor.col) * m.w, f32::from(cursor.row) * m.h);
+    let w = if wide { m.w * 2.0 } else { m.w };
+    let t = m.line_th.max(1.0);
+    let color = premul(
+        cursor_color_over(palette.cursor, under.fg, under.bg, 1.0),
+        1.0,
+    );
+    let side = (m.h - 2.0 * t).max(0.0);
+    [
+        fill(x, y, w, t, color),
+        fill(x, y + m.h - t, w, t, color),
+        fill(x, y + t, t, side, color),
+        fill(x + w - t, y + t, t, side, color),
+    ]
+}
+
 /// Test data shared with `benches/build_row.rs`, which pulls the file in with `#[path]`.
 #[cfg(test)]
 mod mixed_row;
@@ -1162,6 +1209,47 @@ mod tests {
             );
             assert_eq!(drawn_shape(CursorShape::Unset, configured), configured);
         }
+    }
+
+    #[test]
+    fn an_unfocused_cursor_is_a_hollow_box_whatever_the_shape() {
+        let palette = Palette::new(&jetty_config::ColorScheme::default());
+        let under = CellColours::plain(&palette);
+        let color = premul(
+            cursor_color_over(palette.cursor, under.fg, under.bg, 1.0),
+            1.0,
+        );
+        let hollow = |c: CursorView, wide: bool| {
+            hollow_cursor(c, (10, 5), wide, under, &metrics(), &palette)
+        };
+        for shape in [CursorShape::Block, CursorShape::Beam, CursorShape::Unset] {
+            // Cell (row 1, col 2) of 16 × 32 px, edges 2 px (the line thickness).
+            let rects: Vec<_> = hollow(cursor(shape), false)
+                .iter()
+                .map(|i| (i.pos, i.size, i.color))
+                .collect();
+            assert_eq!(
+                rects,
+                [
+                    ([32.0, 32.0], [16.0, 2.0], color),
+                    ([32.0, 62.0], [16.0, 2.0], color),
+                    ([32.0, 34.0], [2.0, 28.0], color),
+                    ([46.0, 34.0], [2.0, 28.0], color),
+                ],
+                "{shape:?}"
+            );
+        }
+        // A wide character's box covers both cells.
+        let wide = hollow(cursor(CursorShape::Block), true);
+        assert_eq!((wide[0].size, wide[3].pos), ([32.0, 2.0], [62.0, 34.0]));
+        // Hidden: nothing.
+        let mut hidden = cursor(CursorShape::Block);
+        hidden.visible = false;
+        assert!(
+            hollow(hidden, false)
+                .iter()
+                .all(|i| *i == Instance::default())
+        );
     }
 
     #[test]

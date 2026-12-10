@@ -2,11 +2,13 @@
 //! rebuilds: CPU only, so it is tested without a GPU device.
 
 use crate::color::Palette;
-use crate::grid::{CellColours, GridView, SLOTS_PER_CELL, SelRange, colours_under_cursor};
+use crate::grid::{
+    CURSOR_SLOTS, CellColours, GridView, PaneFocus, SLOTS_PER_CELL, SelRange, colours_under_cursor,
+};
 use jetty_protocol::{CursorView, flags};
 
-/// What the cursor instance is drawn from: the cursor, whether its cell is wide, and the
-/// colours that cell is drawn in.
+/// What the cursor instances are drawn from: the cursor, whether its cell is wide, the colours
+/// that cell is drawn in, and whether the pane has the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CursorCell {
     /// Where the cursor is, and how it is drawn.
@@ -15,6 +17,8 @@ pub(crate) struct CursorCell {
     pub(crate) wide: bool,
     /// The colours drawn under the cursor, selection and search tints included.
     pub(crate) under: CellColours,
+    /// Whether the pane has the keyboard: an unfocused pane's cursor is a hollow box.
+    pub(crate) focus: PaneFocus,
 }
 
 /// What a [`GridRenderer`](super::GridRenderer) remembers between frames. Every buffer here is
@@ -46,7 +50,8 @@ pub(crate) struct FramePlan<'a> {
     pub(crate) rows: &'a [u16],
     /// The cursor instance is rewritten, from this; `None` keeps the one written.
     pub(crate) cursor: Option<CursorCell>,
-    /// Instance slots the frame draws: the clear, every cell's slots, the cursor.
+    /// Instance slots the frame draws: the clear, every cell's slots, the cursor's
+    /// [`CURSOR_SLOTS`].
     pub(crate) slots: u64,
     /// The new buffer capacity, in slots, when `slots` outgrew the old one.
     pub(crate) grow_to: Option<u64>,
@@ -97,7 +102,8 @@ impl FrameMemory {
             grid.mark_clean();
             return None;
         }
-        let slots = 2 + u64::from(cols) * u64::from(rows) * SLOTS_PER_CELL as u64;
+        let slots =
+            1 + u64::from(cols) * u64::from(rows) * SLOTS_PER_CELL as u64 + CURSOR_SLOTS as u64;
         let mut full = self.seen_epoch != Some(epoch)
             || self.dims != (cols, rows)
             || self.viewport_px.map(f32::to_bits) != viewport_px.map(f32::to_bits);
@@ -174,8 +180,8 @@ impl FrameMemory {
         }
     }
 
-    /// The cursor to write when it moved, changed, or its cell's width or colours did;
-    /// remembered as written.
+    /// The cursor to write when it moved, changed, its cell's width or colours did, or the pane
+    /// gained or lost the keyboard; remembered as written.
     fn cursor_changed(&mut self, grid: &GridView, palette: &Palette) -> Option<CursorCell> {
         let c = grid.cursor;
         let wide = c.col < grid.cols()
@@ -189,6 +195,7 @@ impl FrameMemory {
             cursor: c,
             wide,
             under,
+            focus: grid.focus,
         };
         if self.last_cursor == Some(now) {
             return None;
