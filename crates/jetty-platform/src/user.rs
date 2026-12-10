@@ -27,7 +27,8 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    /// The `index`th field of `getent passwd <uid>`, if `getent` is available and the field is not empty.
+    /// The `index`th field of `getent passwd <uid>`, empty or not, if `getent` is available and
+    /// the entry has that field.
     fn getent_field(index: usize) -> Option<String> {
         let uid = Uid::current().as_raw().to_string();
         let out = Command::new("getent")
@@ -38,16 +39,15 @@ mod tests {
             return None;
         }
         let line = String::from_utf8(out.stdout).ok()?;
-        let field = line.trim_end().split(':').nth(index)?.to_owned();
-        (!field.is_empty()).then_some(field)
+        Some(line.trim_end().split(':').nth(index)?.to_owned())
     }
 
-    /// The shell field (the last, seventh).
+    /// The shell field (the last, seventh), if it is not empty.
     fn getent_shell() -> Option<String> {
-        getent_field(6)
+        getent_field(6).filter(|shell| !shell.is_empty())
     }
 
-    /// The home field (the sixth).
+    /// The home field (the sixth), empty included, so the test sees an empty home refused.
     fn getent_home() -> Option<String> {
         getent_field(5)
     }
