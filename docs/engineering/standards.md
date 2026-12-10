@@ -170,6 +170,7 @@ A new crate needs a reason that its neighbors can't absorb. Prefer a module insi
   - The latency gate runs with `LATENCY_TARGET=jetty`; that preset runs the release server and client in a private XDG environment, so it never touches a running Jetty. The default of `perf-latency.sh` stays `spike` (ADR-0013 names it).
   - `REFRESH_HZ` is the monitor's refresh rate (one frame is the threshold); `release-gate.sh` requires it, and the probe warns if it differs from the capture's negotiated rate.
 - **Ignored tests:** the GPU (`jetty-render`) and real-daemon D-Bus (`jetty-dbus`) tests are `#[ignore]`d, so the gate skips them. The owner runs `scripts/check-ignored.sh` before a release and in any plan that touches the wgpu path or `jetty-dbus`; it fails when a set fails or runs no tests.
+- **A test that lacks what it needs never prints and returns:** it fails, naming what is missing. It is `#[ignore = "needs X"]` only where the gate cannot be expected to have X (a GPU, a font not in `crates/jetty-render/testdata/fonts/`), and then fails when run with `--ignored` without X.
 - Tests are deterministic: no sleeps for synchronization (use channels and timeouts), and time comes in through an injected `Clock` port in `core`.
 
 ## 4. Documentation

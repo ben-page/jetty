@@ -3,7 +3,7 @@
 //! is updated with sub-rectangle uploads only.
 //!
 //! [`Sheet`] (packing, growth, dirty rects, eviction) is pure and unit-tested. [`Atlas`] adds the
-//! font machinery (needs system fonts, so it is exercised by the app/screenshot checks).
+//! font machinery; its tests draw with the font bundled for tests (`testdata/fonts/`).
 //!
 //! Growth keeps every glyph's pixel position, so cached glyph rects stay valid (instances store
 //! texel coordinates; the shader normalizes by the texture size). When the sheet is full at the
@@ -16,10 +16,16 @@ use crate::fallback;
 use crate::ligature::{MAX_LIGATURE_RUN, RunShaper};
 use cosmic_text::{
     Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight,
-    Wrap,
+    Wrap, fontdb,
 };
 use jetty_config::FontSettings;
 use std::collections::HashMap;
+
+/// The family an unset `font.family` asks for (cosmic-text's generic monospace, which
+/// `FontSystem::new` also names). When it is not installed, cosmic-text's fallback picks a face.
+pub const DEFAULT_MONOSPACE_FAMILY: &str = "Noto Sans Mono";
+/// The locale of an atlas built by [`Atlas::with_font_db`].
+const FONT_DB_LOCALE: &str = "en-US";
 
 /// Initial atlas edge in texels.
 pub const INITIAL_SIZE: u32 = 512;
@@ -324,10 +330,40 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    /// Creates an atlas for `font` at `scale` (pixels per point) using `emoji` for emoji.
+    /// Creates an atlas on the system's fonts for `font` at `scale` (pixels per point) using
+    /// `emoji` for emoji.
     #[must_use]
     pub fn new(font: &FontSettings, emoji: &str, scale: f32) -> Self {
-        let mut fonts = FontSystem::new();
+        // cosmic-text's own loader: the system's fonts and the system's locale (which picks its
+        // per-script fallbacks). Building the second `FontSystem` below only filters faces
+        // already in memory.
+        let (locale, db) = FontSystem::new().into_locale_and_db();
+        Self::with_locale_and_db(locale, db, font, emoji, scale)
+    }
+
+    /// Creates an atlas that draws with the faces in `db` alone (no system font is read) for
+    /// `font` at `scale` using `emoji` for emoji. An unset `font.family` asks for
+    /// [`DEFAULT_MONOSPACE_FAMILY`], as [`Atlas::new`] does. cosmic-text's per-script fallbacks
+    /// use the locale `en-US`, so the result does not depend on the machine's.
+    #[must_use]
+    pub fn with_font_db(
+        db: fontdb::Database,
+        font: &FontSettings,
+        emoji: &str,
+        scale: f32,
+    ) -> Self {
+        Self::with_locale_and_db(FONT_DB_LOCALE.to_owned(), db, font, emoji, scale)
+    }
+
+    fn with_locale_and_db(
+        locale: String,
+        mut db: fontdb::Database,
+        font: &FontSettings,
+        emoji: &str,
+        scale: f32,
+    ) -> Self {
+        db.set_monospace_family(DEFAULT_MONOSPACE_FAMILY);
+        let mut fonts = FontSystem::new_with_locale_and_db(locale, db);
         let px = (font.size_px * scale).max(1.0);
         let mut scratch = Buffer::new(&mut fonts, Metrics::new(px, (px * 1.3).ceil()));
         // A ligature run (up to `MAX_LIGATURE_RUN` cells) is wider than the scratch buffer and
@@ -432,12 +468,6 @@ impl Atlas {
     fn family_used_styled(&mut self, text: &str, bold: bool, italic: bool) -> Option<String> {
         let i = self.shape_cell(truncate_cell_text(text), bold, italic)?;
         Some(self.usable_fallbacks[i].clone())
-    }
-
-    /// True if any installed face belongs to `family` (test helper for font-dependent tests).
-    #[cfg(test)]
-    pub(crate) fn has_family(&self, family: &str) -> bool {
-        fallback::is_installed(self.fonts.db(), family)
     }
 
     #[cfg(test)]
@@ -728,6 +758,38 @@ impl RunShaper for Atlas {
     }
 }
 
+/// The family of the font bundled for tests: Liberation Mono Regular, in `testdata/fonts/`
+/// (ADR-0024). It draws Latin and Hebrew and has no programming ligatures.
+#[cfg(test)]
+pub(crate) const TEST_FAMILY: &str = "Liberation Mono";
+
+/// The font bundled for tests, as its file's bytes.
+#[cfg(test)]
+pub(crate) const TEST_FONT_DATA: &[u8] =
+    include_bytes!("../testdata/fonts/LiberationMono-Regular.ttf");
+
+/// A font database holding only the font bundled for tests.
+#[cfg(test)]
+pub(crate) fn test_font_db() -> fontdb::Database {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(TEST_FONT_DATA.to_vec());
+    db
+}
+
+/// The test atlas: [`test_font_db`] alone (no system font is read), `family` as the primary,
+/// the default size at scale 1. Panics, naming it, when `family` is not in that database.
+#[cfg(test)]
+pub(crate) fn test_atlas(family: &str) -> Atlas {
+    let db = test_font_db();
+    assert!(
+        fallback::is_installed(&db, family),
+        "font family {family:?} is not in the test font database (it holds {TEST_FAMILY:?})"
+    );
+    let mut font = FontSettings::default();
+    font.family = Some(family.to_owned());
+    Atlas::with_font_db(db, &font, "Noto Color Emoji", 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,18 +849,36 @@ mod tests {
         );
         assert_eq!(f.monospace, ["DejaVu Sans Mono", "Fira Code"]);
 
-        // The system's own fonts, as every other `Atlas` test uses.
-        let atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        // A real database with the bundled face loaded twice lists its family once.
+        let mut db = test_font_db();
+        db.load_font_data(TEST_FONT_DATA.to_vec());
+        assert_eq!(db.len(), 2);
+        let atlas = Atlas::with_font_db(db, &FontSettings::default(), "Noto Color Emoji", 1.0);
         let f = atlas.font_families();
-        assert!(!f.all.is_empty(), "the system has fonts");
+        assert_eq!(f.all, [TEST_FAMILY]);
         assert!(sorted_unique(&f.all), "{:?}", f.all);
         assert!(sorted_unique(&f.monospace), "{:?}", f.monospace);
         assert!(f.monospace.iter().all(|m| f.all.contains(m)));
     }
 
     #[test]
+    fn the_test_atlas_holds_only_the_bundled_family() {
+        let atlas = test_atlas(TEST_FAMILY);
+        let f = atlas.font_families();
+        assert_eq!(f.all, [TEST_FAMILY], "no system font was read");
+        assert_eq!(f.monospace, [TEST_FAMILY]);
+    }
+
+    #[test]
+    #[should_panic(expected = "\"No Such Family 7f3a\" is not in the test font database")]
+    fn a_missing_family_fails_the_test() {
+        let _ = test_atlas("No Such Family 7f3a");
+    }
+
+    #[test]
     fn changing_the_emoji_font_drops_cached_glyphs() {
-        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        // The emoji font is not in the test database; the cache and the epoch are what is tested.
+        let mut atlas = test_atlas(TEST_FAMILY);
         atlas.glyph("😀", false, false);
         assert!(atlas.cache_len() > 0, "the emoji glyph was cached");
         let before = atlas.epoch();
@@ -809,7 +889,9 @@ mod tests {
 
     #[test]
     fn a_right_to_left_glyph_sits_in_its_cell() {
-        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        // The test font draws Hebrew; it lacks Arabic, whose letter draws the font's missing-glyph
+        // box, still laid out right to left.
+        let mut atlas = test_atlas(TEST_FAMILY);
         let cell = atlas.metrics.w;
         for (text, bold, italic) in [
             ("\u{5d0}", false, false),
@@ -825,28 +907,95 @@ mod tests {
                 .glyph(text, bold, italic)
                 .unwrap_or_else(|| panic!("no font draws {text:?}"));
             let (left, right) = (g.offset[0], g.offset[0] + g.src.w as f32);
-            // A fallback face's letter may be a pixel wider than the cell or have a negative
-            // bearing, so the bitmap may overhang by a quarter cell; the bug put it ~11 cells out.
-            let slack = cell / 4.0;
+            // The one regular face's synthetic italic leans a pixel past the right edge; the bug
+            // put the glyph about 7 em to the right.
+            let lean = if italic { 1.0 } else { 0.0 };
             assert!(
-                left >= -slack && right <= cell + slack,
+                left >= 0.0 && right <= cell + lean,
                 "{text:?} bold={bold} italic={italic}: [{left}, {right}] outside cell width {cell}"
             );
         }
         // Left-to-right offsets are as they were before the fix.
         assert_eq!(
             atlas.glyph("a", false, false).map(|g| g.offset),
-            Some([0.0, 7.0])
+            Some([0.0, 6.0])
         );
         assert_eq!(
             atlas.glyph("M", false, false).map(|g| g.offset),
-            Some([0.0, 5.0])
+            Some([0.0, 4.0])
         );
     }
 
     #[test]
+    fn bold_and_italic_draw_from_the_one_regular_face() {
+        // The test font has no bold or italic face: every style still draws, in its cell, and
+        // italic is the regular face leaned (cosmic-text's synthetic italic).
+        let mut atlas = test_atlas(TEST_FAMILY);
+        let cell = atlas.metrics.w;
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let g = atlas
+                .glyph("d", bold, italic)
+                .unwrap_or_else(|| panic!("bold={bold} italic={italic}: no glyph"));
+            let (left, right) = (g.offset[0], g.offset[0] + g.src.w as f32);
+            assert!(
+                left >= 0.0 && right <= cell + 2.0,
+                "bold={bold} italic={italic}: [{left}, {right}] in a {cell} px cell"
+            );
+        }
+        assert_eq!(atlas.cache_len(), 1, "one entry, four styles");
+        assert_eq!(atlas.take_rasterized(), 4);
+        let pixels = |atlas: &mut Atlas, italic: bool| {
+            let g = atlas.glyph("d", false, italic).expect("a glyph");
+            let rows = (g.src.y..g.src.y + g.src.h).map(|y| {
+                (g.src.x..g.src.x + g.src.w)
+                    .map(|x| atlas.sheet.pixel(x, y)[3])
+                    .collect::<Vec<_>>()
+            });
+            (g.offset, rows.collect::<Vec<_>>())
+        };
+        assert_ne!(
+            pixels(&mut atlas, false),
+            pixels(&mut atlas, true),
+            "italic leans"
+        );
+    }
+
+    #[test]
+    fn a_character_the_font_lacks_draws_the_missing_glyph_box() {
+        // Neither the test font nor a fallback draws these: each gets the font's missing-glyph
+        // box, inside its cell, and a cache entry of its own.
+        let mut atlas = test_atlas(TEST_FAMILY);
+        let cell = atlas.metrics;
+        let boxes: Vec<GlyphInfo> = ["中", "\u{627}", "\u{10ffff}"]
+            .iter()
+            .map(|t| {
+                atlas
+                    .glyph(t, false, false)
+                    .unwrap_or_else(|| panic!("{t:?}: no glyph"))
+            })
+            .collect();
+        for g in &boxes {
+            assert_eq!(
+                (g.src.w, g.src.h),
+                (boxes[0].src.w, boxes[0].src.h),
+                "{g:?}"
+            );
+            assert_eq!(g.offset, boxes[0].offset, "{g:?}");
+            assert!(
+                g.offset[0] >= 0.0 && g.offset[0] + g.src.w as f32 <= cell.w,
+                "{g:?}"
+            );
+            assert!(
+                g.offset[1] >= 0.0 && g.offset[1] + g.src.h as f32 <= cell.h,
+                "{g:?}"
+            );
+        }
+        assert_eq!(atlas.cache_len(), 3);
+    }
+
+    #[test]
     fn same_emoji_font_changes_nothing() {
-        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        let mut atlas = test_atlas(TEST_FAMILY);
         atlas.glyph("😀", false, false);
         let (len, before) = (atlas.cache_len(), atlas.epoch());
         atlas.set_emoji_font("Noto Color Emoji");
@@ -854,10 +1003,10 @@ mod tests {
         assert_eq!(atlas.epoch(), before);
     }
 
-    /// An atlas with primary `DejaVu Sans Mono` and `fallbacks`, or `None` (with the reason
-    /// printed) when a family the test needs is not installed: these tests use the system
-    /// fonts, like every other `Atlas` test.
-    fn atlas_with(fallbacks: &[&str], needs: &[&str]) -> Option<Atlas> {
+    /// An atlas on the system's fonts with primary `DejaVu Sans Mono` and `fallbacks`; fails the
+    /// test, naming the family, when it or a family in `needs` is not installed. Only tests
+    /// marked `#[ignore = "needs <family>"]` use it: the gate reads no system font.
+    fn atlas_with(fallbacks: &[&str], needs: &[&str]) -> Atlas {
         let dejavu = "DejaVu Sans Mono";
         let needs: Vec<&str> = std::iter::once(dejavu)
             .chain(needs.iter().copied())
@@ -865,27 +1014,27 @@ mod tests {
         atlas_for(dejavu, fallbacks, &needs)
     }
 
-    /// An atlas with primary `primary` and `fallbacks`, or `None` (reason printed) when a
-    /// family in `needs` is not installed.
-    fn atlas_for(primary: &str, fallbacks: &[&str], needs: &[&str]) -> Option<Atlas> {
+    /// An atlas on the system's fonts with primary `primary` and `fallbacks`; fails the test,
+    /// naming the family, when a family in `needs` is not installed (`#[ignore]`d tests only).
+    fn atlas_for(primary: &str, fallbacks: &[&str], needs: &[&str]) -> Atlas {
         let mut font = FontSettings::default();
         font.family = Some(primary.to_owned());
         font.fallbacks = fallbacks.iter().map(|&f| f.to_owned()).collect();
         let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0);
         for family in needs {
-            if !fallback::is_installed(atlas.fonts.db(), family) {
-                eprintln!("skipped: font family {family:?} is not installed");
-                return None;
-            }
+            assert!(
+                fallback::is_installed(atlas.fonts.db(), family),
+                "font family {family:?} is not installed"
+            );
         }
-        Some(atlas)
+        atlas
     }
 
     #[test]
     #[ignore = "needs JetBrains Mono"]
     fn jetbrains_mono_joins_arrows() {
         let jb = "JetBrains Mono";
-        let mut atlas = atlas_for(jb, &[], &[jb]).expect("JetBrains Mono is installed");
+        let mut atlas = atlas_for(jb, &[], &[jb]);
         for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
             assert!(
                 atlas.joins("->", bold, italic),
@@ -908,9 +1057,7 @@ mod tests {
 
     #[test]
     fn a_font_without_ligatures_joins_nothing() {
-        let Some(mut atlas) = atlas_with(&[], &[]) else {
-            return;
-        };
+        let mut atlas = test_atlas(TEST_FAMILY);
         for run in ["->", "=>", "!=", "===", "<=", "::", "+-"] {
             assert!(!atlas.joins(run, false, false), "{run}");
         }
@@ -924,11 +1071,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs Noto Sans Mono CJK SC"]
     fn missing_primary_resolves_to_the_face_that_draws_latin() {
         let (missing, cjk) = ("No Such Family 7f3a", "Noto Sans Mono CJK SC");
-        let Some(mut atlas) = atlas_for(missing, &[cjk], &[cjk]) else {
-            return;
-        };
+        let mut atlas = atlas_for(missing, &[cjk], &[cjk]);
         assert_eq!(
             atlas.family_used("a"),
             None,
@@ -938,11 +1084,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs DejaVu Sans Mono and Noto Sans Mono CJK SC"]
     fn fallback_family_draws_a_char_the_primary_lacks() {
         let cjk = "Noto Sans Mono CJK SC";
-        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
-            return;
-        };
+        let mut atlas = atlas_with(&[cjk], &[cjk]);
         assert_eq!(atlas.family_used("中").as_deref(), Some(cjk));
         assert!(atlas.glyph("中", false, false).is_some());
         assert_eq!(atlas.family_used("a"), None, "the primary draws Latin");
@@ -958,22 +1103,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs DejaVu Sans Mono, Noto Sans CJK JP and Noto Sans Mono CJK SC"]
     fn fallbacks_are_tried_in_order_and_missing_ones_skipped() {
         let (jp, sc) = ("Noto Sans CJK JP", "Noto Sans Mono CJK SC");
-        let Some(mut atlas) = atlas_with(&["No Such Family 7f3a", jp, sc], &[jp, sc]) else {
-            return;
-        };
+        let mut atlas = atlas_with(&["No Such Family 7f3a", jp, sc], &[jp, sc]);
         assert_eq!(atlas.family_used("中").as_deref(), Some(jp));
         atlas.set_fallbacks(&[sc.to_owned(), jp.to_owned()]);
         assert_eq!(atlas.family_used("中").as_deref(), Some(sc));
     }
 
     #[test]
+    #[ignore = "needs DejaVu Sans Mono and Noto Sans Mono CJK SC"]
     fn bold_and_italic_primary_faces_do_not_fall_back() {
         let cjk = "Noto Sans Mono CJK SC";
-        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
-            return;
-        };
+        let mut atlas = atlas_with(&[cjk], &[cjk]);
         for (bold, italic) in [(true, false), (false, true), (true, true)] {
             assert_eq!(
                 atlas.family_used_styled("a", bold, italic),
@@ -988,11 +1131,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs DejaVu Sans Mono and Noto Sans Mono CJK SC"]
     fn cache_hits_never_reach_the_fallback_logic() {
         let cjk = "Noto Sans Mono CJK SC";
-        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
-            return;
-        };
+        let mut atlas = atlas_with(&[cjk], &[cjk]);
         atlas.glyph("中", false, false);
         let trials = atlas.fallback_trials;
         assert!(trials > 0, "the miss consulted the fallbacks");
@@ -1003,21 +1145,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs DejaVu Sans Mono and Noto Sans Mono CJK SC"]
     fn emoji_keep_the_emoji_font() {
         let cjk = "Noto Sans Mono CJK SC";
-        let Some(mut atlas) = atlas_with(&[cjk], &[cjk]) else {
-            return;
-        };
+        let mut atlas = atlas_with(&[cjk], &[cjk]);
         assert_eq!(atlas.family_used("😀"), None);
         assert_eq!(atlas.fallback_trials, 0, "emoji never try the fallbacks");
     }
 
     #[test]
+    #[ignore = "needs DejaVu Sans Mono and Noto Sans Mono CJK SC"]
     fn set_font_applies_the_fallback_list() {
         let cjk = "Noto Sans Mono CJK SC";
-        let Some(mut atlas) = atlas_with(&[], &[cjk]) else {
-            return;
-        };
+        let mut atlas = atlas_with(&[], &[cjk]);
         assert_eq!(atlas.family_used("中"), None);
         let mut font = FontSettings::default();
         font.family = Some("DejaVu Sans Mono".to_owned());
@@ -1028,7 +1168,7 @@ mod tests {
 
     #[test]
     fn glyph_cache_is_bounded() {
-        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        let mut atlas = test_atlas(TEST_FAMILY);
         let epoch = atlas.epoch();
         // Distinct all-blank keys (NUL / space mixes) cost no rasterization.
         for i in 0..(MAX_CACHE_ENTRIES + 100) {
@@ -1046,7 +1186,9 @@ mod tests {
 
     #[test]
     fn cache_holds_a_large_screen_of_distinct_glyphs() {
-        let mut atlas = Atlas::new(&FontSettings::default(), "Noto Color Emoji", 1.0);
+        // The test font lacks these, so each draws its missing-glyph box: one cache entry and
+        // one sheet allocation per char all the same.
+        let mut atlas = test_atlas(TEST_FAMILY);
         let epoch = atlas.epoch();
         for i in 0..20_000u32 {
             let c = char::from_u32(0x4E00 + i).unwrap();

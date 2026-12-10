@@ -495,6 +495,7 @@ pub(crate) fn cursor_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atlas::{TEST_FAMILY, test_atlas};
     use crate::ligature::RunShaper;
     use jetty_protocol::{Color, Style};
 
@@ -528,19 +529,6 @@ mod tests {
             &metrics(),
             &palette,
         )
-    }
-
-    /// An atlas on `DejaVu Sans Mono`, or `None` (reason printed) when it is not installed: the
-    /// instance tests below pin glyph rects rasterized from it.
-    fn dejavu_atlas() -> Option<Atlas> {
-        let mut font = jetty_config::FontSettings::default();
-        font.family = Some("DejaVu Sans Mono".to_owned());
-        let atlas = Atlas::new(&font, "Noto Color Emoji", 1.0);
-        if !atlas.has_family("DejaVu Sans Mono") {
-            eprintln!("skipped: font family \"DejaVu Sans Mono\" is not installed");
-            return None;
-        }
-        Some(atlas)
     }
 
     fn styled(text: &str, fg: Color, bg: Color, flags: u16) -> DecodedCell {
@@ -588,41 +576,91 @@ mod tests {
             .collect()
     }
 
-    /// The non-empty instances of `out`, one line each: slot index, then every field.
-    fn dump(out: &[Instance]) -> String {
-        use std::fmt::Write as _;
-        let mut s = String::new();
-        for (i, inst) in out.iter().enumerate() {
-            if *inst != Instance::default() {
-                let _ = writeln!(
-                    s,
-                    "{i} {:?} {:?} {:?} {:?} {}",
-                    inst.pos, inst.size, inst.uv, inst.color, inst.kind
-                );
-            }
-        }
-        s
+    /// What a slot draws, in terms that do not depend on the font's pixels.
+    #[derive(Clone, Copy, Debug)]
+    enum Quad {
+        /// The cell's background.
+        Background,
+        /// The atlas's own glyph for `(text, bold, italic)`.
+        Glyph(&'static str, bool, bool),
+        Underline,
+        Strike,
+        /// The one segment of a box-drawing char.
+        BoxLine(char),
     }
 
+    const FG: [u8; 4] = [216, 216, 216, 255];
+    const SELECTED: [u8; 4] = [42, 45, 48, 255];
+
     /// `mixed_row` as `build_row` drew it before ligatures existed (captured at 3bd04ec, row 1,
-    /// columns 1..3 selected, no search), on `DejaVu Sans Mono` at 14 px with the `jetty-dark`
-    /// scheme (named, so a change of the default scheme does not move it).
-    const MIXED_ROW_BEFORE_LIGATURES: &str = concat!(
-        "1 [0.0, 25.0] [8.0, 8.0] [1.0, 1.0, 9.0, 9.0] [204, 102, 102, 255] 1\n",
-        "7 [9.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [42, 45, 48, 255] 0\n",
-        "8 [11.0, 29.0] [4.0, 1.0] [10.0, 1.0, 14.0, 2.0] [216, 216, 216, 255] 1\n",
-        "14 [18.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [42, 45, 48, 255] 0\n",
-        "15 [18.0, 25.0] [8.0, 7.0] [15.0, 1.0, 23.0, 8.0] [216, 216, 216, 255] 1\n",
-        "22 [28.0, 22.0] [7.0, 11.0] [24.0, 1.0, 31.0, 12.0] [216, 216, 216, 255] 1\n",
-        "26 [27.0, 36.0] [9.0, 1.0] [0.0, 0.0, 0.0, 0.0] [216, 216, 216, 255] 0\n",
-        "29 [36.0, 26.0] [8.0, 4.0] [32.0, 1.0, 40.0, 5.0] [216, 216, 216, 255] 1\n",
-        "36 [45.0, 26.0] [8.0, 4.0] [41.0, 1.0, 49.0, 5.0] [216, 216, 216, 255] 1\n",
-        "41 [45.0, 29.0] [9.0, 1.0] [0.0, 0.0, 0.0, 0.0] [216, 216, 216, 255] 0\n",
-        "43 [54.0, 28.0] [9.0, 1.0] [0.0, 0.0, 0.0, 0.0] [216, 216, 216, 255] 0\n",
-        "49 [63.0, 19.0] [9.0, 19.0] [0.0, 0.0, 0.0, 0.0] [0, 0, 200, 255] 0\n",
-        "64 [81.0, 23.0] [9.0, 10.0] [50.0, 1.0, 59.0, 11.0] [216, 216, 216, 255] 1\n",
-        "78 [102.0, 23.0] [2.0, 10.0] [60.0, 1.0, 62.0, 11.0] [216, 216, 216, 255] 1\n",
-    );
+    /// columns 1..3 selected, no search, the `jetty-dark` scheme, named so a change of the
+    /// default scheme does not move it): each non-empty slot's index, kind and colour, and what
+    /// it draws. It holds no texel rect and no glyph size: [`check_mixed_row`] places fills from
+    /// [`CellMetrics`] and checks each glyph quad against the atlas's own [`GlyphInfo`].
+    const MIXED_ROW_BEFORE_LIGATURES: &[(usize, u32, [u8; 4], Quad)] = &[
+        (
+            1,
+            KIND_MASK,
+            [204, 102, 102, 255],
+            Quad::Glyph("a", true, false),
+        ),
+        (7, KIND_FILL, SELECTED, Quad::Background),
+        (8, KIND_MASK, FG, Quad::Glyph("-", false, false)),
+        (14, KIND_FILL, SELECTED, Quad::Background),
+        (15, KIND_MASK, FG, Quad::Glyph(">", false, false)),
+        (22, KIND_MASK, FG, Quad::Glyph("b", false, false)),
+        (26, KIND_FILL, FG, Quad::Underline),
+        (29, KIND_MASK, FG, Quad::Glyph("=", false, true)),
+        (36, KIND_MASK, FG, Quad::Glyph("=", false, false)),
+        (41, KIND_FILL, FG, Quad::Strike),
+        (43, KIND_FILL, FG, Quad::BoxLine('\u{2500}')),
+        (49, KIND_FILL, [0, 0, 200, 255], Quad::Background),
+        (64, KIND_MASK, FG, Quad::Glyph("W", false, false)),
+        (78, KIND_MASK, FG, Quad::Glyph("!", false, false)),
+    ];
+
+    /// Asserts that `out` (row `row`, interleaved) holds exactly the quads of
+    /// [`MIXED_ROW_BEFORE_LIGATURES`] for `atlas`'s metrics and glyphs.
+    fn check_mixed_row(out: &[Instance], atlas: &mut Atlas, row: u16) {
+        let m = atlas.metrics;
+        let drawn: Vec<usize> = (0..out.len())
+            .filter(|&i| out[i] != Instance::default())
+            .collect();
+        let want: Vec<usize> = MIXED_ROW_BEFORE_LIGATURES.iter().map(|w| w.0).collect();
+        assert_eq!(drawn, want, "the non-empty slots");
+        for &(i, kind, color, quad) in MIXED_ROW_BEFORE_LIGATURES {
+            let (x, y) = ((i / SLOTS_PER_CELL) as f32 * m.w, f32::from(row) * m.h);
+            let got = out[i];
+            assert_eq!((got.kind, got.color), (kind, color), "slot {i}: {quad:?}");
+            let expected = match quad {
+                Quad::Background => fill(x, y, m.w, m.h, color),
+                Quad::Underline => fill(x, y + m.underline_y, m.w, m.line_th, color),
+                Quad::Strike => fill(x, y + m.strike_y, m.w, m.line_th, color),
+                Quad::BoxLine(c) => {
+                    let segs = box_segments(c).expect("a box-drawing char");
+                    let [sx, sy, sw, sh] = segs[0].to_px([x, y], m.w, m.h).expect("a segment");
+                    fill(sx, sy, sw, sh, color)
+                }
+                Quad::Glyph(text, bold, italic) => {
+                    let g = atlas.glyph(text, bold, italic).expect("the font draws it");
+                    let src = g.src;
+                    Instance {
+                        pos: [x + g.offset[0], y + g.offset[1]],
+                        size: [src.w as f32, src.h as f32],
+                        uv: [
+                            src.x as f32,
+                            src.y as f32,
+                            (src.x + src.w) as f32,
+                            (src.y + src.h) as f32,
+                        ],
+                        color,
+                        kind,
+                    }
+                }
+            };
+            assert_eq!(got, expected, "slot {i}: {quad:?}");
+        }
+    }
 
     /// The scheme `MIXED_ROW_BEFORE_LIGATURES` was captured with.
     fn jetty_dark() -> jetty_config::ColorScheme {
@@ -631,9 +669,7 @@ mod tests {
 
     #[test]
     fn ligatures_off_builds_identical_instances() {
-        let Some(mut atlas) = dejavu_atlas() else {
-            return;
-        };
+        let mut atlas = test_atlas(TEST_FAMILY);
         let palette = Palette::new(&jetty_dark());
         let cells = mixed_row();
         let mut layers = RowLayers::default();
@@ -652,16 +688,14 @@ mod tests {
         );
         let out = interleaved(&layers);
         assert_eq!(out.len(), cells.len() * SLOTS_PER_CELL);
-        assert_eq!(dump(&out), MIXED_ROW_BEFORE_LIGATURES);
+        check_mixed_row(&out, &mut atlas, 1);
     }
 
     #[test]
     fn font_without_ligatures_draws_as_before() {
-        // DejaVu Sans Mono joins none of the row's candidates (`->` here), so with ligatures on
-        // the row draws exactly as with them off.
-        let Some(mut atlas) = dejavu_atlas() else {
-            return;
-        };
+        // The test font joins none of the row's candidates (`->` here), so with ligatures on the
+        // row draws exactly as with them off.
+        let mut atlas = test_atlas(TEST_FAMILY);
         let palette = Palette::new(&jetty_dark());
         let cells = mixed_row();
         let mut planner = LigaturePlanner::new();
@@ -680,7 +714,7 @@ mod tests {
             &mut layers,
         );
         let out = interleaved(&layers);
-        assert_eq!(dump(&out), MIXED_ROW_BEFORE_LIGATURES);
+        check_mixed_row(&out, &mut atlas, 1);
     }
 
     /// Joins `->` only.
@@ -702,9 +736,7 @@ mod tests {
 
     #[test]
     fn joined_run_draws_once_and_covered_cells_keep_backgrounds() {
-        let Some(mut atlas) = dejavu_atlas() else {
-            return;
-        };
+        let mut atlas = test_atlas(TEST_FAMILY);
         let palette = Palette::new(&jetty_config::ColorScheme::default());
         let d = Color::Default;
         let cells = vec![

@@ -1,6 +1,7 @@
 //! Headless GPU smoke test: renders a small grid to an offscreen texture and checks pixels.
-//! Needs a Vulkan/GL adapter and system fonts, so it is `#[ignore]`d in CI; run with
-//! `cargo test -p jetty-render --test gpu_smoke -- --ignored`.
+//! Needs a Vulkan/GL adapter, so it is `#[ignore]`d in CI; run with
+//! `scripts/check-ignored.sh gpu`. It draws with the font bundled for tests and reads no system
+//! font.
 
 #![allow(clippy::pedantic, clippy::expect_used, clippy::unwrap_used)]
 
@@ -40,6 +41,28 @@ fn style(fg: Color, bg: Color, flags: u16) -> Style {
     s
 }
 
+/// The font bundled for tests (`testdata/fonts/`, ADR-0024) and its family.
+const TEST_FONT: &[u8] = include_bytes!("../testdata/fonts/LiberationMono-Regular.ttf");
+const TEST_FAMILY: &str = "Liberation Mono";
+
+/// The shared render state for `font` (its family replaced by the test font's), on a database
+/// holding only the test font.
+fn test_shared(device: &wgpu::Device, font: &FontSettings, colors: &ColorScheme) -> RenderShared {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_font_data(TEST_FONT.to_vec());
+    let mut font = font.clone();
+    font.family = Some(TEST_FAMILY.to_owned());
+    RenderShared::with_font_db(
+        device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        db,
+        &font,
+        "Noto Color Emoji",
+        colors,
+        1.0,
+    )
+}
+
 fn cell(text: &str, style: Style) -> DecodedCell {
     DecodedCell {
         text: text.to_owned(),
@@ -49,7 +72,7 @@ fn cell(text: &str, style: Style) -> DecodedCell {
 }
 
 #[test]
-#[ignore = "needs a GPU and system fonts"]
+#[ignore = "needs a GPU"]
 fn renders_grid_offscreen() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -58,14 +81,7 @@ fn renders_grid_offscreen() {
         block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
 
     let colors = ColorScheme::default();
-    let shared = RenderShared::new(
-        &device,
-        wgpu::TextureFormat::Rgba8Unorm,
-        &FontSettings::default(),
-        "Noto Color Emoji",
-        &colors,
-        1.0,
-    );
+    let shared = test_shared(&device, &FontSettings::default(), &colors);
     let (cw, ch) = shared.cell_size();
     let mut res = RenderResources::new(shared);
     let mut grid = GridView::new(6, 3);
@@ -308,7 +324,7 @@ fn draw_offscreen(
 }
 
 #[test]
-#[ignore = "needs a GPU and system fonts"]
+#[ignore = "needs a GPU"]
 fn search_match_tints_its_cells() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -316,14 +332,7 @@ fn search_match_tints_its_cells() {
     let (device, queue) =
         block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
     let colors = ColorScheme::default();
-    let shared = RenderShared::new(
-        &device,
-        wgpu::TextureFormat::Rgba8Unorm,
-        &FontSettings::default(),
-        "Noto Color Emoji",
-        &colors,
-        1.0,
-    );
+    let shared = test_shared(&device, &FontSettings::default(), &colors);
     let (cw, ch) = shared.cell_size();
     let mut res = RenderResources::new(shared);
     // Blank cells: only the backgrounds differ.
@@ -369,25 +378,16 @@ fn search_match_tints_its_cells() {
 }
 
 #[test]
-#[ignore = "needs a GPU and system fonts"]
+#[ignore = "needs a GPU"]
 fn ligatures_rebuild_and_leave_unjoined_text_identical() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .expect("adapter");
     let (device, queue) =
         block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
-    // DejaVu Sans Mono has no programming ligatures: turning them on must not change a pixel.
-    let mut font = FontSettings::default();
-    font.family = Some("DejaVu Sans Mono".to_owned());
+    // The test font has no programming ligatures: turning them on must not change a pixel.
     let colors = ColorScheme::default();
-    let shared = RenderShared::new(
-        &device,
-        wgpu::TextureFormat::Rgba8Unorm,
-        &font,
-        "Noto Color Emoji",
-        &colors,
-        1.0,
-    );
+    let shared = test_shared(&device, &FontSettings::default(), &colors);
     let (cw, ch) = shared.cell_size();
     let mut res = RenderResources::new(shared);
     let text = "a->b != c :: d === e <= f";
@@ -438,7 +438,7 @@ fn ligatures_rebuild_and_leave_unjoined_text_identical() {
 }
 
 #[test]
-#[ignore = "needs a GPU and system fonts"]
+#[ignore = "needs a GPU"]
 fn ligatures_on_in_the_settings_start_on() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -447,14 +447,7 @@ fn ligatures_on_in_the_settings_start_on() {
         block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
     let mut font = FontSettings::default();
     font.ligatures = true;
-    let shared = RenderShared::new(
-        &device,
-        wgpu::TextureFormat::Rgba8Unorm,
-        &font,
-        "Noto Color Emoji",
-        &ColorScheme::default(),
-        1.0,
-    );
+    let shared = test_shared(&device, &font, &ColorScheme::default());
     let mut res = RenderResources::new(shared);
     let mut grid = GridView::new(4, 2);
     grid.cells[0] = cell("-", Style::default());
@@ -470,7 +463,7 @@ fn ligatures_on_in_the_settings_start_on() {
 }
 
 #[test]
-#[ignore = "needs a GPU and system fonts"]
+#[ignore = "needs a GPU"]
 fn italic_overhang_shows_over_the_next_cells_background() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -478,14 +471,7 @@ fn italic_overhang_shows_over_the_next_cells_background() {
     let (device, queue) =
         block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
     let colors = ColorScheme::default();
-    let shared = RenderShared::new(
-        &device,
-        wgpu::TextureFormat::Rgba8Unorm,
-        &FontSettings::default(),
-        "Noto Color Emoji",
-        &colors,
-        1.0,
-    );
+    let shared = test_shared(&device, &FontSettings::default(), &colors);
     let (cw, ch) = shared.cell_size();
     let mut res = RenderResources::new(shared);
     let bg = colors.background;
@@ -493,8 +479,10 @@ fn italic_overhang_shows_over_the_next_cells_background() {
     let italic = style(Color::Default, Color::Default, flags::ITALIC);
     let on_blue = style(Color::Default, Color::Rgb(0, 0, 200), 0);
     // Row 0: an italic letter, then a default-background cell (its overhang shows there).
-    // Row 1: the same letter, then a blue cell, which must not cover the overhang.
-    for letter in ["d", "f", "l", "b"] {
+    // Row 1: the same letter, then a blue cell, which must not cover the overhang. The test font
+    // has no italic face; its synthetic italic leans the regular one.
+    let candidates = ["d", "f", "l", "b"];
+    for letter in candidates {
         let mut grid = GridView::new(2, 2);
         grid.cells[0] = cell(letter, italic);
         grid.cells[2] = cell(letter, italic);
@@ -525,5 +513,5 @@ fn italic_overhang_shows_over_the_next_cells_background() {
         );
         return;
     }
-    eprintln!("skipped: no candidate italic glyph overhangs its cell in the default font");
+    panic!("no candidate italic glyph ({candidates:?}) overhangs its cell in {TEST_FAMILY:?}");
 }

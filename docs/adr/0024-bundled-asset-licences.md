@@ -12,6 +12,7 @@ ADR-0008 sets the licence of Jetty's own code and has `deny.toml` police the lic
 - Each asset ships unmodified, with its licence file beside it.
 - Bundled assets are listed here:
   - Inter Regular and Medium, `assets/fonts/`, SIL OFL 1.1, licence in `assets/fonts/OFL.txt`.
+  - Liberation Mono Regular 2.1.5, `crates/jetty-render/testdata/fonts/`, SIL OFL 1.1, licence in `crates/jetty-render/testdata/fonts/OFL.txt`; for tests only, never shipped.
 - Any other asset licence, or a modified asset, needs a new decision.
 
 This adds a case ADR-0008 does not cover. It does not supersede it.

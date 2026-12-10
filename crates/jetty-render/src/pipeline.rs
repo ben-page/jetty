@@ -86,8 +86,9 @@ fn bgl_entry(
 }
 
 impl RenderShared {
-    /// Builds the pipeline for `format` and an atlas for `fonts`/`emoji_font` at `scale`
-    /// (pixels per point), with ligatures on when `fonts.ligatures` says so.
+    /// Builds the pipeline for `format` and an atlas on the system's fonts for
+    /// `fonts`/`emoji_font` at `scale` (pixels per point), with ligatures on when
+    /// `fonts.ligatures` says so.
     #[must_use]
     pub fn new(
         device: &wgpu::Device,
@@ -96,6 +97,33 @@ impl RenderShared {
         emoji_font: &str,
         colors: &ColorScheme,
         scale: f32,
+    ) -> Self {
+        let atlas = Atlas::new(fonts, emoji_font, scale);
+        Self::with_atlas(device, format, atlas, fonts.ligatures, colors)
+    }
+
+    /// As [`RenderShared::new`], with an atlas that draws with the faces in `db` alone
+    /// ([`Atlas::with_font_db`]).
+    #[must_use]
+    pub fn with_font_db(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        db: cosmic_text::fontdb::Database,
+        fonts: &FontSettings,
+        emoji_font: &str,
+        colors: &ColorScheme,
+        scale: f32,
+    ) -> Self {
+        let atlas = Atlas::with_font_db(db, fonts, emoji_font, scale);
+        Self::with_atlas(device, format, atlas, fonts.ligatures, colors)
+    }
+
+    fn with_atlas(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        mut atlas: Atlas,
+        ligatures: bool,
+        colors: &ColorScheme,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("jetty_term_shader"),
@@ -173,7 +201,6 @@ impl RenderShared {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let mut atlas = Atlas::new(fonts, emoji_font, scale);
         let _ = atlas.sheet.take_resized();
         let (texture, atlas_bg) =
             Self::make_texture(device, &atlas_bgl, &sampler, atlas.sheet.size);
@@ -189,7 +216,7 @@ impl RenderShared {
             cursor_shape: CursorShape::Block,
             opacity: 1.0,
             color_epoch: 0,
-            ligatures: fonts.ligatures.then(LigaturePlanner::new),
+            ligatures: ligatures.then(LigaturePlanner::new),
             pending: Vec::new(),
         }
     }
