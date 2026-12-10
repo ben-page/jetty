@@ -325,10 +325,10 @@ pub fn builtin() -> Vec<Case> {
 
 // The generators live in one file that `jetty-term`'s `pipeline` bench includes too.
 #[allow(dead_code, missing_docs)]
-#[path = "../../../crates/jetty-vt/benches/payloads.rs"]
+#[path = "../../../crates/jetty-vt/benches/support/payloads.rs"]
 mod payloads;
 
-/// The parse payloads (`crates/jetty-vt/benches/payloads.rs`), about 1 MiB each.
+/// The parse payloads (`crates/jetty-vt/benches/support/payloads.rs`), about 1 MiB each.
 pub fn bench_payloads(cols: usize, rows: usize) -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("scrolling", payloads::scrolling()),

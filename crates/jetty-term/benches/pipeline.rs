@@ -20,7 +20,7 @@ use jetty_vt::{Config, Discard, Size, Terminal};
 
 // The payload generators, shared with `vt-diff`.
 #[allow(dead_code, missing_docs)]
-#[path = "../../jetty-vt/benches/payloads.rs"]
+#[path = "../../jetty-vt/benches/support/payloads.rs"]
 mod payloads;
 
 const SCROLLBACK: usize = 10_000;

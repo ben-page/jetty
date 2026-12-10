@@ -9,14 +9,14 @@
 //! shell command
 //!
 //! ```sh
-//! read x; s=$(date +%s%N); cat FILE; e=$(date +%s%N); echo $s $e >> OUT
+//! read x; s=$(date +%s%N); cat FILE; e=$(date +%s%N); echo $s $e >> OUT; printf '\n%s\n' JETTY-DRAINBENCH-DONE; read y
 //! ```
 //!
 //! (`--cmd CMD` replaces `cat FILE` with any shell command.) The drain time
 //! is `e - s`, measured inside the terminal, the same method as the Plan A
-//! gate diagnosis. Prints every run and the median. With `--thread-stats`
-//! the shell command ends with `read y`, so the shell (and the terminal's
-//! reader thread) stays alive after the timestamps are written; the run
+//! gate diagnosis. Prints every run and the median. Every run ends with
+//! the sentinel and `read y`, so the shell (and the terminal's reader thread)
+//! stays alive after the timestamps are written; with `--thread-stats` the run
 //! snapshots `/proc/self/task` just before releasing the shell and again once
 //! the timestamps are in, prints per-thread CPU time and context switches
 //! between the two, and only then sends the second newline.

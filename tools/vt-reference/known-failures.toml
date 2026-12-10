@@ -1,9 +1,12 @@
 # The conformance cases each engine is known to fail (tests/conformance.rs keeps this list exact).
 #
 # [[failure]]
-# engine = "rio" | "alacritty" | "jetty-vt"
+# engine = "rio" | "alacritty"
 # case   = "<case name>"
 # reason = "<one line: what the engine does instead>"
+#
+# jetty-vt entries do not go here (the audit reports them as an unknown engine): they live in
+# tools/vt-diff/corpus/known-failures.toml, where each entry lists its `mismatches`.
 
 [[failure]]
 engine = "alacritty"
