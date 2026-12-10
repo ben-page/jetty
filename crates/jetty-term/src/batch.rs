@@ -114,8 +114,11 @@ impl EventBatch {
     }
 
     /// Moves the events kept out of the batch, in order; the batch keeps its buffer. The
-    /// replies, the drop count and the per-kind counts stay until [`clear`](Self::clear): only
-    /// `clear` restarts the bounds, so draining mid-batch does not widen them.
+    /// replies, the drop count and the per-kind counts stay until [`clear`](Self::clear), so a
+    /// kind drained below its bound keeps counting from where it was. A kind drained at its
+    /// bound starts again from one at its next event (no event of it is left to drop), so it
+    /// can keep up to its bound again; the buffer's capacity still never grows. The PTY reader
+    /// drains once per batch, after its last read, so it never relies on this.
     pub fn drain_events(&mut self) -> std::vec::Drain<'_, TermEvent> {
         self.events.drain(..)
     }
@@ -126,8 +129,9 @@ impl EventBatch {
         &self.replies
     }
 
-    /// How many events and replies the bounds dropped since the batch was last cleared; a
-    /// title or working directory replaced by a later one counts as dropped.
+    /// How many events and replies the bounds dropped since the batch was last cleared. The
+    /// one-slot kinds count too: a bell, title (or title reset) or working directory replaced
+    /// by a later one of its kind counts as dropped.
     #[must_use]
     pub fn dropped(&self) -> usize {
         self.dropped
@@ -146,7 +150,6 @@ impl EventBatch {
             self.events.push(event);
             return;
         }
-        self.dropped += 1;
         // A single slot is found from the end: a run of bells replaces the last event in place.
         let oldest = if kind.bound() == 1 {
             self.events.iter().rposition(|e| kind.matches(e))
@@ -154,13 +157,18 @@ impl EventBatch {
             self.events.iter().position(|e| kind.matches(e))
         };
         match oldest {
-            Some(i) if i + 1 == self.events.len() => self.events[i] = event,
+            Some(i) if i + 1 == self.events.len() => {
+                self.dropped += 1;
+                self.events[i] = event;
+            }
             Some(i) => {
+                self.dropped += 1;
                 self.events.remove(i);
                 self.events.push(event);
             }
             // No event of the kind is kept although its count is at the bound (they were drained
-            // before a `clear`): keep this one and set the kind's count to it.
+            // before a `clear`): nothing is dropped; keep this one and start the kind's count
+            // again from it.
             None => {
                 self.counts[kind as usize] = 1;
                 self.events.push(event);
@@ -187,7 +195,8 @@ impl EventBatch {
 mod tests {
     use jetty_vt::{Event, Notification, NotifySource, ProgressReport, ProgressState, Sink};
 
-    use super::{EventBatch, MAX_BATCH_EVENTS, MAX_BATCH_REPLY_BYTES};
+    use super::{EventBatch, MAX_BATCH_EVENTS, MAX_BATCH_REPLY_BYTES, MAX_BATCH_SHELL_MARKS};
+    use crate::TermEvent;
     use crate::events::Events;
     use crate::notify::Osc99;
 
@@ -240,16 +249,59 @@ mod tests {
         assert_eq!(MAX_BATCH_EVENTS, 3 + 64 + 64 + 16);
         let mut b = EventBatch::new();
         let mut osc99 = Osc99::default();
+        // `reserve_exact` promises at least the bound; what matters is that a flood never grows it.
+        let mut first = None;
         for _ in 0..3 {
             let mut sink = Events::new(&mut b, &mut osc99);
             for e in flood(10_000) {
                 sink.event(e);
             }
             assert_eq!(b.events.len(), MAX_BATCH_EVENTS);
-            assert_eq!(b.events.capacity(), MAX_BATCH_EVENTS);
+            assert!(b.events.capacity() >= MAX_BATCH_EVENTS);
             assert!(b.replies.len() <= MAX_BATCH_REPLY_BYTES);
-            assert_eq!(b.replies.capacity(), MAX_BATCH_REPLY_BYTES);
+            assert!(b.replies.capacity() >= MAX_BATCH_REPLY_BYTES);
+            let now = (b.events.capacity(), b.replies.capacity());
+            assert_eq!(*first.get_or_insert(now), now, "a flood grew the buffers");
             b.clear();
         }
+    }
+
+    #[test]
+    fn a_push_after_a_drain_is_kept_and_counts_no_drop() {
+        let mut b = EventBatch::new();
+        b.push(TermEvent::Bell);
+        b.push(TermEvent::Bell);
+        assert_eq!(b.dropped(), 1);
+        let capacity = b.events.capacity();
+        assert_eq!(b.drain_events().collect::<Vec<_>>(), [TermEvent::Bell]);
+        // The bell's count is still at its bound, but no bell is kept: nothing is dropped, and the
+        // kind starts again from one.
+        b.push(TermEvent::Bell);
+        assert_eq!((b.events(), b.dropped()), (&[TermEvent::Bell][..], 1));
+        // Its bound applies again from there.
+        b.push(TermEvent::Bell);
+        assert_eq!((b.events(), b.dropped()), (&[TermEvent::Bell][..], 2));
+        // Drained marks start again from one too; the kept events never pass the bound.
+        for _ in 0..2 * MAX_BATCH_SHELL_MARKS {
+            b.push(mark());
+        }
+        b.drain_events();
+        for _ in 0..2 * MAX_BATCH_SHELL_MARKS {
+            b.push(mark());
+        }
+        assert_eq!(b.events().len(), MAX_BATCH_SHELL_MARKS);
+        assert_eq!(b.dropped(), 2 + 2 * MAX_BATCH_SHELL_MARKS);
+        assert_eq!(
+            b.events.capacity(),
+            capacity,
+            "draining never grows the buffer"
+        );
+    }
+
+    fn mark() -> TermEvent {
+        TermEvent::Shell(jetty_core::ShellMark {
+            kind: jetty_core::MarkKind::PromptStart,
+            nonce: None,
+        })
     }
 }
