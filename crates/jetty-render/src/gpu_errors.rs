@@ -6,12 +6,17 @@
 //!   label of the pass, pipeline or resource. A validation error is a bug in our wgpu use: under
 //!   [`ValidationPolicy::Panic`] (debug builds) it panics after logging; under
 //!   [`ValidationPolicy::Log`] (release builds) the window carries on. Out-of-memory and internal
-//!   errors are not bugs in our calls, so every build logs them and carries on.
+//!   errors are not bugs in our calls, so every build logs them and carries on. An error that
+//!   repeats (every frame, say) is logged once a minute, with a count of the repeats in between.
 //! - A lost device closes the window, when wgpu lost it on its own
 //!   ([`wgpu::DeviceLostReason::Unknown`], driver errors included). `Destroyed` means `destroy`
 //!   was called, which is not a failure, so it is logged at `debug` only. The device is not
 //!   rebuilt in place (eframe cannot recreate it under a running window); the server keeps the
 //!   terminals, so a new window shows them again.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use egui_wgpu::wgpu;
 
@@ -50,16 +55,86 @@ fn kind(err: &wgpu::Error) -> &'static str {
     }
 }
 
+/// How long a repeated error stays quiet: after this long since the last logged line, a repeat
+/// is logged again (with the count suppressed meanwhile).
+const REPEAT_WINDOW: Duration = Duration::from_secs(60);
+
+/// What [`RepeatThrottle::admit`] says about one error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admit {
+    /// Log it, saying how many repeats of the previous line were suppressed since it.
+    Log { suppressed: u64 },
+    /// The same message as the last logged line, within [`REPEAT_WINDOW`]: counted, not logged.
+    Suppress,
+}
+
+/// Keeps an error that repeats every frame (a release build carries on after a validation error)
+/// from logging at frame rate: a message identical to the last logged one is not logged again
+/// until a different message arrives or [`REPEAT_WINDOW`] has passed since the last logged line.
+/// It keeps a hash of the last message, not the message, so a suppressed error costs nothing.
+#[derive(Debug, Default)]
+struct RepeatThrottle {
+    /// The hash of the last logged message and when it was logged.
+    last: Option<(u64, Instant)>,
+    /// Repeats suppressed since the last logged line.
+    suppressed: u64,
+}
+
+impl RepeatThrottle {
+    /// Whether `message`, arriving at `now`, is logged.
+    fn admit(&mut self, message: &str, now: Instant) -> Admit {
+        let mut hasher = DefaultHasher::new();
+        message.hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((last, logged_at)) = self.last
+            && last == hash
+            && now.saturating_duration_since(logged_at) < REPEAT_WINDOW
+        {
+            self.suppressed += 1;
+            return Admit::Suppress;
+        }
+        self.last = Some((hash, now));
+        Admit::Log {
+            suppressed: std::mem::take(&mut self.suppressed),
+        }
+    }
+}
+
+/// wgpu's message for `err` (what its `Display` writes), without formatting a new string.
+fn message(err: &wgpu::Error) -> &str {
+    match err {
+        wgpu::Error::OutOfMemory { .. } => "Out of Memory",
+        wgpu::Error::Validation { description, .. } | wgpu::Error::Internal { description, .. } => {
+            description
+        }
+    }
+}
+
 /// The handler for `wgpu::Device::on_uncaptured_error`: logs `err` at `error` with wgpu's
-/// message, then panics if `policy` says so ([`ValidationPolicy`]).
+/// message, then panics if `policy` says so ([`ValidationPolicy`]). A message identical to the
+/// last logged one is not logged again within a minute ([`RepeatThrottle`]); the next line logged
+/// carries `suppressed_repeats`.
 ///
 /// # Panics
 /// The handler panics, after logging, on a validation error under [`ValidationPolicy::Panic`].
 pub fn uncaptured_error_handler(
     policy: ValidationPolicy,
 ) -> impl Fn(wgpu::Error) + Send + Sync + 'static {
+    let throttle = Mutex::new(RepeatThrottle::default());
     move |err| {
-        tracing::error!(kind = kind(&err), error = %err, "uncaptured wgpu error");
+        // A panic below cannot poison this lock: it is released first.
+        let admit = throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(message(&err), Instant::now());
+        if let Admit::Log { suppressed } = admit {
+            tracing::error!(
+                kind = kind(&err),
+                error = %err,
+                suppressed_repeats = suppressed,
+                "uncaptured wgpu error"
+            );
+        }
         // Debug builds only (`ValidationPolicy::for_build`): the owner's policy for #309.
         assert!(!panics(&err, policy), "wgpu validation error: {err}");
     }
@@ -136,6 +211,51 @@ mod tests {
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
                 .unwrap_or_default(),
         )
+    }
+
+    #[test]
+    fn a_repeated_message_is_logged_once_until_another_arrives_with_the_count() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut throttle = RepeatThrottle::default();
+        assert_eq!(
+            throttle.admit("bad bind group", at(0)),
+            Admit::Log { suppressed: 0 }
+        );
+        assert_eq!(throttle.admit("bad bind group", at(1)), Admit::Suppress);
+        assert_eq!(throttle.admit("bad bind group", at(2)), Admit::Suppress);
+        assert_eq!(
+            throttle.admit("bad pipeline", at(3)),
+            Admit::Log { suppressed: 2 }
+        );
+        // Back to the first message: it differs from the last logged line, so it logs.
+        assert_eq!(
+            throttle.admit("bad bind group", at(4)),
+            Admit::Log { suppressed: 0 }
+        );
+    }
+
+    #[test]
+    fn a_repeat_logs_again_once_60_s_have_passed_since_the_last_logged_line() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut throttle = RepeatThrottle::default();
+        assert_eq!(
+            throttle.admit("bad bind group", at(0)),
+            Admit::Log { suppressed: 0 }
+        );
+        assert_eq!(throttle.admit("bad bind group", at(30)), Admit::Suppress);
+        assert_eq!(throttle.admit("bad bind group", at(59)), Admit::Suppress);
+        assert_eq!(
+            throttle.admit("bad bind group", at(60)),
+            Admit::Log { suppressed: 2 }
+        );
+        // The window restarts at the line just logged, not at the first one.
+        assert_eq!(throttle.admit("bad bind group", at(119)), Admit::Suppress);
+        assert_eq!(
+            throttle.admit("bad bind group", at(120)),
+            Admit::Log { suppressed: 1 }
+        );
     }
 
     #[test]
