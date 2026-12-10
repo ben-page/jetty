@@ -5,7 +5,7 @@
 //! the host asks again.
 //!
 //! Item ids (R22): id 0 is the root. Every other item's id, whatever its kind, is the caller's, in
-//! `1..=`[`MAX_ACTION_ID`] (2^30 − 1), and unique in the menu. None is generated: a host keeps the properties of
+//! `1..=`[`MAX_MENU_ID`] (2^30 − 1), and unique in the menu. None is generated: a host keeps the properties of
 //! an item it already holds when its id comes back, so an id that named a separator and then a submenu would
 //! leave the submenu drawn as a separator. A click on an action is reported with its id; a click on a submenu, a
 //! separator or an unknown id reports nothing. Keeping one id to one kind over the menu's life is the caller's
@@ -23,7 +23,7 @@ pub(crate) const MENU_PATH: &str = "/MenuBar";
 /// The interface.
 pub(crate) const DBUSMENU_INTERFACE: &str = "com.canonical.dbusmenu";
 /// The largest id a caller's menu item (action, submenu or separator) may have.
-pub const MAX_ACTION_ID: u32 = (1 << 30) - 1;
+pub const MAX_MENU_ID: u32 = (1 << 30) - 1;
 /// The most items one menu may hold.
 const MAX_MENU_ITEMS: usize = 1024;
 /// The deepest one menu may nest (the root's items are level 1). Each level nests three D-Bus containers.
@@ -39,7 +39,7 @@ const DBUSMENU_VERSION: u32 = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MenuItem {
-    /// An entry the user can click. A click is reported with `id`, which must be in `1..=`[`MAX_ACTION_ID`] and
+    /// An entry the user can click. A click is reported with `id`, which must be in `1..=`[`MAX_MENU_ID`] and
     /// unique in the menu (among all items, whatever their kind). A disabled entry is shown greyed out and its clicks are not reported.
     Action {
         /// The caller's id for the entry.
@@ -51,7 +51,7 @@ pub enum MenuItem {
     },
     /// An entry that opens a submenu.
     Submenu {
-        /// The caller's id for the entry: in `1..=`[`MAX_ACTION_ID`], unique in the menu, and stable (see the
+        /// The caller's id for the entry: in `1..=`[`MAX_MENU_ID`], unique in the menu, and stable (see the
         /// module docs).
         id: u32,
         /// The text shown.
@@ -61,7 +61,7 @@ pub enum MenuItem {
     },
     /// A separator line.
     Separator {
-        /// The caller's id for the line: in `1..=`[`MAX_ACTION_ID`], unique in the menu, and stable.
+        /// The caller's id for the line: in `1..=`[`MAX_MENU_ID`], unique in the menu, and stable.
         id: u32,
     },
 }
@@ -101,7 +101,7 @@ impl Menu {
     /// Validates `items`.
     ///
     /// # Errors
-    /// [`DbusError::InvalidValue`] for an item id of 0 (the root's) or above [`MAX_ACTION_ID`], two items
+    /// [`DbusError::InvalidValue`] for an item id of 0 (the root's) or above [`MAX_MENU_ID`], two items
     /// (of any kind) with one id, more than 1024 items, nesting deeper than 8 levels, or labels so long the menu's layout
     /// (`GetLayout`, the largest reply) would not fit in one message.
     pub(crate) fn build(items: &[MenuItem]) -> Result<Self, DbusError> {
@@ -167,10 +167,10 @@ impl Menu {
             }
             let Some(id) = i32::try_from(caller_id)
                 .ok()
-                .filter(|_| caller_id <= MAX_ACTION_ID)
+                .filter(|_| caller_id <= MAX_MENU_ID)
             else {
                 return Err(DbusError::InvalidValue(
-                    "a menu item id above MAX_ACTION_ID (2^30 - 1)",
+                    "a menu item id above MAX_MENU_ID (2^30 - 1)",
                 ));
             };
             if !seen.insert(caller_id) {

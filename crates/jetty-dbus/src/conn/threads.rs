@@ -1,5 +1,5 @@
-//! The connection's two threads: the reader (`jetty-dbus-read`), which routes every frame without blocking on a
-//! consumer, and the dispatcher (`jetty-dbus-dispatch`), which runs exported objects' handlers and sends their
+//! The connection's two threads: the reader (`dbus-read`), which routes every frame without blocking on a
+//! consumer, and the dispatcher (`dbus-dispatch`), which runs exported objects' handlers and sends their
 //! replies.
 
 use std::fs::File;

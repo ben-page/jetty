@@ -2,13 +2,13 @@
 //! thread that runs exported objects' handlers.
 //!
 //! Threads and locks:
-//! - `jetty-dbus-read` owns the read half. It reads one frame at a time (the 16-byte prefix, then the rest, never
+//! - `dbus-read` owns the read half. It reads one frame at a time (the 16-byte prefix, then the rest, never
 //!   allocating past [`MAX_MESSAGE`](crate::MAX_MESSAGE)) and routes it: a reply to the waiting caller (by
 //!   `reply_serial`), a signal to every subscription whose rule matches (bounded channels, dropped with a warning
 //!   when full), a method call to the dispatch thread (a bounded queue; when full the call is refused with
 //!   `LimitsExceeded`). It never waits for a consumer; the only writes it makes are that refusal and a
 //!   `RemoveMatch` for a dropped receiver.
-//! - `jetty-dbus-dispatch` runs handlers one call at a time and writes their replies, so a slow handler never
+//! - `dbus-dispatch` runs handlers one call at a time and writes their replies, so a slow handler never
 //!   delays the delivery of replies to the connection's own calls.
 //! - Writes go through one mutex-held stream clone, with a write timeout; a failed write shuts the socket down.
 //!   Serials come from an atomic counter that skips 0.
@@ -71,8 +71,8 @@ impl Drop for Handle {
 
 /// A connection to a message bus. Cheap to clone; every clone is the same connection.
 ///
-/// Two threads serve it: `jetty-dbus-read` routes replies to callers, signals to subscriptions and method calls
-/// to `jetty-dbus-dispatch`, which runs exported objects' handlers ([`ObjectHandler`]) one at a time. Neither
+/// Two threads serve it: `dbus-read` routes replies to callers, signals to subscriptions and method calls
+/// to `dbus-dispatch`, which runs exported objects' handlers ([`ObjectHandler`]) one at a time. Neither
 /// waits for a consumer, so a caller blocked in [`Connection::call`] always gets its reply, even while a handler
 /// is slow.
 ///
@@ -159,13 +159,13 @@ impl Connection {
         {
             let shared = Arc::clone(&shared);
             thread::Builder::new()
-                .name("jetty-dbus-dispatch".into())
+                .name("dbus-dispatch".into())
                 .spawn(move || dispatch_loop(&shared, &calls_rx))?;
         }
         {
             let for_reader = Arc::clone(&shared);
             let spawned = thread::Builder::new()
-                .name("jetty-dbus-read".into())
+                .name("dbus-read".into())
                 .spawn(move || read_loop(&for_reader, reader, &calls_tx));
             if let Err(e) = spawned {
                 // The dispatch thread ends when its queue's sender (moved into the failed closure) is dropped.

@@ -93,7 +93,7 @@ impl FakeBus {
         let (client, server) = UnixStream::pair().expect("a socket pair");
         let inner = Arc::clone(&self.inner);
         thread::Builder::new()
-            .name("jetty-dbus-fake".into())
+            .name("dbus-fake".into())
             .spawn(move || serve(&inner, server))
             .expect("a fake bus thread");
         Connection::over(client, FAKE_UID).expect("the fake bus handshake")

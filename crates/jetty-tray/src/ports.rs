@@ -1,20 +1,20 @@
-//! The ports the service drives: the notification service, the tray icon and the settings file. Their
-//! implementations on Jetty's own D-Bus client are in `dbus.rs`; the binary supplies the settings writer.
-
-use jetty_dbus::{Notification, TrayModel};
+//! The ports the service drives: the notification service, the tray icon and the settings file. They speak the
+//! tray's own types (`model.rs`). Their implementations on Jetty's own D-Bus client are in `dbus.rs`; the binary
+//! supplies the settings writer.
 
 use crate::TrayError;
+use crate::model::{Notification, TrayModel};
 
 /// The notification service.
 ///
 /// Contract: each call may block (a bus call, up to seconds against a hung server); the service makes them on its
 /// own worker thread, one at a time, in the order it decided them.
 pub trait Notifier: Send {
-    /// The server's capabilities (`GetCapabilities`), such as `body-markup`.
+    /// Whether the service parses notification bodies as markup (so they must be escaped).
     ///
     /// # Errors
     /// The call failed (no server, a timeout, a bad reply).
-    fn capabilities(&self) -> Result<Vec<String>, TrayError>;
+    fn body_markup(&self) -> Result<bool, TrayError>;
 
     /// Shows `n` and returns the server's id for it.
     ///
@@ -32,7 +32,7 @@ pub trait Notifier: Send {
 /// The tray icon.
 ///
 /// Contract: as [`Notifier`]: each call may block, and the service makes them on its own worker thread in order.
-/// `set` gets the model without icon pixmaps; the implementation adds its artwork.
+/// The model holds no icon; the implementation adds its artwork.
 pub trait TrayIcon: Send {
     /// Shows `m`.
     ///

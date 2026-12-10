@@ -4,8 +4,9 @@
 //! The decisions are pure (no I/O; time arrives as `Instant` arguments): which desktop notifications to show
 //! ([`policy`]), what the tray menu lists ([`menu`]) and what the badge looks like ([`badge`]). Around them:
 //! the server connection ([`connect_tray`]), the service loop ([`TrayService`]) and its ports ([`Notifier`],
-//! [`TrayIcon`], [`Launcher`], [`ConfigWriter`]) with their implementations on Jetty's own D-Bus client, the
-//! desktop-services check and the record of hints given.
+//! [`TrayIcon`], [`Launcher`], [`ConfigWriter`]), all in the tray's own types ([`TrayModel`], [`Notification`]
+//! and the events), with their implementations on Jetty's own D-Bus client (`dbus.rs`, the one place that
+//! converts to `jetty-dbus` types), the desktop-services check and the record of hints given.
 //!
 //! The server never depends on this crate (nor on `jetty-dbus`); only the `apps/tray` binary does.
 
@@ -15,17 +16,19 @@ mod dbus;
 mod hints;
 mod launch;
 pub mod menu;
+mod model;
 pub mod policy;
 mod ports;
 mod service;
 mod services_check;
 
-pub use badge::badge_argb;
+pub use badge::badge_rgba;
 pub use conn::{ReadEnd, TrayConnection, connect_tray};
 pub use dbus::SniTray;
 pub use hints::Hints;
 pub use launch::{Launch, Launcher};
 pub use menu::{MenuActions, MenuState, TrayAction, needs_you_count, tray_model};
+pub use model::{MenuEntry, Notification, NotificationEvent, TrayEvent, TrayModel};
 pub use policy::{NotifyAction, NotifyPolicy, notification_text};
 pub use ports::{ConfigWriter, Notifier, Starter, TrayIcon};
 pub use service::{Ended, Inputs, TrayService};

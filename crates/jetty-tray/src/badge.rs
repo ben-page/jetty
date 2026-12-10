@@ -21,12 +21,13 @@ const GLYPHS: [[u8; 5]; 11] = [
 ];
 const PLUS: usize = 10;
 
-/// The largest side `badge_argb` draws, in pixels: the tray item's pixmap cap (a test in `dbus.rs` keeps them equal).
+/// The largest side `badge_rgba` draws, in pixels: the tray item's pixmap cap (a test in `dbus.rs` keeps them equal).
 pub(crate) const MAX_BADGE_SIDE: u32 = 128;
 
-/// An SNI overlay icon: `size` × `size` ARGB32 pixels in network byte order (4 bytes each, A R G B), row by row,
-/// with the count (`9+` from ten) on a disc covering the lower-right 60%; empty for a count of 0 or a side above [`MAX_BADGE_SIDE`].
-pub fn badge_argb(count: usize, size: u32) -> Vec<u8> {
+/// The badge for [`TrayModel::badge`](crate::TrayModel::badge): `size` × `size` RGBA pixels (4 bytes each, R G B A),
+/// row by row, with the count (`9+` from ten) on a disc covering the lower-right 60%; empty for a count of 0 or a
+/// side above [`MAX_BADGE_SIDE`].
+pub fn badge_rgba(count: usize, size: u32) -> Vec<u8> {
     if count == 0 || size == 0 || size > MAX_BADGE_SIDE {
         return Vec::new();
     }
@@ -56,7 +57,7 @@ pub fn badge_argb(count: usize, size: u32) -> Vec<u8> {
             let ink = glyph_pixel(&glyphs, i64::from(px) - left, i64::from(py) - top, scale);
             let rgb = if ink { INK } else { DISC };
             let i = ((py * size + px) * 4) as usize;
-            out[i..i + 4].copy_from_slice(&[255, rgb[0], rgb[1], rgb[2]]);
+            out[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     }
     out
@@ -94,31 +95,31 @@ mod tests {
     #[test]
     fn a_huge_badge_side_gives_no_badge() {
         for side in [0, MAX_BADGE_SIDE + 1, 32_768, u32::MAX] {
-            assert!(badge_argb(3, side).is_empty(), "side {side}");
+            assert!(badge_rgba(3, side).is_empty(), "side {side}");
         }
-        assert_eq!(badge_argb(3, MAX_BADGE_SIDE).len(), 128 * 128 * 4);
+        assert_eq!(badge_rgba(3, MAX_BADGE_SIDE).len(), 128 * 128 * 4);
     }
 
     #[test]
     fn zero_is_empty() {
-        assert!(badge_argb(0, 32).is_empty());
+        assert!(badge_rgba(0, 32).is_empty());
     }
 
     #[test]
     fn badge_has_the_right_size_and_corner_disc() {
-        let b = badge_argb(3, 32);
+        let b = badge_rgba(3, 32);
         assert_eq!(b.len(), 4096);
         // Left of the digit, inside the disc (centre (22.5, 22.5), diameter 19): amber, opaque.
-        assert_eq!(px(&b, 32, 14, 22), [255, 0xe5, 0xa5, 0x0a]);
-        // The top-left corner is outside.
-        assert_eq!(px(&b, 32, 0, 0)[0], 0);
-        assert_eq!(px(&b, 32, 31, 0)[0], 0);
+        assert_eq!(px(&b, 32, 14, 22), [0xe5, 0xa5, 0x0a, 255]);
+        // The top-left corner is outside: transparent.
+        assert_eq!(px(&b, 32, 0, 0)[3], 0);
+        assert_eq!(px(&b, 32, 31, 0)[3], 0);
         // Some pixels of the digit differ from the disc.
         let ink = (0..32)
             .flat_map(|y| (0..32).map(move |x| (x, y)))
             .filter(|&(x, y)| {
                 let p = px(&b, 32, x, y);
-                p[0] == 255 && p[1] != 0xe5
+                p[3] == 255 && p[0] != 0xe5
             });
         assert!(ink.count() > 5);
     }
@@ -126,15 +127,15 @@ mod tests {
     #[test]
     fn digits_differ() {
         let (one, seven, twelve, ninety_nine) = (
-            badge_argb(1, 32),
-            badge_argb(7, 32),
-            badge_argb(12, 32),
-            badge_argb(99, 32),
+            badge_rgba(1, 32),
+            badge_rgba(7, 32),
+            badge_rgba(12, 32),
+            badge_rgba(99, 32),
         );
         assert_ne!(one, seven);
         assert_ne!(one, twelve);
         assert_ne!(seven, twelve);
         assert_eq!(twelve, ninety_nine, "10 and more read 9+");
-        assert_eq!(badge_argb(9, 22).len(), 22 * 22 * 4);
+        assert_eq!(badge_rgba(9, 22).len(), 22 * 22 * 4);
     }
 }

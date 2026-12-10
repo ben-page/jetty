@@ -71,7 +71,7 @@ impl Reply {
 
 /// The methods of one exported object path ([`Connection::export`](crate::Connection::export)).
 ///
-/// Contract: `call` runs on the connection's dispatch thread (`jetty-dbus-dispatch`), one call at a time across
+/// Contract: `call` runs on the connection's dispatch thread (`dbus-dispatch`), one call at a time across
 /// every object of the connection, in the order the calls arrived. It must not block: a slow handler delays every
 /// later call to this connection's objects (replies to the connection's own calls still arrive, on the reader
 /// thread). The connection sends the [`Reply`], except when the call was flagged no-reply. A panic is caught and

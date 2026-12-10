@@ -1,21 +1,21 @@
 //! The tray item's two exported objects (`/StatusNotifierItem`, `/MenuBar`), the state they share with
-//! [`StatusNotifier`](super::StatusNotifier), and how a [`TrayModel`] becomes the item's property values.
+//! [`StatusNotifier`](super::StatusNotifier), and how a [`TrayModel`] and the caller's [`AppIdentity`] become the
+//! item's property values.
 
 use std::sync::{Arc, Mutex};
 
-use crossbeam_channel::{Sender, TrySendError};
+use crossbeam_channel::TrySendError;
 
 use super::{
-    ICON_NAME, ITEM_INTERFACE, ITEM_PATH, MAX_PIXMAP_BYTES, MAX_PIXMAP_SIZE, TrayEvent, TrayModel,
-    lock,
+    ITEM_INTERFACE, ITEM_PATH, MAX_PIXMAP_BYTES, MAX_PIXMAP_SIZE, TrayEvent, TrayModel, lock,
 };
 use crate::dbusmenu::{MENU_PATH, Menu, MenuBar};
 use crate::introspect::{self, INTROSPECTABLE_INTERFACE, introspection};
 use crate::token::{Clock, Pairing};
 use crate::wire::fits_in_a_reply;
 use crate::{
-    DbusError, Message, ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, Signature, Value,
-    error_name,
+    AppIdentity, DbusError, Message, ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply,
+    Signature, Value, error_name,
 };
 
 /// A model turned into property values, validated.
@@ -28,7 +28,7 @@ pub(super) struct Rendered {
 }
 
 impl Rendered {
-    pub(super) fn of(model: &TrayModel) -> Result<Self, DbusError> {
+    pub(super) fn of(model: &TrayModel, identity: &AppIdentity) -> Result<Self, DbusError> {
         let total = model.badge.len()
             + model
                 .icon_pixmaps
@@ -72,7 +72,7 @@ impl Rendered {
         get_all.interface = Some(PROPERTIES_INTERFACE.to_owned());
         get_all.signature = Signature::fixed("s");
         get_all.body = vec![Value::Str(ITEM_INTERFACE.to_owned())];
-        match item_properties(&rendered).answer(&get_all) {
+        match item_properties(&rendered, identity).answer(&get_all) {
             Some(Reply::Ok(sig, body)) if fits_in_a_reply(&body, &sig) => Ok(rendered),
             _ => Err(DbusError::InvalidValue(
                 "the item's properties would not fit in one message",
@@ -105,20 +105,20 @@ fn pixmaps(list: Vec<Value>) -> Value {
 }
 
 /// The item's properties.
-pub(super) fn item_properties(r: &Rendered) -> Properties {
+pub(super) fn item_properties(r: &Rendered, identity: &AppIdentity) -> Properties {
     let mut p = Properties::new();
     let mut set = |name: &str, v: Value| {
         p.set(ITEM_INTERFACE, name, v);
     };
     set("Category", Value::Str("ApplicationStatus".into()));
-    set("Id", Value::Str("jetty".into()));
-    set("Title", Value::Str("Jetty".into()));
+    set("Id", Value::Str(identity.item_id.clone()));
+    set("Title", Value::Str(identity.item_title.clone()));
     set("Status", Value::Str(r.status.to_owned()));
-    set("IconName", Value::Str(ICON_NAME.into()));
+    set("IconName", Value::Str(identity.tray_icon.clone()));
     set("IconPixmap", r.icon.clone());
     // The attention icon is the normal icon: a host that shows it while the status is NeedsAttention shows
-    // Jetty's icon, not a placeholder. The other specification properties are served empty (#234).
-    set("AttentionIconName", Value::Str(ICON_NAME.into()));
+    // the application's icon, not a placeholder. The other specification properties are served empty (#234).
+    set("AttentionIconName", Value::Str(identity.tray_icon.clone()));
     set("AttentionIconPixmap", r.icon.clone());
     set("AttentionMovieName", Value::Str(String::new()));
     set("OverlayIconName", Value::Str(String::new()));
@@ -142,10 +142,10 @@ impl Item {
                 Pending::Activate => TrayEvent::Activated { token },
                 Pending::Menu(id) => TrayEvent::Menu { id, token },
             };
-            match self.events.try_send(event) {
+            match (self.events)(event) {
                 Ok(()) => {}
-                Err(TrySendError::Full(_)) => dropped += 1,
-                Err(TrySendError::Disconnected(_)) => {
+                Err(TrySendError::Full(())) => dropped += 1,
+                Err(TrySendError::Disconnected(())) => {
                     tracing::trace!("nobody receives tray events");
                 }
             }
@@ -223,12 +223,15 @@ impl ObjectHandler for MenuObject {
     }
 }
 
+/// Sends one event to the caller's channel, converted to the caller's type, never waiting.
+pub(super) type EventSink = Box<dyn Fn(TrayEvent) -> Result<(), TrySendError<()>> + Send>;
+
 /// What the item's objects share with [`StatusNotifier`](super::StatusNotifier).
 pub(super) struct Item {
     pub(super) props: Properties,
     pub(super) menu: MenuBar,
     pub(super) pairing: Pairing<(), Pending>,
-    pub(super) events: Sender<TrayEvent>,
+    pub(super) events: EventSink,
     pub(super) clock: Clock,
 }
 

@@ -14,13 +14,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::unbounded;
 use jetty_dbus::{
-    BusAddress, Connection, MatchRule, MenuItem, Message, Notification, NotificationEvent,
-    Notifications, Properties, Reply, RequestNameReply, Signature, StatusNotifier, TrayEvent,
-    TrayModel, Value, name_has_owner, name_owner_changes, parse_addresses, release_name,
-    request_name,
+    AppIdentity, BusAddress, Connection, MatchRule, MenuItem, Message, Notification,
+    NotificationEvent, Notifications, Properties, Reply, RequestNameReply, Signature,
+    StatusNotifier, TrayEvent, TrayModel, Value, name_has_owner, name_owner_changes,
+    parse_addresses, release_name, request_name,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// The application's identity on the bus.
+fn identity() -> AppIdentity {
+    AppIdentity {
+        name: "Example App".into(),
+        notification_icon: "org.example.app".into(),
+        tray_icon: "org.example.app-tray".into(),
+        desktop_entry: "org.example.App".into(),
+        item_id: "example-app".into(),
+        item_title: "Example App".into(),
+        click_label: "Open".into(),
+    }
+}
 
 /// A private `dbus-daemon`, killed and its directory removed when dropped.
 struct Daemon {
@@ -309,8 +322,8 @@ fn real_notify_against_a_fake_server() {
         RequestNameReply::PrimaryOwner
     );
     let client = daemon.connect();
-    let (tx, events) = unbounded();
-    let notes = Notifications::new(&client, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let notes = Notifications::new(&client, &identity(), tx).unwrap();
     assert_eq!(notes.capabilities().unwrap(), vec!["actions"]);
     let id = notes
         .notify(&Notification {
@@ -391,7 +404,7 @@ fn real_sni_registration() {
     let daemon = Daemon::start();
     let (watcher, calls) = recording_service(&daemon, WATCHER, "/StatusNotifierWatcher");
     let app = daemon.connect();
-    let (tx, events) = unbounded();
+    let (tx, events) = unbounded::<TrayEvent>();
     let model = TrayModel {
         tooltip: "Jetty".into(),
         menu: vec![MenuItem::Action {
@@ -401,7 +414,7 @@ fn real_sni_registration() {
         }],
         ..TrayModel::default()
     };
-    let item = StatusNotifier::start(&app, model, tx).unwrap();
+    let item = StatusNotifier::start(&app, &identity(), model, tx).unwrap();
     let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
     let register = calls.recv_timeout(WAIT).unwrap();
     assert_eq!(
@@ -431,7 +444,7 @@ fn real_sni_registration() {
     );
     assert_eq!(
         id.body,
-        vec![Value::Variant(Box::new(Value::Str("jetty".into())))]
+        vec![Value::Variant(Box::new(Value::Str("example-app".into())))]
     );
     call(
         "/StatusNotifierItem",

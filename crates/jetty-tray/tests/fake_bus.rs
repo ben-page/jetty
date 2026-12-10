@@ -1,5 +1,6 @@
 //! The real service on the real D-Bus adapters (`Notifications`, `StatusNotifier` behind `SniTray`), against a
-//! fake notification server and a fake `StatusNotifierWatcher` on the in-process bus. Never the user's bus.
+//! fake notification server and a fake `StatusNotifierWatcher` on the in-process bus. Never the user's bus. The
+//! identity is not Jetty's: whatever reaches the desktop comes from the identity given.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, never, unbounded};
 use jetty_config::NotificationSettings;
 use jetty_dbus::testing::{FakeBus, FakePeer};
-use jetty_dbus::{Message, Notifications, Reply, Signature, StatusNotifier, Value};
+use jetty_dbus::{AppIdentity, Message, Notifications, Reply, Signature, Value};
 use jetty_protocol::{
     ClientMsg, OverviewRequest, OverviewTab, OverviewTerminal, OverviewView, OverviewWorkspace,
     ServerMsg, StatusView, TerminalId, WorkspaceId,
@@ -24,6 +25,19 @@ const WAIT: Duration = Duration::from_secs(5);
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+/// An application's identity whose every string differs from Jetty's.
+fn identity() -> AppIdentity {
+    AppIdentity {
+        name: "Example App".into(),
+        notification_icon: "org.example.app".into(),
+        tray_icon: "org.example.app-tray".into(),
+        desktop_entry: "org.example.App".into(),
+        item_id: "example-app".into(),
+        item_title: "Example App".into(),
+        click_label: "Open".into(),
+    }
+}
 
 fn sig(s: &str) -> Signature {
     Signature::parse(s).unwrap()
@@ -145,10 +159,10 @@ struct Rig {
 /// Starts the service on `conn` with the tray item registered with `watcher_calls`' watcher.
 fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message>) -> Rig {
     let (notes_tx, notes) = unbounded();
-    let notifications = Notifications::new(conn, notes_tx).unwrap();
+    let notifications = Notifications::new(conn, &identity(), notes_tx).unwrap();
     let (tray_tx, tray) = unbounded();
     let start_model = tray_model(&OverviewView::default(), &MenuState::default()).0;
-    let item = StatusNotifier::start(conn, start_model, tray_tx).unwrap();
+    let item = SniTray::start(conn, &identity(), &[], start_model, tray_tx).unwrap();
     let register = next_member(watcher_calls, "RegisterStatusNotifierItem");
     let Some(Value::Str(item_name)) = register.body.first().cloned() else {
         panic!("the item registers with its name");
@@ -158,7 +172,7 @@ fn start_service(conn: &jetty_dbus::Connection, watcher_calls: &Receiver<Message
     let (server_tx, server_msgs) = unbounded();
     let service = TrayService::new(
         Some(notifications),
-        Some(SniTray::new(item, Vec::new())),
+        Some(item),
         NoLaunch,
         NoWrite,
         NotificationSettings::default(),

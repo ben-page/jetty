@@ -8,11 +8,29 @@ use super::*;
 use crate::testing::{FakeBus, FakePeer};
 use crate::token::ManualClock;
 use crate::{
-    MatchRule, PROPERTIES_INTERFACE, Reply, error_name, name_has_owner, name_owner_changes,
-    request_name,
+    AppIdentity, MatchRule, PROPERTIES_INTERFACE, Properties, Reply, error_name, name_has_owner,
+    name_owner_changes, request_name,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// An application's identity whose every string differs from Jetty's: nothing of Jetty's is built in.
+fn identity() -> AppIdentity {
+    AppIdentity {
+        name: "Example App".into(),
+        notification_icon: "org.example.app".into(),
+        tray_icon: "org.example.app-tray".into(),
+        desktop_entry: "org.example.App".into(),
+        item_id: "example-app".into(),
+        item_title: "Example App".into(),
+        click_label: "Open".into(),
+    }
+}
+
+/// A channel for the item's events that nobody reads.
+fn no_events() -> crossbeam_channel::Sender<TrayEvent> {
+    unbounded().0
+}
 
 fn item_name() -> String {
     format!("org.kde.StatusNotifierItem-{}-1", std::process::id())
@@ -178,7 +196,7 @@ fn sni_registers_with_the_watcher() {
     let bus = FakeBus::new();
     let (_watcher, calls) = watcher(&bus);
     let c = bus.connect();
-    let _item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let _item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     assert_registered(&calls, &c);
     let host = bus.connect();
     assert!(name_has_owner(&host, &item_name()).unwrap());
@@ -205,12 +223,12 @@ fn sni_registers_with_the_watcher() {
         prop("Category"),
         variant(Value::Str("ApplicationStatus".into()))
     );
-    assert_eq!(prop("Id"), variant(Value::Str("jetty".into())));
-    assert_eq!(prop("Title"), variant(Value::Str("Jetty".into())));
+    assert_eq!(prop("Id"), variant(Value::Str("example-app".into())));
+    assert_eq!(prop("Title"), variant(Value::Str("Example App".into())));
     assert_eq!(prop("Status"), variant(Value::Str("Active".into())));
     assert_eq!(
         prop("IconName"),
-        variant(Value::Str("jetty-symbolic".into()))
+        variant(Value::Str("org.example.app-tray".into()))
     );
     assert_eq!(prop("ItemIsMenu"), variant(Value::Bool(false)));
     assert_eq!(prop("Menu"), variant(Value::Path("/MenuBar".into())));
@@ -233,7 +251,7 @@ fn sni_reregisters_when_the_watcher_restarts() {
     let bus = FakeBus::new();
     let c = bus.connect();
     // No watcher yet: the item starts anyway and registers once one appears.
-    let _item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let _item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     let (first, calls) = ready_watcher(&bus);
     assert_registered(&calls, &c);
     // The host restarts: the name goes away, then a new owner takes it.
@@ -255,7 +273,7 @@ fn sni_properties_follow_set() {
                 .interface(ITEM_INTERFACE),
         )
         .unwrap();
-    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     let badge: Vec<u8> = vec![7; 4 * 4 * 4];
     let changed = TrayModel {
         tooltip: "Jetty — 2 need you".into(),
@@ -315,6 +333,61 @@ fn sni_properties_follow_set() {
 }
 
 #[test]
+fn the_identity_given_is_what_the_server_sees() {
+    let bus = FakeBus::new();
+    let (_watcher, _calls) = watcher(&bus);
+    let c = bus.connect();
+    let host = bus.connect();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
+    let seen = |host: &Connection| {
+        ["Id", "Title", "IconName", "AttentionIconName"].map(|name| get(host, name))
+    };
+    let given = [
+        Value::Str("example-app".into()),
+        Value::Str("Example App".into()),
+        Value::Str("org.example.app-tray".into()),
+        Value::Str("org.example.app-tray".into()),
+    ];
+    assert_eq!(seen(&host), given);
+    // A change of model leaves the identity as given.
+    item.set(TrayModel {
+        attention: true,
+        tooltip: "changed".into(),
+        ..model()
+    })
+    .unwrap();
+    assert_eq!(get(&host, "Status"), Value::Str("NeedsAttention".into()));
+    assert_eq!(seen(&host), given);
+}
+
+#[test]
+fn a_tray_host_needs_a_watcher_with_a_registered_host() {
+    /// A watcher on `bus` whose host-registered property is `registered`.
+    fn watcher_with_host(bus: &FakeBus, registered: bool) -> FakePeer {
+        let peer = bus.peer(WATCHER_NAME);
+        let mut props = Properties::new();
+        props.set(WATCHER_NAME, HOST_REGISTERED, Value::Bool(registered));
+        peer.handle(WATCHER_PATH, move |m: &Message| {
+            props.answer(m).unwrap_or_else(|| Reply::unknown_method(m))
+        });
+        peer
+    }
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    assert!(!tray_host_present(&c).unwrap(), "no watcher");
+    let w = watcher_with_host(&bus, false);
+    assert!(!tray_host_present(&c).unwrap(), "a watcher with no host");
+    close_watcher(&c, w.connection());
+    let w = watcher_with_host(&bus, true);
+    assert!(tray_host_present(&c).unwrap(), "a watcher with a host");
+    close_watcher(&c, w.connection());
+    // A watcher that does not answer the property is an error, not a host.
+    let bare = bus.peer(WATCHER_NAME);
+    bare.handle(WATCHER_PATH, |m: &Message| Reply::unknown_method(m));
+    assert!(tray_host_present(&c).is_err());
+}
+
+#[test]
 fn the_attention_icon_is_the_normal_icon() {
     let bus = FakeBus::new();
     let (_watcher, _calls) = watcher(&bus);
@@ -331,13 +404,13 @@ fn the_attention_icon_is_the_normal_icon() {
         attention: true,
         ..model()
     };
-    let item = StatusNotifier::start(&c, needs.clone(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), needs.clone(), no_events()).unwrap();
     let icon: Vec<u8> = (0..16).collect();
     // Each of the six, read alone.
     assert_eq!(get(&host, "Status"), Value::Str("NeedsAttention".into()));
     assert_eq!(
         get(&host, "AttentionIconName"),
-        Value::Str("jetty-symbolic".into())
+        Value::Str("org.example.app-tray".into())
     );
     assert_eq!(
         get(&host, "AttentionIconPixmap"),
@@ -418,9 +491,10 @@ fn activate_with_provided_token() {
     let (_watcher, _calls) = watcher(&bus);
     let c = bus.connect();
     let host = bus.connect();
-    let (tx, events) = unbounded();
+    let (tx, events) = unbounded::<TrayEvent>();
     let clock = ManualClock::new();
-    let _item = StatusNotifier::start_with_clock(&c, model(), tx, clock.clock()).unwrap();
+    let _item =
+        StatusNotifier::start_with_clock(&c, &identity(), model(), tx, clock.clock()).unwrap();
     provide_token(&host, "tok-1");
     activate(&host);
     assert_eq!(
@@ -473,8 +547,8 @@ fn other_item_methods_are_no_ops() {
     let (_watcher, _calls) = watcher(&bus);
     let c = bus.connect();
     let host = bus.connect();
-    let (tx, events) = unbounded();
-    let _item = StatusNotifier::start(&c, model(), tx).unwrap();
+    let (tx, events) = unbounded::<TrayEvent>();
+    let _item = StatusNotifier::start(&c, &identity(), model(), tx).unwrap();
     for (member, sig, body) in [
         (
             "SecondaryActivate",
@@ -567,8 +641,8 @@ fn menu_layout_and_click() {
                 .member("LayoutUpdated"),
         )
         .unwrap();
-    let (tx, events) = unbounded();
-    let item = StatusNotifier::start(&c, model(), tx).unwrap();
+    let (tx, events) = unbounded::<TrayEvent>();
+    let item = StatusNotifier::start(&c, &identity(), model(), tx).unwrap();
     let body = layout(&host);
     assert_eq!(body.first(), Some(&Value::U32(1)));
     let label = |s: &str| Some(Value::Variant(Box::new(Value::Str(s.into()))));
@@ -637,7 +711,7 @@ fn hide_releases_the_name_until_show() {
     let (first, calls) = watcher(&bus);
     let c = bus.connect();
     let host = bus.connect();
-    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     assert_registered(&calls, &c);
     item.hide().unwrap();
     assert!(!name_has_owner(&host, &item_name()).unwrap());
@@ -649,7 +723,7 @@ fn hide_releases_the_name_until_show() {
     assert!(name_has_owner(&host, &item_name()).unwrap());
     assert_registered(&restarted_calls, &c);
     // The objects stayed exported while hidden, and answer.
-    assert_eq!(get(&host, "Id"), Value::Str("jetty".into()));
+    assert_eq!(get(&host, "Id"), Value::Str("example-app".into()));
 }
 
 /// The item's introspection document describes the attention properties with their types, and each icon signal once.
@@ -689,7 +763,7 @@ fn introspection_describes_what_the_objects_answer() {
     let (_watcher, _calls) = watcher(&bus);
     let c = bus.connect();
     let host = bus.connect();
-    let _item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let _item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     let xml = |path: &str| {
         let reply = call(
             &host,
@@ -799,14 +873,14 @@ fn invalid_models_are_refused() {
         ..model()
     };
     assert!(matches!(
-        StatusNotifier::start(&c, bad_menu.clone(), unbounded().0),
+        StatusNotifier::start(&c, &identity(), bad_menu.clone(), no_events()),
         Err(DbusError::InvalidValue(_))
     ));
     assert!(
         !name_has_owner(&host, &item_name()).unwrap(),
         "nothing was started"
     );
-    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     for (case, bad) in [
         bad_menu,
         TrayModel {
@@ -858,7 +932,7 @@ fn the_largest_accepted_pixmap_is_served() {
     let (_watcher, _calls) = watcher(&bus);
     let c = bus.connect();
     let host = bus.connect();
-    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     let side = MAX_PIXMAP_SIZE;
     let bytes: Vec<u8> = (0..side * side * 4).map(|i| (i % 251) as u8).collect();
     item.set(TrayModel {
@@ -878,7 +952,7 @@ fn dropping_the_item_releases_its_name_and_objects() {
     let (_watcher, _calls) = watcher(&bus);
     let c = bus.connect();
     let host = bus.connect();
-    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     drop(item);
     // The release sent on drop expects no reply; the bus handles one connection's messages in order, so a call
     // from the same connection is answered after it.
@@ -891,7 +965,7 @@ fn dropping_the_item_releases_its_name_and_objects() {
         other => panic!("{other:?}"),
     }
     // A new item can start on the same connection.
-    let _again = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let _again = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
 }
 
 #[test]
@@ -912,7 +986,7 @@ fn a_new_watcher_is_registered_with_only_while_the_item_is_shown() {
 fn dropping_never_waits_for_a_registration_in_flight() {
     let bus = FakeBus::new();
     let c = bus.connect();
-    let item = StatusNotifier::start(&c, model(), unbounded().0).unwrap();
+    let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
     // A watcher that takes the registration call and never answers it.
     let silent = bus.connect();
     let (tx, calls) = unbounded();
@@ -927,11 +1001,11 @@ fn dropping_never_waits_for_a_registration_in_flight() {
         .unwrap();
     request_name(&silent, WATCHER_NAME).unwrap();
     calls.recv_timeout(WAIT).unwrap();
-    // The watching thread now waits up to REGISTER_TIMEOUT (5 s) for the answer, holding the shown lock.
+    // The watching thread now waits up to WATCHER_TIMEOUT (5 s) for the answer, holding the shown lock.
     let started = std::time::Instant::now();
     drop(item);
     assert!(
-        started.elapsed() < REGISTER_TIMEOUT / 2,
+        started.elapsed() < WATCHER_TIMEOUT / 2,
         "drop waited {:?}",
         started.elapsed()
     );

@@ -162,7 +162,7 @@ fn submenu_and_separator_ids_are_the_callers() {
 fn invalid_menus_are_refused() {
     for (case, items) in [
         vec![action(0, "the root's id")],
-        vec![action(MAX_ACTION_ID + 1, "an id above the cap")],
+        vec![action(MAX_MENU_ID + 1, "an id above the cap")],
         vec![action(1, "a"), action(1, "b")],
         // One id on two kinds, whatever the order and the nesting.
         vec![action(1, "a"), MenuItem::Separator { id: 1 }],
@@ -174,9 +174,9 @@ fn invalid_menus_are_refused() {
         vec![MenuItem::Separator { id: 0 }],
         vec![submenu(0, vec![])],
         vec![MenuItem::Separator {
-            id: MAX_ACTION_ID + 1,
+            id: MAX_MENU_ID + 1,
         }],
-        vec![submenu(MAX_ACTION_ID + 1, vec![])],
+        vec![submenu(MAX_MENU_ID + 1, vec![])],
         vec![submenu(u32::MAX, vec![])],
         (1..=u32::try_from(MAX_MENU_ITEMS).unwrap() + 1)
             .map(|id| MenuItem::Separator { id })
@@ -205,9 +205,9 @@ fn invalid_menus_are_refused() {
         panic!()
     };
     assert!(Menu::build(items).is_ok());
-    assert!(Menu::build(&[action(MAX_ACTION_ID, "max")]).is_ok());
-    assert!(Menu::build(&[MenuItem::Separator { id: MAX_ACTION_ID }]).is_ok());
-    assert!(Menu::build(&[submenu(MAX_ACTION_ID, vec![])]).is_ok());
+    assert!(Menu::build(&[action(MAX_MENU_ID, "max")]).is_ok());
+    assert!(Menu::build(&[MenuItem::Separator { id: MAX_MENU_ID }]).is_ok());
+    assert!(Menu::build(&[submenu(MAX_MENU_ID, vec![])]).is_ok());
 }
 
 #[test]

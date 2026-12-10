@@ -22,11 +22,12 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Context;
 use crossbeam_channel::{Sender, bounded, never, unbounded};
 use jetty_config::{NotificationSettings, SettingChange, Settings};
-use jetty_dbus::{Connection, Notifications, StatusNotifier};
+use jetty_dbus::{AppIdentity, Connection, Notifications};
 use jetty_protocol::{OverviewRequest, OverviewView};
 use jetty_tray::{
-    ConfigWriter, Ended, Hints, Inputs, Launch, Launcher, MenuState, ReadEnd, ServiceCheck,
-    SniTray, Starter, TrayError, TrayService, check_services, connect_tray, tray_model,
+    ConfigWriter, Ended, Hints, Inputs, Launch, Launcher, MenuState, NotificationEvent, ReadEnd,
+    ServiceCheck, SniTray, Starter, TrayError, TrayEvent, TrayService, check_services,
+    connect_tray, tray_model,
 };
 
 /// The window program: a sibling of this executable.
@@ -37,7 +38,7 @@ const CHECK_DELAY: Duration = Duration::from_secs(3);
 /// How long the helper's exit may take once the loop has ended: closing the notifications on screen and sending
 /// the last messages to the server share it.
 const EXIT_BUDGET: Duration = Duration::from_secs(2);
-/// The icon as pixmaps for hosts that cannot find `jetty-symbolic` in the icon theme.
+/// The icon as pixmaps for hosts that cannot find the tray icon (`jetty-symbolic`) in the icon theme.
 const ICONS: [(u32, &[u8]); 3] = [
     (
         22,
@@ -53,6 +54,20 @@ const ICONS: [(u32, &[u8]); 3] = [
     ),
 ];
 
+/// Who the helper is on the desktop: the installed icons (`jetty`, `jetty-symbolic`) and desktop entry
+/// (`jetty.desktop`), and the label of a notification's click.
+fn identity() -> AppIdentity {
+    AppIdentity {
+        name: "Jetty".into(),
+        notification_icon: "jetty".into(),
+        tray_icon: "jetty-symbolic".into(),
+        desktop_entry: "jetty".into(),
+        item_id: "jetty".into(),
+        item_title: "Jetty".into(),
+        click_label: "Show".into(),
+    }
+}
+
 fn init_tracing() {
     let level = std::env::var("JETTY_LOG")
         .ok()
@@ -65,8 +80,8 @@ fn init_tracing() {
         .init();
 }
 
-/// `png` as a square ARGB32 pixmap in network byte order (A R G B per pixel), as the `StatusNotifierItem` wants.
-fn argb_pixmap(png: &[u8]) -> anyhow::Result<(u32, Vec<u8>)> {
+/// `png` as a square RGBA pixmap (R G B A per pixel, row by row), as the tray's model holds pixels.
+fn rgba_pixmap(png: &[u8]) -> anyhow::Result<(u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(Cursor::new(png));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
@@ -77,13 +92,7 @@ fn argb_pixmap(png: &[u8]) -> anyhow::Result<(u32, Vec<u8>)> {
         "the icon is not a square RGBA image"
     );
     rgba.truncate(info.buffer_size());
-    let argb = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|&[r, g, b, a]| [a, r, g, b])
-        .collect();
-    Ok((info.width, argb))
+    Ok((info.width, rgba))
 }
 
 /// The embedded icons, decoded once; an icon that does not decode is left out (logged).
@@ -91,7 +100,7 @@ fn icon_pixmaps() -> Vec<(u32, Vec<u8>)> {
     ICONS
         .iter()
         .filter_map(|(size, png)| {
-            argb_pixmap(png)
+            rgba_pixmap(png)
                 .inspect_err(
                     |e| tracing::warn!(error = %e, size, "an embedded icon did not decode"),
                 )
@@ -187,25 +196,22 @@ fn next_midnight() -> Option<Instant> {
 }
 
 /// The tray item, started with the empty menu and the icons; `None` (logged) when it cannot start.
-fn start_tray(bus: &Connection, events: Sender<jetty_dbus::TrayEvent>) -> Option<SniTray> {
-    let icons = icon_pixmaps();
-    let mut model = tray_model(&OverviewView::default(), &MenuState::default()).0;
-    model.icon_pixmaps.clone_from(&icons);
-    StatusNotifier::start(bus, model, events)
+fn start_tray(bus: &Connection, events: Sender<TrayEvent>) -> Option<SniTray> {
+    let model = tray_model(&OverviewView::default(), &MenuState::default()).0;
+    SniTray::start(bus, &identity(), &icon_pixmaps(), model, events)
         .inspect_err(|e| tracing::warn!(error = %e, "could not start the tray icon"))
         .ok()
-        .map(|item| SniTray::new(item, icons))
 }
 
 /// Starts the notification client on the session bus when the settings file turns it on.
 struct NotifierStarter {
     bus: Connection,
-    events: Sender<jetty_dbus::NotificationEvent>,
+    events: Sender<NotificationEvent>,
 }
 
 impl Starter<Notifications> for NotifierStarter {
     fn start(&self) -> Option<Notifications> {
-        Notifications::new(&self.bus, self.events.clone())
+        Notifications::new(&self.bus, &identity(), self.events.clone())
             .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
             .ok()
     }
@@ -214,7 +220,7 @@ impl Starter<Notifications> for NotifierStarter {
 /// Starts the tray icon on the session bus when the settings file turns it on.
 struct TrayStarter {
     bus: Connection,
-    events: Sender<jetty_dbus::TrayEvent>,
+    events: Sender<TrayEvent>,
 }
 
 impl Starter<SniTray> for TrayStarter {
@@ -291,7 +297,7 @@ fn main() -> anyhow::Result<ExitCode> {
         .as_ref()
         .filter(|_| settings.notifications.enabled)
         .and_then(|b| {
-            Notifications::new(b, notes_tx.clone())
+            Notifications::new(b, &identity(), notes_tx.clone())
                 .inspect_err(|e| tracing::warn!(error = %e, "could not start notifications"))
                 .ok()
         });
@@ -458,18 +464,19 @@ mod tests {
     }
 
     #[test]
-    fn embedded_icons_decode_to_argb() {
+    fn embedded_icons_decode_to_rgba() {
         let icons = icon_pixmaps();
         assert_eq!(
             icons.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
             [22, 24, 32]
         );
-        for (size, argb) in &icons {
-            assert_eq!(argb.len(), (size * size * 4) as usize);
+        for (size, rgba) in &icons {
+            assert_eq!(rgba.len(), (size * size * 4) as usize);
             let centre = ((size / 2 * size + size / 2) * 4) as usize;
             assert_eq!(
-                argb[centre], 255,
-                "{size} px: opaque at its centre (alpha first)"
+                rgba[centre + 3],
+                255,
+                "{size} px: opaque at its centre (alpha last; the tray converts to the item's order)"
             );
         }
     }

@@ -4,21 +4,21 @@
 //! click carries only the id, not the layout revision the host showed, so a host may report an id from the menu
 //! before the last rebuild: the same id must still mean the same thing, or nothing. A host also keeps the
 //! properties of an item it already holds, so an id that was a separator and is now a submenu would be drawn as a
-//! separator. The id space ([`ids`]) is `1..=jetty_dbus::MAX_ACTION_ID` (2^30 − 1), in three ranges that
-//! cannot meet:
+//! separator. The id space ([`ids`]) is `1..=`[`ids::MAX`] (2^30 − 1, the tray item's menu cap), in three ranges
+//! that cannot meet:
 //!
 //! - `1..`[`ids::FIRST_TERMINAL`]: the fixed entries, actions, the two submenus and the three separators;
 //! - [`ids::FIRST_TERMINAL`]`..=`[`ids::LAST_TERMINAL`]: a terminal's entry, `FIRST_TERMINAL` plus its terminal id;
-//! - [`ids::FIRST_WORKSPACE`]`..=MAX_ACTION_ID`: a workspace's submenu, `FIRST_WORKSPACE` plus its workspace id.
+//! - [`ids::FIRST_WORKSPACE`]`..=`[`ids::MAX`]: a workspace's submenu, `FIRST_WORKSPACE` plus its workspace id.
 //!
 //! A terminal or workspace whose id does not fit its range is left to the Overview. One that has gone leaves an id
 //! that does nothing.
 
 use std::collections::BTreeMap;
 
-use crate::badge::badge_argb;
+use crate::badge::badge_rgba;
+use crate::model::{MenuEntry, TrayModel};
 use crate::policy::{clean, label};
-use jetty_dbus::{MAX_ACTION_ID, MenuItem, TrayModel};
 use jetty_protocol::{
     AttentionView, OverviewTerminal, OverviewView, StatusView, TerminalId, WorkspaceId,
 };
@@ -63,8 +63,10 @@ pub mod ids {
     /// The last id of the terminal range, so the largest terminal id listed is `LAST_TERMINAL - FIRST_TERMINAL`.
     pub const LAST_TERMINAL: u32 = FIRST_WORKSPACE - 1;
     /// A workspace's submenu is this plus its workspace id: the first id of the workspace range, which runs to
-    /// `jetty_dbus::MAX_ACTION_ID`. It is 2^29, half the id space, so each range holds 2^29 − 1000 or more ids.
+    /// [`MAX`]. It is 2^29, half the id space, so each range holds 2^29 − 1000 or more ids.
     pub const FIRST_WORKSPACE: u32 = 1 << 29;
+    /// The largest id: the tray item's cap on a menu entry's id (a test in `dbus.rs` keeps them equal).
+    pub const MAX: u32 = (1 << 30) - 1;
 }
 
 /// The most workspaces the menu lists.
@@ -142,9 +144,9 @@ impl MenuActions {
     }
 
     /// An enabled entry `label` with the stable `id`, doing `action`.
-    fn item(&mut self, id: u32, label: impl Into<String>, action: TrayAction) -> MenuItem {
+    fn item(&mut self, id: u32, label: impl Into<String>, action: TrayAction) -> MenuEntry {
         self.0.insert(id, action);
-        MenuItem::Action {
+        MenuEntry::Action {
             id,
             label: label.into(),
             enabled: true,
@@ -165,7 +167,7 @@ fn workspace_id(workspace: WorkspaceId) -> Option<u32> {
     u64::from(ids::FIRST_WORKSPACE)
         .checked_add(workspace.0)
         .and_then(|id| u32::try_from(id).ok())
-        .filter(|&id| id <= MAX_ACTION_ID)
+        .filter(|&id| id <= ids::MAX)
 }
 
 fn terminal_label(t: &OverviewTerminal, scratch: bool) -> String {
@@ -184,7 +186,7 @@ fn terminal_label(t: &OverviewTerminal, scratch: bool) -> String {
 }
 
 /// Appends a submenu per workspace with its terminals (within the caps) to `menu`; whether some were left out.
-fn terminal_entries(view: &OverviewView, a: &mut MenuActions, menu: &mut Vec<MenuItem>) -> bool {
+fn terminal_entries(view: &OverviewView, a: &mut MenuActions, menu: &mut Vec<MenuEntry>) -> bool {
     let (mut listed, mut more) = (0, false);
     let mut workspaces = 0;
     for w in &view.workspaces {
@@ -231,7 +233,7 @@ fn terminal_entries(view: &OverviewView, a: &mut MenuActions, menu: &mut Vec<Men
             })
             .collect::<Vec<_>>();
         listed += items.len();
-        menu.push(MenuItem::Submenu {
+        menu.push(MenuEntry::Submenu {
             id: submenu_id,
             label: name,
             items,
@@ -241,8 +243,8 @@ fn terminal_entries(view: &OverviewView, a: &mut MenuActions, menu: &mut Vec<Men
 }
 
 /// Appends the fixed commands to `menu`.
-fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
-    menu.push(MenuItem::Separator {
+fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuEntry>) {
+    menu.push(MenuEntry::Separator {
         id: ids::SEPARATOR_OPEN,
     });
     menu.push(a.item(
@@ -251,7 +253,7 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
         TrayAction::OpenOverview,
     ));
     menu.push(a.item(ids::NEW_WINDOW, "New Window", TrayAction::NewWindow));
-    menu.push(MenuItem::Separator {
+    menu.push(MenuEntry::Separator {
         id: ids::SEPARATOR_CLEAR,
     });
     menu.push(a.item(
@@ -262,7 +264,7 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
     if state.paused {
         menu.push(a.item(ids::RESUME, "Resume Notifications", TrayAction::Resume));
     } else {
-        menu.push(MenuItem::Submenu {
+        menu.push(MenuEntry::Submenu {
             id: ids::PAUSE_MENU,
             label: "Pause Notifications".into(),
             items: vec![
@@ -275,7 +277,7 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
             ],
         });
     }
-    menu.push(MenuItem::Submenu {
+    menu.push(MenuEntry::Submenu {
         id: ids::HIDE_MENU,
         label: "Hide Icon".into(),
         items: vec![
@@ -291,7 +293,7 @@ fn commands(state: &MenuState, a: &mut MenuActions, menu: &mut Vec<MenuItem>) {
             ),
         ],
     });
-    menu.push(MenuItem::Separator {
+    menu.push(MenuEntry::Separator {
         id: ids::SEPARATOR_CLOSE,
     });
     menu.push(a.item(ids::CLOSE_ALL, "Close All…", TrayAction::CloseAll));
@@ -307,7 +309,7 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, MenuAct
     } else {
         format!("{count} need you")
     };
-    menu.push(MenuItem::Action {
+    menu.push(MenuEntry::Action {
         id: ids::HEADER,
         label: header,
         enabled: false,
@@ -319,7 +321,7 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, MenuAct
     }
     commands(state, &mut a, &mut menu);
 
-    let badge = badge_argb(count, BADGE_SIZE);
+    let badge = badge_rgba(count, BADGE_SIZE);
     let model = TrayModel {
         tooltip: if count == 0 {
             "Jetty".into()
@@ -329,8 +331,6 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, MenuAct
         attention: count > 0,
         badge_size: if badge.is_empty() { 0 } else { BADGE_SIZE },
         badge,
-        // The helper adds the icon pixmaps: they are artwork, not a decision.
-        icon_pixmaps: Vec::new(),
         menu,
     };
     (model, a)
@@ -346,32 +346,31 @@ mod tests {
     )]
     use super::*;
     use crate::fixtures::{muted, one, term, tid, view, with, ws};
-    use jetty_dbus::MenuItem;
     use jetty_protocol::StatusView;
 
-    fn action(label: &str) -> MenuItem {
-        MenuItem::Action {
+    fn action(label: &str) -> MenuEntry {
+        MenuEntry::Action {
             id: 0,
             label: label.into(),
             enabled: true,
         }
     }
 
-    fn labels(items: &[MenuItem]) -> Vec<String> {
+    fn labels(items: &[MenuEntry]) -> Vec<String> {
         items
             .iter()
             .map(|i| match i {
-                MenuItem::Action { label, .. } | MenuItem::Submenu { label, .. } => label.clone(),
+                MenuEntry::Action { label, .. } | MenuEntry::Submenu { label, .. } => label.clone(),
                 _ => "---".into(),
             })
             .collect()
     }
 
-    fn id_of(items: &[MenuItem], label: &str) -> u32 {
+    fn id_of(items: &[MenuEntry], label: &str) -> u32 {
         items
             .iter()
             .find_map(|i| match i {
-                MenuItem::Action {
+                MenuEntry::Action {
                     id,
                     label: l,
                     enabled: true,
@@ -382,11 +381,11 @@ mod tests {
     }
 
     /// The id of the entry labelled `label`, enabled or not.
-    fn id_of_any(items: &[MenuItem], label: &str) -> u32 {
+    fn id_of_any(items: &[MenuEntry], label: &str) -> u32 {
         items
             .iter()
             .find_map(|i| match i {
-                MenuItem::Action { id, label: l, .. } if l == label => Some(*id),
+                MenuEntry::Action { id, label: l, .. } if l == label => Some(*id),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no entry {label} in {items:?}"))
@@ -443,17 +442,17 @@ mod tests {
         );
         assert!(matches!(
             &m.menu[0],
-            MenuItem::Action { enabled: false, .. }
+            MenuEntry::Action { enabled: false, .. }
         ));
-        let MenuItem::Submenu { items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { items, .. } = &m.menu[1] else {
             panic!()
         };
         assert_eq!(labels(items), ["t1 — Needs you", "t2 — Working"]);
-        let MenuItem::Submenu { items: pause, .. } = &m.menu[8] else {
+        let MenuEntry::Submenu { items: pause, .. } = &m.menu[8] else {
             panic!()
         };
         assert_eq!(labels(pause), ["For 1 Hour", "Until Tomorrow"]);
-        let MenuItem::Submenu { items: hide, .. } = &m.menu[9] else {
+        let MenuEntry::Submenu { items: hide, .. } = &m.menu[9] else {
             panic!()
         };
         assert_eq!(labels(hide), ["Until Next Launch", "Permanently"]);
@@ -508,11 +507,11 @@ mod tests {
         assert_eq!(id_of_any(&m.menu, "2 need you"), ids::HEADER);
         assert_eq!(actions.get(ids::HEADER), None);
         let mut all = Vec::new();
-        fn walk(items: &[MenuItem], ids: &mut Vec<u32>) {
+        fn walk(items: &[MenuEntry], ids: &mut Vec<u32>) {
             for i in items {
                 match i {
-                    MenuItem::Action { id, .. } => ids.push(*id),
-                    MenuItem::Submenu { items, .. } => walk(items, ids),
+                    MenuEntry::Action { id, .. } => ids.push(*id),
+                    MenuEntry::Submenu { items, .. } => walk(items, ids),
                     _ => {}
                 }
             }
@@ -522,10 +521,7 @@ mod tests {
         all.sort_unstable();
         all.dedup();
         assert_eq!(all.len(), n, "every id once");
-        assert!(
-            all.iter()
-                .all(|&id| (1..=jetty_dbus::MAX_ACTION_ID).contains(&id))
-        );
+        assert!(all.iter().all(|&id| (1..=ids::MAX).contains(&id)));
     }
 
     #[test]
@@ -560,16 +556,15 @@ mod tests {
     }
 
     /// Every item of `items` as `(id, kind)`, with `kind` one of `action`, `submenu`, `separator`.
-    fn kinds(items: &[MenuItem], out: &mut Vec<(u32, &'static str)>) {
+    fn kinds(items: &[MenuEntry], out: &mut Vec<(u32, &'static str)>) {
         for i in items {
             match i {
-                MenuItem::Action { id, .. } => out.push((*id, "action")),
-                MenuItem::Submenu { id, items, .. } => {
+                MenuEntry::Action { id, .. } => out.push((*id, "action")),
+                MenuEntry::Submenu { id, items, .. } => {
                     out.push((*id, "submenu"));
                     kinds(items, out);
                 }
-                MenuItem::Separator { id } => out.push((*id, "separator")),
-                _ => panic!("a new kind of item: {i:?}"),
+                MenuEntry::Separator { id } => out.push((*id, "separator")),
             }
         }
     }
@@ -620,7 +615,7 @@ mod tests {
         ]);
         let edge = view(vec![
             ws(
-                u64::from(MAX_ACTION_ID - ids::FIRST_WORKSPACE),
+                u64::from(ids::MAX - ids::FIRST_WORKSPACE),
                 "last workspace",
                 Some(1),
                 vec![term(
@@ -655,7 +650,7 @@ mod tests {
                 ids.dedup();
                 assert_eq!(ids.len(), n, "an id twice in one menu: {menu:?}");
                 for (id, kind) in menu {
-                    assert!((1..=MAX_ACTION_ID).contains(&id), "id {id} out of range");
+                    assert!((1..=ids::MAX).contains(&id), "id {id} out of range");
                     assert_eq!(
                         *seen.entry(id).or_insert(kind),
                         kind,
@@ -674,7 +669,7 @@ mod tests {
             m.menu
                 .iter()
                 .find_map(|i| match i {
-                    MenuItem::Submenu { id, label, .. } if label.starts_with(name) => Some(*id),
+                    MenuEntry::Submenu { id, label, .. } if label.starts_with(name) => Some(*id),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("no submenu {name}"))
@@ -755,14 +750,14 @@ mod tests {
         let subs = m
             .menu
             .iter()
-            .filter(|i| matches!(i, MenuItem::Submenu { label, .. } if label.starts_with('w')))
+            .filter(|i| matches!(i, MenuEntry::Submenu { label, .. } if label.starts_with('w')))
             .count();
         assert_eq!(subs, 20);
         assert_eq!(id_of(&m.menu, "More in the Overview…"), ids::MORE);
         assert_eq!(actions.get(ids::MORE), Some(&TrayAction::OpenOverview));
         let many_t = one((1..=40).map(|i| term(i, StatusView::Idle)).collect());
         let (m, _) = tray_model(&many_t, &MenuState::default());
-        let MenuItem::Submenu { items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { items, .. } = &m.menu[1] else {
             panic!()
         };
         assert_eq!(items.len(), 30);
@@ -784,12 +779,12 @@ mod tests {
         );
         w.window = None;
         let (m, _) = tray_model(&view(vec![w]), &MenuState::default());
-        let MenuItem::Submenu { label, items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { label, items, .. } = &m.menu[1] else {
             panic!()
         };
         assert!(label.starts_with("a[31m_b x"), "{label}");
         assert_eq!(label.chars().count(), 61 + " — detached".chars().count());
-        let MenuItem::Action { label, .. } = &items[0] else {
+        let MenuEntry::Action { label, .. } = &items[0] else {
             panic!()
         };
         assert_eq!(label.chars().count(), 61);
@@ -800,7 +795,7 @@ mod tests {
             })]),
             &MenuState::default(),
         );
-        let MenuItem::Submenu { items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { items, .. } = &m.menu[1] else {
             panic!()
         };
         assert_eq!(labels(items), ["Terminal"]);
@@ -825,7 +820,7 @@ mod tests {
             ],
         );
         let (m, _) = tray_model(&view(vec![w]), &MenuState::default());
-        let MenuItem::Submenu { label, items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { label, items, .. } = &m.menu[1] else {
             panic!()
         };
         assert!(label.starts_with("nm"), "{label}");
@@ -837,7 +832,7 @@ mod tests {
     #[test]
     fn idle_terminals_have_no_state_suffix() {
         let (m, _) = tray_model(&one(vec![term(1, StatusView::Idle)]), &MenuState::default());
-        let MenuItem::Submenu { items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { items, .. } = &m.menu[1] else {
             panic!()
         };
         assert_eq!(labels(items), ["t1"]);
@@ -848,7 +843,7 @@ mod tests {
         let mut w = ws(1, "w", Some(1), vec![]);
         w.scratch_terminal = Some(term(7, StatusView::Idle));
         let (m, _) = tray_model(&view(vec![w]), &MenuState::default());
-        let MenuItem::Submenu { items, .. } = &m.menu[1] else {
+        let MenuEntry::Submenu { items, .. } = &m.menu[1] else {
             panic!()
         };
         assert_eq!(labels(items), ["Scratch"]);

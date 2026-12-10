@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, never, select};
 use jetty_config::NotificationSettings;
-use jetty_dbus::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use jetty_protocol::{
     ClientMsg, OverviewRequest, OverviewView, ServerMsg, TerminalId, valid_activation_token,
 };
@@ -27,6 +26,7 @@ use jetty_protocol::{
 use crate::Hints;
 use crate::launch::{Launch, Launcher};
 use crate::menu::{MenuActions, MenuState, TrayAction, tray_model};
+use crate::model::{Notification, NotificationEvent, TrayEvent, TrayModel};
 use crate::policy::{NotifyAction, NotifyPolicy};
 use crate::ports::{ConfigWriter, Notifier, Starter, TrayIcon};
 use crate::services_check::{ServiceCheck, hint_for};
@@ -70,8 +70,8 @@ pub struct Inputs {
     pub enabled: Receiver<(bool, bool)>,
     /// The desktop-services check, sent once about 3 s after start.
     pub check: Receiver<ServiceCheck>,
-    /// Disconnects when the session bus connection ends (`jetty_dbus::Connection::closed`); `never()` without
-    /// a bus. The loop then ends at once, without a `Detach`.
+    /// Disconnects when the desktop's bus connection ends; `never()` without a bus. The loop then ends at once,
+    /// without a `Detach`.
     pub bus_closed: Receiver<()>,
 }
 
@@ -416,7 +416,6 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 });
             }
             Event::Tray(TrayEvent::Menu { id, token }) => self.menu(id, token, now),
-            Event::Tray(_) => {}
             Event::Check(c) => self.desktop_services(c),
             Event::Done(d) => self.worker_done(d, now),
         }
@@ -468,7 +467,6 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 }
             }
             NotificationEvent::ServerChanged => self.server_changed(),
-            _ => {}
         }
     }
 

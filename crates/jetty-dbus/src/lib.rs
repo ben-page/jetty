@@ -3,7 +3,9 @@
 //! objects.
 //!
 //! This crate is used only by the tray helper. It is never a dependency of the server, `jetty-core` or the UI. It
-//! depends on no other Jetty crate: the caller supplies the uid to authenticate as.
+//! depends on no other Jetty crate and holds no product string: the caller supplies the uid to authenticate as
+//! and the application's identity ([`AppIdentity`]). Each desktop service's bus name, object path and capability
+//! strings are written here once; callers ask through this crate's functions.
 //!
 //! The wire layer (`address`, `auth`, `value`, `wire`, `message`) is pure. Decoding treats every byte as hostile: a
 //! truncated frame, a huge length, deep nesting or a wrong-endian header is a [`DbusError`], never a panic, and no
@@ -45,17 +47,41 @@ pub use bus::{
 };
 #[cfg(unix)]
 pub use conn::{Connection, SIGNAL_QUEUE};
-pub use dbusmenu::{MAX_ACTION_ID, MenuItem};
+pub use dbusmenu::{MAX_MENU_ID, MenuItem};
 pub use message::{MAX_ARRAY, MAX_MESSAGE, MAX_VALUES, Message, MessageType};
 #[cfg(unix)]
-pub use notifications::{Notification, NotificationEvent, Notifications};
+pub use notifications::{
+    Notification, NotificationEvent, Notifications, notification_server_present,
+};
 pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
 pub use rule::MatchRule;
 pub use sni::MAX_PIXMAP_SIZE;
 #[cfg(unix)]
-pub use sni::{StatusNotifier, TrayEvent, TrayModel};
+pub use sni::{StatusNotifier, TrayEvent, TrayModel, tray_host_present};
 pub use value::{Signature, Value};
 pub use wire::{decode_body, encode_body};
+
+/// Who the application is, as the desktop sees it: its notifications and its tray item carry these strings.
+///
+/// Its fields are public so callers build it as a literal; it is not `#[non_exhaustive]` for that reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppIdentity {
+    /// The application's name: every notification's `app_name`.
+    pub name: String,
+    /// The icon every notification carries: an icon theme name.
+    pub notification_icon: String,
+    /// The tray item's icon (`IconName`, and `AttentionIconName`): an icon theme name.
+    pub tray_icon: String,
+    /// Every notification's `desktop-entry` hint: the installed `.desktop` file's name without its suffix.
+    pub desktop_entry: String,
+    /// The tray item's `Id`.
+    pub item_id: String,
+    /// The tray item's `Title`.
+    pub item_title: String,
+    /// The label of a notification's one action, the default (a click on it): a server that draws buttons shows
+    /// it as one, and an `ActionInvoked` that reports this label, not the key `default`, is a click too.
+    pub click_label: String,
+}
 
 /// Everything that can go wrong in this crate.
 #[derive(Debug, thiserror::Error)]

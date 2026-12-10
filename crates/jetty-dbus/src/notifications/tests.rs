@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 use super::*;
 use crate::testing::{FakeBus, FakePeer};
 use crate::token::ManualClock;
-use crate::{Reply, RequestNameReply, request_name};
+use crate::{AppIdentity, Reply, RequestNameReply, request_name};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -74,6 +74,24 @@ fn clicked(id: u32, token: Option<&str>) -> NotificationEvent {
     }
 }
 
+/// An application's identity whose every string differs from Jetty's: nothing of Jetty's is built in.
+fn identity() -> AppIdentity {
+    AppIdentity {
+        name: "Example App".into(),
+        notification_icon: "org.example.app".into(),
+        tray_icon: "org.example.app-tray".into(),
+        desktop_entry: "org.example.App".into(),
+        item_id: "example-app".into(),
+        item_title: "Example App".into(),
+        click_label: "Open".into(),
+    }
+}
+
+/// A channel for the client's events that nobody reads.
+fn no_events() -> crossbeam_channel::Sender<NotificationEvent> {
+    unbounded().0
+}
+
 fn note(summary: &str, body: &str, urgency: u8) -> Notification {
     Notification {
         summary: summary.into(),
@@ -87,8 +105,8 @@ fn notify_sends_the_fields_and_returns_the_id() {
     let bus = FakeBus::new();
     let (_server, calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, _events) = unbounded();
-    let n = Notifications::new(&c, tx).unwrap();
+    let (tx, _events) = unbounded::<NotificationEvent>();
+    let n = Notifications::new(&c, &identity(), tx).unwrap();
     // The text goes as given: escaping is the caller's choice (it knows the server's capabilities).
     let id = n.notify(&note("Build", "a <b> & c", 2)).unwrap();
     assert_eq!(id, 1);
@@ -99,19 +117,19 @@ fn notify_sends_the_fields_and_returns_the_id() {
     assert_eq!(
         m.body,
         vec![
-            Value::Str("Jetty".into()),
+            Value::Str("Example App".into()),
             Value::U32(0),
-            Value::Str("jetty".into()),
+            Value::Str("org.example.app".into()),
             Value::Str("Build".into()),
             Value::Str("a <b> & c".into()),
-            strings(&["default", "Show"]),
+            strings(&["default", "Open"]),
             Value::Dict(
                 Signature::fixed("s"),
                 Signature::fixed("v"),
                 vec![
                     (
                         Value::Str("desktop-entry".into()),
-                        Value::Variant(Box::new(Value::Str("jetty".into())))
+                        Value::Variant(Box::new(Value::Str("org.example.App".into())))
                     ),
                     (
                         Value::Str("urgency".into()),
@@ -125,11 +143,42 @@ fn notify_sends_the_fields_and_returns_the_id() {
 }
 
 #[test]
+fn the_identity_given_is_what_the_server_sees() {
+    let bus = FakeBus::new();
+    let (server, calls) = fake_server(&bus);
+    let c = bus.connect();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let n = Notifications::new(&c, &identity(), tx).unwrap();
+    n.notify(&note("s", "b", 1)).unwrap();
+    let m = calls.recv_timeout(WAIT).unwrap();
+    assert_eq!(m.body.first(), Some(&Value::Str("Example App".into())));
+    assert_eq!(m.body.get(2), Some(&Value::Str("org.example.app".into())));
+    assert_eq!(m.body.get(5), Some(&strings(&["default", "Open"])));
+    let Some(Value::Dict(_, _, hints)) = m.body.get(6) else {
+        panic!("{:?}", m.body)
+    };
+    assert!(hints.contains(&(
+        Value::Str("desktop-entry".into()),
+        Value::Variant(Box::new(Value::Str("org.example.App".into())))
+    )));
+    // A server that reports the label: the given label is a click; Jetty's label means nothing here. Both go
+    // through one queue in order, so the first event says which counted.
+    action(&server, 1, "Show");
+    action(&server, 2, "Open");
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), clicked(2, None));
+    closed(&server, 3);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        NotificationEvent::Closed { id: 3 }
+    );
+}
+
+#[test]
 fn urgency_above_critical_is_sent_as_critical() {
     let bus = FakeBus::new();
     let (_server, calls) = fake_server(&bus);
     let c = bus.connect();
-    let n = Notifications::new(&c, unbounded().0).unwrap();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
     n.notify(&note("s", "b", 9)).unwrap();
     let m = calls.recv_timeout(WAIT).unwrap();
     let Some(Value::Dict(_, _, hints)) = m.body.get(6) else {
@@ -146,7 +195,7 @@ fn notifications_stack() {
     let bus = FakeBus::new();
     let (_server, calls) = fake_server(&bus);
     let c = bus.connect();
-    let n = Notifications::new(&c, unbounded().0).unwrap();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
     assert_eq!(n.notify(&note("one", "", 1)).unwrap(), 1);
     assert_eq!(n.notify(&note("two", "", 1)).unwrap(), 2);
     for _ in 0..2 {
@@ -160,7 +209,7 @@ fn close_calls_close_notification() {
     let bus = FakeBus::new();
     let (_server, calls) = fake_server(&bus);
     let c = bus.connect();
-    let n = Notifications::new(&c, unbounded().0).unwrap();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
     n.close(5).unwrap();
     let m = calls.recv_timeout(WAIT).unwrap();
     assert_eq!(m.member.as_deref(), Some("CloseNotification"));
@@ -173,7 +222,7 @@ fn capabilities_are_read() {
     let bus = FakeBus::new();
     let (_server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let n = Notifications::new(&c, unbounded().0).unwrap();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
     assert_eq!(
         n.capabilities().unwrap(),
         vec!["actions", "body", "body-markup"]
@@ -181,10 +230,56 @@ fn capabilities_are_read() {
 }
 
 #[test]
+fn body_markup_is_read_from_the_capabilities() {
+    let bus = FakeBus::new();
+    let (_server, _calls) = fake_server(&bus);
+    let c = bus.connect();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
+    assert!(n.body_markup().unwrap(), "a server listing body-markup");
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
+    let plain = bus.peer(NAME);
+    plain.handle(PATH, |m: &Message| match m.member.as_deref() {
+        Some("GetCapabilities") => {
+            Reply::Ok(Signature::fixed("as"), vec![strings(&["actions", "body"])])
+        }
+        _ => Reply::unknown_method(m),
+    });
+    assert!(!n.body_markup().unwrap(), "a server without it");
+}
+
+#[test]
+fn an_activatable_or_owned_notification_server_is_present() {
+    let bus = FakeBus::new();
+    let c = bus.connect();
+    assert!(
+        !notification_server_present(&c).unwrap(),
+        "nothing on the bus"
+    );
+    bus.set_activatable(&["org.example.Other"]);
+    assert!(
+        !notification_server_present(&c).unwrap(),
+        "another activatable name"
+    );
+    bus.set_activatable(&[NAME]);
+    assert!(
+        notification_server_present(&c).unwrap(),
+        "activatable, not owned"
+    );
+    bus.set_activatable(&[]);
+    let _server = bus.peer(NAME);
+    assert!(
+        notification_server_present(&c).unwrap(),
+        "owned, not activatable"
+    );
+}
+
+#[test]
 fn no_server_is_an_error_not_a_hang() {
     let bus = FakeBus::new();
     let c = bus.connect();
-    let n = Notifications::new(&c, unbounded().0).unwrap();
+    let n = Notifications::new(&c, &identity(), no_events()).unwrap();
     match n.notify(&note("s", "b", 1)) {
         Err(DbusError::Remote { name, .. }) => {
             assert_eq!(name, "org.freedesktop.DBus.Error.ServiceUnknown");
@@ -198,17 +293,17 @@ fn click_carries_the_token() {
     let bus = FakeBus::new();
     let (server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     token(&server, 1, "tok-1");
     action(&server, 1, "default");
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
         clicked(1, Some("tok-1"))
     );
-    // The "Show" action is a click too.
+    // The action reported by its label is a click too.
     token(&server, 2, "tok-2");
-    action(&server, 2, "Show");
+    action(&server, 2, "Open");
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
         clicked(2, Some("tok-2"))
@@ -220,8 +315,8 @@ fn click_without_token() {
     let bus = FakeBus::new();
     let (server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     // No token ever comes: after the grace the click goes on without one.
     action(&server, 3, "default");
     assert_eq!(events.recv_timeout(WAIT).unwrap(), clicked(3, None));
@@ -232,10 +327,10 @@ fn a_token_just_after_the_click_still_attaches() {
     let bus = FakeBus::new();
     let (server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
+    let (tx, events) = unbounded::<NotificationEvent>();
     // The clock stands still, so the token is inside the grace however slowly the test runs.
     let clock = ManualClock::new();
-    let _n = Notifications::with_clock(&c, tx, clock.clock()).unwrap();
+    let _n = Notifications::with_clock(&c, &identity(), tx, clock.clock()).unwrap();
     action(&server, 4, "some-other-action");
     action(&server, 4, "default");
     token(&server, 4, "late");
@@ -247,9 +342,9 @@ fn closed_signal_is_reported() {
     let bus = FakeBus::new();
     let (server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
+    let (tx, events) = unbounded::<NotificationEvent>();
     let clock = ManualClock::new();
-    let _n = Notifications::with_clock(&c, tx, clock.clock()).unwrap();
+    let _n = Notifications::with_clock(&c, &identity(), tx, clock.clock()).unwrap();
     closed(&server, 1);
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),
@@ -271,8 +366,8 @@ fn signals_from_another_connection_are_ignored() {
     let (server, _calls) = fake_server(&bus);
     let rogue = bus.connect();
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     for (member, body) in [
         (
             "ActivationToken",
@@ -301,8 +396,8 @@ fn malformed_signals_are_ignored() {
     let bus = FakeBus::new();
     let (server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     emit(&server, "ActionInvoked", "s", vec![Value::Str("1".into())]);
     emit(&server, "NotificationClosed", "u", vec![Value::U32(1)]);
     closed(&server, 2);
@@ -317,8 +412,8 @@ fn dropping_notifications_stops_its_events() {
     let bus = FakeBus::new();
     let (_server, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let n = Notifications::new(&c, &identity(), tx).unwrap();
     drop(n);
     assert_eq!(
         events.recv_timeout(WAIT),
@@ -331,8 +426,8 @@ fn a_new_server_owner_is_reported_before_its_signals() {
     let bus = FakeBus::new();
     let (first, _calls) = fake_server(&bus);
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     // The same owner asking for its name again changes nothing: the next events are the restart's.
     assert_eq!(
         request_name(first.connection(), NAME).unwrap(),
@@ -358,8 +453,8 @@ fn a_new_server_owner_is_reported_before_its_signals() {
 fn a_first_server_after_the_client_started_is_reported() {
     let bus = FakeBus::new();
     let c = bus.connect();
-    let (tx, events) = unbounded();
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = unbounded::<NotificationEvent>();
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     let (server, _calls) = fake_server(&bus);
     closed(&server, 4);
     assert_eq!(
@@ -378,8 +473,8 @@ fn a_flood_of_signals_never_costs_the_owner_change() {
     let (first, _calls) = fake_server(&bus);
     let c = bus.connect();
     // Nobody reads the events yet, so the worker stops at the first one and the queue behind it fills.
-    let (tx, events) = bounded(0);
-    let _n = Notifications::new(&c, tx).unwrap();
+    let (tx, events) = bounded::<NotificationEvent>(0);
+    let _n = Notifications::new(&c, &identity(), tx).unwrap();
     for id in 1..=u32::try_from(SIGNAL_QUEUE + 44).unwrap() {
         closed(&first, id);
     }

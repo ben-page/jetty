@@ -8,17 +8,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
-use jetty_dbus::{Notification, NotificationEvent, TrayModel};
 use jetty_protocol::TerminalId;
 
+use crate::model::{Notification, NotificationEvent, TrayModel};
 use crate::ports::{Notifier, TrayIcon};
 
 /// The most notification calls queued for a slow server; more are dropped.
 const NOTIFY_QUEUE: usize = 64;
 /// The most tray calls queued for a slow host (at most one `Set` among them); more are dropped.
 const ICON_QUEUE: usize = 16;
-/// The capability that says the server renders markup in bodies.
-const BODY_MARKUP: &str = "body-markup";
 
 /// A call for the notification worker.
 enum NoteJob {
@@ -154,11 +152,11 @@ impl NoteWorker {
     }
 }
 
-/// Asks `n` for its capabilities and reports whether it renders markup; whether it answered.
+/// Asks `n` whether it renders markup and reports the answer; whether it answered.
 fn report_markup<N: Notifier>(n: &N, done: &Sender<NoteDone>) -> bool {
-    match n.capabilities() {
-        Ok(caps) => {
-            let _ = done.send(NoteDone::Markup(caps.iter().any(|c| c == BODY_MARKUP)));
+    match n.body_markup() {
+        Ok(markup) => {
+            let _ = done.send(NoteDone::Markup(markup));
             true
         }
         Err(e) => {

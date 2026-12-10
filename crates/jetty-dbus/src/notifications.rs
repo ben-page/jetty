@@ -2,13 +2,14 @@
 //! (`org.freedesktop.Notifications`).
 //!
 //! [`Notifications::notify`] shows one notification and returns the id the server gave it; every call is a new
-//! notification (`replaces_id` 0), so they stack. A worker thread (`jetty-dbus-notify`) turns the server's
-//! signals into [`NotificationEvent`]s: a click on the notification (its default action, labelled "Show"), with the XDG
-//! activation token the server sent for it, and the notification closing.
+//! notification (`replaces_id` 0), so they stack. Each carries the caller's [`AppIdentity`]. A worker thread
+//! (`dbus-notify`) turns the server's signals into [`NotificationEvent`]s: a click on the notification (its
+//! default action, labelled with the identity's click label), with the XDG activation token the server sent for
+//! it, and the notification closing.
 //!
 //! Text goes to the server as given. The specification lets a server that lists `body-markup` in its
 //! capabilities parse the body as markup, so the caller escapes the body only for such a server
-//! ([`Notifications::capabilities`]); the summary is always plain text and is never escaped.
+//! ([`Notifications::body_markup`]); the summary is always plain text and is never escaped.
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,23 +19,19 @@ use crossbeam_channel::{Receiver, Sender, after, bounded, never, select, unbound
 use crate::conn::Delivery;
 use crate::rule::owner_rule;
 use crate::token::{Clock, Pairing, system_clock};
-use crate::{Connection, DbusError, MatchRule, Message, SIGNAL_QUEUE, Signature, Value};
+use crate::{
+    AppIdentity, Connection, DbusError, MatchRule, Message, SIGNAL_QUEUE, Signature, Value,
+    list_activatable_names, name_has_owner,
+};
 
 /// The notification server's bus name, which is also its interface's name.
 const NAME: &str = "org.freedesktop.Notifications";
 /// The notification server's object.
 const PATH: &str = "/org/freedesktop/Notifications";
-/// The application name every notification carries.
-const APP_NAME: &str = "Jetty";
-/// The icon every notification carries (the installed `jetty` icon).
-const APP_ICON: &str = "jetty";
-/// The `desktop-entry` hint: the installed `jetty.desktop`, without its suffix.
-const DESKTOP_ENTRY: &str = "jetty";
-/// The actions every notification offers, as the specification's key/label pairs: one, the default action (a
-/// click on the notification), labelled "Show" (servers that draw buttons show it as one).
-const ACTIONS: [&str; 2] = ["default", "Show"];
-/// The action keys that count as a click: `default`, and `Show` from a server that reports the label.
-const CLICK_KEYS: [&str; 2] = ["default", "Show"];
+/// The key of the default action: a click on the notification. Every notification offers it, and only it.
+const DEFAULT_ACTION: &str = "default";
+/// The capability that says the server parses bodies as markup.
+const BODY_MARKUP: &str = "body-markup";
 /// The highest urgency the specification defines (critical).
 const MAX_URGENCY: u8 = 2;
 /// How long a click waits for its activation token when the server sends the token after the click.
@@ -59,10 +56,11 @@ pub struct Notification {
 ///
 /// A server that broadcasts its signals reports other applications' notifications too: ignore an id that
 /// [`Notifications::notify`] did not return.
+///
+/// Not `#[non_exhaustive]`: a new kind of event must reach every caller's conversion as a compile error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum NotificationEvent {
-    /// The user clicked the notification (or its "Show" button).
+    /// The user clicked the notification (or its button).
     Clicked {
         /// The notification's id.
         id: u32,
@@ -85,6 +83,7 @@ pub enum NotificationEvent {
 #[derive(Debug)]
 pub struct Notifications {
     conn: Connection,
+    identity: AppIdentity,
     /// Dropped with `self`, which ends the worker thread.
     _stop: Sender<()>,
 }
@@ -92,24 +91,36 @@ pub struct Notifications {
 impl Notifications {
     /// Subscribes to the server's `ActivationToken`, `ActionInvoked` and `NotificationClosed` signals (one rule
     /// for the server's interface, so they arrive in the order the server sent them) and starts the worker that
-    /// sends their [`NotificationEvent`]s to `events`. Only signals from the current owner of
-    /// `org.freedesktop.Notifications` count. No server needs to be running yet.
+    /// sends their [`NotificationEvent`]s to `events`, each converted to `E` on the worker. Only signals from the
+    /// current owner of `org.freedesktop.Notifications` count. No server needs to be running yet. Every
+    /// notification carries `identity`.
     ///
     /// An `ActivationToken` is paired with the next click of the same id; one arriving up to 50 ms after the
     /// click still joins it, and after that the click is sent without a token.
     ///
     /// # Errors
     /// What [`Connection::signals`] returns; [`DbusError::Io`] when the worker thread cannot start.
-    pub fn new(c: &Connection, events: Sender<NotificationEvent>) -> Result<Self, DbusError> {
-        Self::with_clock(c, events, system_clock())
+    pub fn new<E>(
+        c: &Connection,
+        identity: &AppIdentity,
+        events: Sender<E>,
+    ) -> Result<Self, DbusError>
+    where
+        E: From<NotificationEvent> + Send + 'static,
+    {
+        Self::with_clock(c, identity, events, system_clock())
     }
 
     /// [`Notifications::new`] with the clock the click grace is measured by.
-    pub(crate) fn with_clock(
+    pub(crate) fn with_clock<E>(
         c: &Connection,
-        events: Sender<NotificationEvent>,
+        identity: &AppIdentity,
+        events: Sender<E>,
         clock: Clock,
-    ) -> Result<Self, DbusError> {
+    ) -> Result<Self, DbusError>
+    where
+        E: From<NotificationEvent> + Send + 'static,
+    {
         // One channel for the server's signals and its owner's changes: the reader thread fills it in the order
         // the bus sent them, so a change comes before the new owner's first signal.
         // Unbounded, but only signals are held to `SIGNAL_QUEUE`: a flood of signals is dropped (with the
@@ -117,10 +128,11 @@ impl Notifications {
         // rare and come only from the bus.
         let (incoming_tx, incoming) = unbounded();
         let signal_tx = incoming_tx.clone();
+        let click_label = identity.click_label.clone();
         c.subscribe(
             MatchRule::new().sender(NAME).path(PATH).interface(NAME),
             Box::new(move |m: &Message| {
-                read_signal(m).map_or(Delivery::Delivered, |s| {
+                read_signal(m, &click_label).map_or(Delivery::Delivered, |s| {
                     deliver(&signal_tx, Incoming::Signal(s))
                 })
             }),
@@ -139,10 +151,11 @@ impl Notifications {
         )?;
         let (stop, stopped) = bounded(0);
         thread::Builder::new()
-            .name("jetty-dbus-notify".into())
+            .name("dbus-notify".into())
             .spawn(move || pair_signals(&incoming, &stopped, &events, &clock))?;
         Ok(Self {
             conn: c.clone(),
+            identity: identity.clone(),
             _stop: stop,
         })
     }
@@ -168,9 +181,17 @@ impl Notifications {
         }
     }
 
-    /// Shows `n` as a new notification and returns its id. It carries the application name `Jetty`, the icon
-    /// `jetty`, the default action labelled `Show` (actions `["default", "Show"]`), and the hints `desktop-entry`
-    /// (`jetty`) and `urgency`; the server decides when it expires. Blocks up to 5 s.
+    /// Whether the server parses bodies as markup: its capabilities list `body-markup`. Blocks up to 5 s.
+    ///
+    /// # Errors
+    /// What [`Notifications::capabilities`] returns.
+    pub fn body_markup(&self) -> Result<bool, DbusError> {
+        Ok(self.capabilities()?.iter().any(|c| c == BODY_MARKUP))
+    }
+
+    /// Shows `n` as a new notification and returns its id. It carries the identity's name and notification icon,
+    /// the default action labelled with its click label (actions `["default", label]`), and the hints
+    /// `desktop-entry` (the identity's) and `urgency`; the server decides when it expires. Blocks up to 5 s.
     ///
     /// # Errors
     /// What [`Connection::call`] returns (`ServiceUnknown` when no server runs; [`DbusError::InvalidValue`] for
@@ -182,7 +203,7 @@ impl Notifications {
             vec![
                 (
                     Value::Str("desktop-entry".to_owned()),
-                    Value::Variant(Box::new(Value::Str(DESKTOP_ENTRY.to_owned()))),
+                    Value::Variant(Box::new(Value::Str(self.identity.desktop_entry.clone()))),
                 ),
                 (
                     Value::Str("urgency".to_owned()),
@@ -191,12 +212,12 @@ impl Notifications {
             ],
         );
         let body = vec![
-            Value::Str(APP_NAME.to_owned()),
+            Value::Str(self.identity.name.clone()),
             Value::U32(0), // replaces_id: always a new notification
-            Value::Str(APP_ICON.to_owned()),
+            Value::Str(self.identity.notification_icon.clone()),
             Value::Str(n.summary.clone()),
             Value::Str(n.body.clone()),
-            strings(&ACTIONS),
+            strings(&[DEFAULT_ACTION, self.identity.click_label.as_str()]),
             hints,
             Value::I32(-1), // expire_timeout: the server's default
         ];
@@ -232,6 +253,21 @@ impl Notifications {
     }
 }
 
+/// Whether a notification server is present: one owns `org.freedesktop.Notifications`, or the bus can start one on
+/// demand (daemons such as dunst and mako own the name only once called). A failed `NameHasOwner` is logged and
+/// counts as no owner. Blocks for its bus calls (up to 5 s each against a hung bus).
+///
+/// # Errors
+/// What [`list_activatable_names`] returns, when no server owns the name.
+pub fn notification_server_present(c: &Connection) -> Result<bool, DbusError> {
+    match name_has_owner(c, NAME) {
+        Ok(true) => return Ok(true),
+        Ok(false) => {}
+        Err(e) => tracing::debug!(error = %e, name = NAME, "NameHasOwner failed"),
+    }
+    Ok(list_activatable_names(c)?.iter().any(|n| n == NAME))
+}
+
 /// What reaches the worker, in the order the bus sent it.
 enum Incoming {
     Signal(ServerSignal),
@@ -257,14 +293,15 @@ enum ServerSignal {
 }
 
 /// Reads one of the server's signals; `None` for one of no interest (another action, another member, or
-/// arguments that do not match the specification).
-fn read_signal(msg: &Message) -> Option<ServerSignal> {
+/// arguments that do not match the specification). An action reported by its key `default` or by `click_label`
+/// is a click.
+fn read_signal(msg: &Message, click_label: &str) -> Option<ServerSignal> {
     match (msg.member.as_deref()?, msg.body.as_slice()) {
         ("ActivationToken", [Value::U32(id), Value::Str(token)]) => {
             Some(ServerSignal::Token(*id, token.clone()))
         }
         ("ActionInvoked", [Value::U32(id), Value::Str(key)])
-            if CLICK_KEYS.contains(&key.as_str()) =>
+            if key == DEFAULT_ACTION || key == click_label =>
         {
             Some(ServerSignal::Clicked(*id))
         }
@@ -280,10 +317,10 @@ fn read_signal(msg: &Message) -> Option<ServerSignal> {
 
 /// The worker: pairs tokens with clicks and sends the events, until `stop` is dropped, the connection ends, or
 /// nobody receives the events.
-fn pair_signals(
+fn pair_signals<E: From<NotificationEvent>>(
     signals: &Receiver<Incoming>,
     stop: &Receiver<()>,
-    events: &Sender<NotificationEvent>,
+    events: &Sender<E>,
     clock: &Clock,
 ) {
     let mut pairing: Pairing<u32, u32> = Pairing::new(None, CLICK_GRACE);
@@ -327,7 +364,7 @@ fn pair_signals(
             None => {}
         }
         for event in ready {
-            if events.send(event).is_err() {
+            if events.send(E::from(event)).is_err() {
                 return;
             }
         }

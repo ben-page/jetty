@@ -33,20 +33,20 @@ struct FakeNotifier {
     calls: Sender<NoteCall>,
     /// The last id given out; a test sets it to make a restarted server number again.
     next: Arc<AtomicU32>,
-    /// `None`: `capabilities` fails (no answer yet). A test may change it: a server that was replaced.
-    caps: Arc<Mutex<Option<Vec<String>>>>,
-    /// One message per `capabilities` call, sent as the call starts.
+    /// Whether it renders body markup; `None`: `body_markup` fails (no answer yet). A test may change it: a
+    /// server that was replaced.
+    caps: Arc<Mutex<Option<bool>>>,
+    /// One message per `body_markup` call, sent as the call starts.
     cap_calls: Sender<()>,
     gate: Option<Receiver<()>>,
 }
 
 impl Notifier for FakeNotifier {
-    fn capabilities(&self) -> Result<Vec<String>, TrayError> {
+    fn body_markup(&self) -> Result<bool, TrayError> {
         let _ = self.cap_calls.send(());
         self.caps
             .lock()
             .unwrap()
-            .clone()
             .ok_or(TrayError::Handshake("no capabilities in this test"))
     }
 
@@ -119,7 +119,8 @@ impl ConfigWriter for FakeWriter {
 struct Options {
     notifier: bool,
     tray: bool,
-    caps: Option<Vec<String>>,
+    /// Whether the notifier renders body markup; `None`: it does not answer.
+    caps: Option<bool>,
     gate: Option<Receiver<()>>,
     settings: NotificationSettings,
     hints: Hints,
@@ -154,10 +155,10 @@ struct Harness {
     tray_starts: Arc<AtomicUsize>,
     check: Sender<ServiceCheck>,
     note_calls: Receiver<NoteCall>,
-    /// One message per `capabilities` call of any notifier.
+    /// One message per `body_markup` call of any notifier.
     cap_calls: Receiver<()>,
-    /// What the first notifier answers to `capabilities`.
-    caps: Arc<Mutex<Option<Vec<String>>>>,
+    /// What the first notifier answers to `body_markup`.
+    caps: Arc<Mutex<Option<bool>>>,
     /// The first notifier's last id.
     next_id: Arc<AtomicU32>,
     icon_calls: Receiver<IconCall>,
@@ -669,7 +670,7 @@ fn program_notification_is_shown() {
 fn bodies_are_plain_for_a_server_without_markup() {
     let (gate_tx, gate) = unbounded();
     let h = start(Options {
-        caps: Some(vec!["actions".into()]),
+        caps: Some(false),
         gate: Some(gate),
         ..Options::default()
     });
@@ -1178,7 +1179,7 @@ fn shows_decided_without_a_client_doom_nothing_later() {
 #[test]
 fn a_restarted_notification_server_forgets_what_was_on_screen() {
     let h = start(Options {
-        caps: Some(vec!["actions".into()]),
+        caps: Some(false),
         ..Options::default()
     });
     h.cap_calls.recv_timeout(WAIT).unwrap(); // the read at start
@@ -1247,13 +1248,13 @@ fn a_restarted_notification_server_forgets_what_was_on_screen() {
 #[test]
 fn a_restarted_notification_server_is_asked_for_its_capabilities_again() {
     let h = start(Options {
-        caps: Some(vec!["actions".into(), "body-markup".into()]),
+        caps: Some(true),
         ..Options::default()
     });
     h.cap_calls.recv_timeout(WAIT).unwrap();
     h.view(one(vec![term(1, StatusView::Idle)]));
     // The new server renders no markup.
-    *h.caps.lock().unwrap() = Some(vec!["actions".into()]);
+    *h.caps.lock().unwrap() = Some(false);
     h.notes.send(NotificationEvent::ServerChanged).unwrap();
     h.cap_calls.recv_timeout(WAIT).unwrap();
     // The worker has the answer by the time it shows the first notification. A click on that notification is
@@ -1271,7 +1272,7 @@ fn a_restarted_notification_server_is_asked_for_its_capabilities_again() {
 #[test]
 fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
     let h = start(Options {
-        caps: Some(vec!["actions".into()]),
+        caps: Some(false),
         ..Options::default()
     });
     h.cap_calls.recv_timeout(WAIT).unwrap();
@@ -1313,7 +1314,7 @@ fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
 #[test]
 fn a_click_buffered_before_the_restart_does_not_replay_into_the_new_id() {
     let h = start(Options {
-        caps: Some(vec!["actions".into()]),
+        caps: Some(false),
         ..Options::default()
     });
     h.cap_calls.recv_timeout(WAIT).unwrap();
@@ -1351,7 +1352,7 @@ fn a_click_buffered_before_the_restart_does_not_replay_into_the_new_id() {
 fn a_notification_answered_across_a_server_change_is_not_tracked() {
     let (gate_tx, gate) = unbounded();
     let h = start(Options {
-        caps: Some(vec!["actions".into()]),
+        caps: Some(false),
         gate: Some(gate),
         ..Options::default()
     });

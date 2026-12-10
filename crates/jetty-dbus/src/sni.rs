@@ -4,7 +4,8 @@
 //! `/StatusNotifierItem` and its menu at `/MenuBar` ([`crate::dbusmenu`]), and registers the item with the
 //! `org.kde.StatusNotifierWatcher`: at start, and again whenever the watcher's name gets a new owner (the tray
 //! host restarted). [`StatusNotifier::set`] changes what the item shows and emits one change signal per changed
-//! part. A click on the icon (`Activate`) or on a menu action is a [`TrayEvent`].
+//! part. A click on the icon (`Activate`) or on a menu action is a [`TrayEvent`]. The item's `Id`, `Title` and
+//! icon name are the caller's [`AppIdentity`]. [`tray_host_present`] asks the watcher whether a host shows items.
 //!
 //! Activation tokens: a host may call `ProvideXdgActivationToken` just before `Activate` or a menu `Event`
 //! (Plasma does before `Activate`). A token provided at most 100 ms before the event goes with it; otherwise the
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender, bounded, select};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, select};
 
 use self::objects::{Item, ItemObject, MenuObject, Rendered, item_properties};
 use crate::bus::OwnerChange;
@@ -22,8 +23,8 @@ use crate::conn::bus_method;
 use crate::dbusmenu::{DBUSMENU_INTERFACE, MENU_PATH, MenuBar};
 use crate::token::{Clock, Pairing, system_clock};
 use crate::{
-    Connection, DbusError, MenuItem, Message, RequestNameReply, Signature, Value,
-    name_owner_changes, release_name, request_name,
+    AppIdentity, Connection, DbusError, MenuItem, Message, PROPERTIES_INTERFACE, RequestNameReply,
+    Signature, Value, name_has_owner, name_owner_changes, release_name, request_name,
 };
 
 /// The item's object path.
@@ -34,8 +35,8 @@ const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 /// The watcher's object.
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
-/// The icon theme name of the item's icon.
-const ICON_NAME: &str = "jetty-symbolic";
+/// The watcher's property saying a host (a panel that shows items) has registered.
+const HOST_REGISTERED: &str = "IsStatusNotifierHostRegistered";
 /// How long a provided activation token waits for the event it belongs to.
 const TOKEN_KEEP: Duration = Duration::from_millis(100);
 /// The largest side of a pixmap, in pixels: 128 × 128 × 4 bytes is [`MAX_ARRAY`](crate::MAX_ARRAY), the most one
@@ -45,7 +46,7 @@ pub const MAX_PIXMAP_SIZE: u32 = 128;
 /// decode budget: the 22, 24 and 32 px icons and a 32 px badge take about 12 KiB.
 pub(crate) const MAX_PIXMAP_BYTES: usize = 96 * 1024;
 /// How long a call to the watcher may take.
-const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+const WATCHER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the tray item shows.
 ///
@@ -61,16 +62,17 @@ pub struct TrayModel {
     pub badge: Vec<u8>,
     /// The overlay's side in pixels; ignored when `badge` is empty.
     pub badge_size: u32,
-    /// The icon as pixmaps (`IconPixmap`), for hosts that cannot find `jetty-symbolic` in the icon theme: each a
-    /// side in pixels and side × side ARGB32 pixels in network byte order.
+    /// The icon as pixmaps (`IconPixmap`), for hosts that cannot find the identity's tray icon in the icon theme:
+    /// each a side in pixels and side × side ARGB32 pixels in network byte order.
     pub icon_pixmaps: Vec<(u32, Vec<u8>)>,
     /// The menu.
     pub menu: Vec<MenuItem>,
 }
 
 /// What the user did with the tray item.
+///
+/// Not `#[non_exhaustive]`: a new kind of event must reach every caller's conversion as a compile error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TrayEvent {
     /// The icon was clicked (`Activate`).
     Activated {
@@ -91,6 +93,7 @@ pub enum TrayEvent {
 pub struct StatusNotifier {
     conn: Connection,
     name: String,
+    identity: AppIdentity,
     item: Arc<Mutex<Item>>,
     /// Whether the item is shown (owns its name). Held across the bus calls that show, hide or register it, so
     /// those never interleave.
@@ -100,9 +103,10 @@ pub struct StatusNotifier {
 }
 
 impl StatusNotifier {
-    /// Starts the item showing `model` and sends its [`TrayEvent`]s to `events` (events that do not fit in a full
-    /// channel are dropped with a warning: the bus's dispatch thread never waits). Registers with the watcher if
-    /// one runs; if none does, the item registers when one appears.
+    /// Starts the item as `identity`, showing `model`, and sends its [`TrayEvent`]s to `events`, each converted to
+    /// `E` on the bus's dispatch thread (events that do not fit in a full channel are dropped with a warning: that
+    /// thread never waits). Registers with the watcher if one runs; if none does, the item registers when one
+    /// appears.
     ///
     /// Blocks for its bus calls: the name requests (up to 10 s each) and the registration (up to 5 s).
     ///
@@ -111,31 +115,44 @@ impl StatusNotifier {
     /// [`DbusError::PathInUse`] when another item runs on this connection; [`DbusError::NameTaken`] when another
     /// connection owns the item's name; what [`Connection::call`] returns for the bus calls; [`DbusError::Io`]
     /// when the watching thread cannot start.
-    pub fn start(
+    pub fn start<E>(
         c: &Connection,
+        identity: &AppIdentity,
         model: TrayModel,
-        events: Sender<TrayEvent>,
-    ) -> Result<Self, DbusError> {
-        Self::start_with_clock(c, model, events, system_clock())
+        events: Sender<E>,
+    ) -> Result<Self, DbusError>
+    where
+        E: From<TrayEvent> + Send + 'static,
+    {
+        Self::start_with_clock(c, identity, model, events, system_clock())
     }
 
     /// [`StatusNotifier::start`] with the clock the token window is measured by.
-    pub(crate) fn start_with_clock(
+    pub(crate) fn start_with_clock<E>(
         c: &Connection,
+        identity: &AppIdentity,
         model: TrayModel,
-        events: Sender<TrayEvent>,
+        events: Sender<E>,
         clock: Clock,
-    ) -> Result<Self, DbusError> {
-        let rendered = Rendered::of(&model)?;
+    ) -> Result<Self, DbusError>
+    where
+        E: From<TrayEvent> + Send + 'static,
+    {
+        let rendered = Rendered::of(&model, identity)?;
         let item = Arc::new(Mutex::new(Item {
-            props: item_properties(&rendered),
+            props: item_properties(&rendered, identity),
             menu: MenuBar::new(model.menu, rendered.menu),
             pairing: Pairing::new(Some(TOKEN_KEEP), Duration::ZERO),
-            events,
+            events: Box::new(move |event| {
+                events.try_send(E::from(event)).map_err(|e| match e {
+                    TrySendError::Full(_) => TrySendError::Full(()),
+                    TrySendError::Disconnected(_) => TrySendError::Disconnected(()),
+                })
+            }),
             clock,
         }));
         c.export(ITEM_PATH, Box::new(ItemObject(Arc::clone(&item))))?;
-        Self::claim(c, item).inspect_err(|_| {
+        Self::claim(c, item, identity.clone()).inspect_err(|_| {
             c.unexport(ITEM_PATH);
             c.unexport(MENU_PATH);
         })
@@ -143,7 +160,11 @@ impl StatusNotifier {
 
     /// The rest of [`StatusNotifier::start`] once the item object is exported: the menu object, the watch on
     /// the watcher's name, the item's name, the first registration and the watching thread.
-    fn claim(c: &Connection, item: Arc<Mutex<Item>>) -> Result<Self, DbusError> {
+    fn claim(
+        c: &Connection,
+        item: Arc<Mutex<Item>>,
+        identity: AppIdentity,
+    ) -> Result<Self, DbusError> {
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
         c.export(MENU_PATH, Box::new(MenuObject(Arc::clone(&item))))?;
         // Watched before the first registration, so a watcher appearing in between is not missed.
@@ -155,7 +176,7 @@ impl StatusNotifier {
         let spawned = {
             let (c, name, shown) = (c.clone(), name.clone(), Arc::clone(&shown));
             thread::Builder::new()
-                .name("jetty-dbus-sni".into())
+                .name("dbus-sni".into())
                 .spawn(move || watch_the_watcher(&c, &name, &shown, &watcher_changes, &stopped))
         };
         if let Err(e) = spawned {
@@ -165,6 +186,7 @@ impl StatusNotifier {
         Ok(Self {
             conn: c.clone(),
             name,
+            identity,
             item,
             shown,
             _stop: stop,
@@ -179,7 +201,7 @@ impl StatusNotifier {
     /// [`DbusError::InvalidValue`], with nothing changed, when a pixmap's side is 0 or above 128 or its bytes are
     /// not side × side × 4, the pixmaps hold more than 96 KiB together, the item's properties (`GetAll`) or the
     /// menu's layout (`GetLayout`) would not fit in one message, or the menu is invalid (an item id of 0 or
-    /// above [`crate::MAX_ACTION_ID`], two items with one id, more than 1024 items, nesting deeper than 8); what
+    /// above [`crate::MAX_MENU_ID`], two items with one id, more than 1024 items, nesting deeper than 8); what
     /// [`Connection::emit`] returns.
     pub fn set(&self, model: TrayModel) -> Result<(), DbusError> {
         let Rendered {
@@ -188,7 +210,7 @@ impl StatusNotifier {
             icon,
             overlay,
             menu,
-        } = Rendered::of(&model)?;
+        } = Rendered::of(&model, &self.identity)?;
         let (signals, revision) = {
             let mut item = lock(&self.item);
             let mut signals: Vec<(&str, &str, Vec<Value>)> = Vec::new();
@@ -284,6 +306,37 @@ impl Drop for StatusNotifier {
     }
 }
 
+/// Whether a tray host is present: a `StatusNotifierWatcher` owns its name and says a host (a panel that shows
+/// items) has registered with it (`IsStatusNotifierHostRegistered`). Blocks for its bus calls (up to 5 s each
+/// against a hung peer).
+///
+/// # Errors
+/// What [`Connection::call`] returns (a watcher that does not answer the property among them);
+/// [`DbusError::Malformed`] for a reply that is not a boolean.
+pub fn tray_host_present(c: &Connection) -> Result<bool, DbusError> {
+    if !name_has_owner(c, WATCHER_NAME)? {
+        return Ok(false);
+    }
+    let mut get = Message::method_call(WATCHER_PATH, "Get");
+    get.destination = Some(WATCHER_NAME.to_owned());
+    get.interface = Some(PROPERTIES_INTERFACE.to_owned());
+    get.signature = Signature::fixed("ss");
+    get.body = vec![
+        Value::Str(WATCHER_NAME.to_owned()),
+        Value::Str(HOST_REGISTERED.to_owned()),
+    ];
+    let reply = c.call(get, WATCHER_TIMEOUT)?;
+    match reply.body.first() {
+        Some(Value::Variant(v)) => match **v {
+            Value::Bool(b) => Ok(b),
+            _ => Err(DbusError::Malformed(
+                "a host-registered property that is not a boolean",
+            )),
+        },
+        _ => Err(DbusError::Malformed("a property reply without its variant")),
+    }
+}
+
 /// Takes the item's name.
 fn own_name(c: &Connection, name: &str) -> Result<(), DbusError> {
     match request_name(c, name)? {
@@ -309,7 +362,7 @@ fn register(c: &Connection, name: &str) {
     m.interface = Some(WATCHER_NAME.to_owned());
     m.signature = Signature::fixed("s");
     m.body = vec![Value::Str(name.to_owned())];
-    match c.call(m, REGISTER_TIMEOUT) {
+    match c.call(m, WATCHER_TIMEOUT) {
         Ok(_) => tracing::debug!(name, "registered the tray item with the watcher"),
         Err(e) => tracing::debug!(error = %e, "no StatusNotifierWatcher took the tray item yet"),
     }
