@@ -941,6 +941,33 @@ fn a_stopped_writer_is_an_error() {
 }
 
 #[test]
+fn a_writer_found_gone_is_let_go_once() {
+    // The writer's channel disconnects with no Save pending (its thread
+    // ended): the window lets go of it, so the warning is logged once and
+    // a later Save is refused at once.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = ClientApp::for_test();
+    let (reads, _) = crossbeam_channel::unbounded();
+    let writer = SettingsWriter::start(
+        dir.path().join("config.toml"),
+        Settings::default(),
+        reads,
+        app.ctx.clone(),
+    );
+    app.settings_writer = Some(writer.expect("the writer starts"));
+    hang_up(&mut app);
+    settings_frame(&mut app);
+    assert!(app.settings_writer.is_none(), "let go");
+    settings_frame(&mut app);
+    open(&mut app);
+    set(&mut app, "tabs.style", SettingValue::Str("scroll".into()));
+    click_button(&mut app, "Save");
+    assert!(app.pending_save.is_none());
+    let e = the_dialog(&mut app).error.clone().expect("an error");
+    assert!(e.contains("writer stopped"), "{e}");
+}
+
+#[test]
 fn a_save_error_keeps_the_dialog_and_the_draft() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, _) = saving_app(dir.path(), Some("[font\n"));

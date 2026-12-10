@@ -224,7 +224,8 @@ impl ClientApp {
     /// in the order they were made, so the last applied is the newest file:
     /// a reload as [`Self::apply_reload`], a Save's answer as
     /// [`Self::on_saved`]. With the channel gone (the writer thread ended)
-    /// a pending Save fails, as nothing will answer it. Called by `logic`
+    /// a pending Save fails, as nothing will answer it, and the writer is
+    /// let go ([`Self::writer_gone`]). Called by `logic`
     /// every frame, so reads apply with no dialog open or the window hidden,
     /// and by the dialog before it draws. While a Save is pending, asks for
     /// a frame after [`SAVE_BACKSTOP`]. Returns whether the dialog that
@@ -291,20 +292,28 @@ impl ClientApp {
         }
     }
 
-    /// The writer's channel is gone: a pending Save fails with nothing read
-    /// after it.
+    /// The writer's channel is gone: its thread ended (the writer is its
+    /// only sender). A pending Save fails with nothing read after it, and
+    /// the window lets go of the writer, logging it once: the file is no
+    /// longer saved or reloaded live, and a later Save is refused at once.
+    /// With no writer (the watcher reads directly, or nothing does) there is
+    /// nothing to let go.
     fn writer_gone(&mut self) {
-        let Some(pending) = self.pending_save.take() else {
-            return;
-        };
-        // Nobody else logs a writer that went away.
-        tracing::warn!("settings not saved: the settings writer stopped");
-        self.save_failed(
-            pending,
-            WRITER_STOPPED.to_owned(),
-            WRITER_STOPPED.to_owned(),
-            None,
-        );
+        if let Some(pending) = self.pending_save.take() {
+            // Nobody else logs a writer that went away.
+            tracing::warn!("settings not saved: the settings writer stopped");
+            self.save_failed(
+                pending,
+                WRITER_STOPPED.to_owned(),
+                WRITER_STOPPED.to_owned(),
+                None,
+            );
+        }
+        if self.settings_writer.take().is_some() {
+            tracing::warn!(
+                "the settings writer stopped: settings will not be saved or reload live"
+            );
+        }
     }
 
     /// A Save that wrote nothing. `error` stays in the dialog that saved,
