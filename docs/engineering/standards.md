@@ -60,7 +60,7 @@ crates/
   render/      # wgpu terminal grid renderer, glyph atlas, shaping
   tray/        # the tray helper's decisions and service loop (notification policy, tray menu, badge); depends on dbus; the server never links it
   ui/          # egui chrome: tabs, panes, menus, palette, Overview, activity panel
-  platform/    # OS integration behind traits: IPC transport, process cwd, Wayland activation (feature wayland-activation), desktop settings (feature desktop-settings)
+  platform/    # OS integration behind traits: IPC transport, process cwd, Wayland session: activation and the key tap (feature wayland), desktop settings (feature desktop-settings)
 apps/
   server/      # thin main: parse args, build adapters, run server
   client/      # thin main: parse args, build adapters, run UI

@@ -221,6 +221,24 @@ releases.
 - Set `kitty_protocol = false` in the `[keyboard]` table to turn it off. Programs then see no support and use the old
   encoding. A change applies to terminals started after it; a running terminal keeps what it started with.
 
+## Keypad and modifier keys
+
+- On Wayland, keypad keys reach programs as keypad keys. Super, Hyper, Meta, Caps Lock and Num Lock reach programs
+  that use the kitty keyboard protocol as modifier bits. Super and Hyper chords arrive only where the desktop passes
+  them to the window. Hyper is reported only when the layout puts it on a different modifier than Super, and Meta
+  only when it is on a different modifier than Alt.
+- In application keypad mode (a program sends `ESC =`) with Num Lock off, the keypad's operators and Enter send their
+  application sequences: `+` sends `ESC O k`, Enter `ESC O M`, `*` `ESC O j`. The digit keys act as their Num Lock-off
+  keys: arrows, Home, End, Page Up/Down, Insert, Delete, and keypad 5 as Begin (`ESC [ E`). With Num Lock on, the
+  digit keys type digits.
+- With the kitty protocol's "report all keys" mode, every keypad key has its own code. Keypad 5 with Num Lock on sends
+  `ESC [ 57404 ; 129 u`, where 129 is Num Lock's bit plus one.
+- Mouse reports carry only Shift, Alt and Ctrl.
+- Shortcuts match keypad keys as their main keys: Keypad Enter fires a binding on `enter`. Keypad keys cannot be bound
+  on their own.
+- On X11, Windows and macOS, keypad keys still arrive as the main keys and the extra modifiers are not reported yet.
+  X11 is tracked in issue #361.
+
 ## Remapping
 
 ```toml
