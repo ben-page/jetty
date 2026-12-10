@@ -571,6 +571,7 @@ fn spawn_restart(
 fn failure_text(e: &UiError) -> String {
     match e {
         UiError::StopServer(cause) => format!("Could not stop the old Jetty server: {cause}."),
+        UiError::StartServer(cause) => format!("Could not start the Jetty server: {cause}."),
         other => format!("Could not reach the Jetty server: {other}."),
     }
 }
@@ -627,6 +628,17 @@ mod tests {
         assert_eq!(
             text,
             "Could not reach the Jetty server: the server socket belongs to another user."
+        );
+    }
+
+    #[test]
+    fn a_start_failure_says_so_once() {
+        let text = failure_text(&UiError::StartServer(std::io::Error::other(
+            "another server uses the state folder (/s/jetty)",
+        )));
+        assert_eq!(
+            text,
+            "Could not start the Jetty server: another server uses the state folder (/s/jetty)."
         );
     }
 
