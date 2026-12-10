@@ -96,7 +96,6 @@ fn procs(name: &str) -> FakeProcs {
     )]))))
 }
 
-/// A Claude config folder: `sessions/<pid>.json` names session `s-1` in `/w/p`, whose transcript
 /// Short intervals for every host the tests start.
 const SHORT: AgentHostConfig = AgentHostConfig::new(
     Duration::from_millis(10),
@@ -104,6 +103,7 @@ const SHORT: AgentHostConfig = AgentHostConfig::new(
     Duration::from_millis(300),
 );
 
+/// A Claude config folder: `sessions/<pid>.json` names session `s-1` in `/w/p`, whose transcript
 /// `projects/-w-p/s-1.jsonl` exists and is empty.
 struct Fixture {
     dir: tempfile::TempDir,
@@ -715,12 +715,14 @@ fn hook_line(terminal: u64, session_id: &str) -> String {
     )
 }
 
-#[test]
-fn hook_socket_rejects_oversize_and_slow_peers() {
-    let fx = fixture();
-    let socket = fx.dir.path().join("hooks.sock");
-    let h = fx.start(&MemStore::default(), Some(socket.clone()), procs("bash"));
-    // A status-app terminal: its monitor takes hooks (and reads nothing).
+/// A status-app terminal 1 whose monitor takes hooks (and reads nothing).
+fn hook_host(fx: &Fixture, socket: &Path, cfg: AgentHostConfig) -> Host {
+    let h = fx.start_with(
+        &MemStore::default(),
+        Some(socket.to_path_buf()),
+        procs("bash"),
+        cfg,
+    );
     h.send(AgentCmd::TerminalStarted {
         terminal: t(1),
         cwd: None,
@@ -731,29 +733,30 @@ fn hook_socket_rejects_oversize_and_slow_peers() {
         app: "claude-code".into(),
     });
     h.expect("Detected", |e| matches!(e, AgentEvent::Detected { .. }));
+    h
+}
 
-    // A silent peer, which speaks only after the line timeout (300 ms).
-    let silent_since = Instant::now();
-    let mut slow = UnixStream::connect(&socket).unwrap();
-    let late = hook_line(1, "s-late");
-    let slow_peer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(900)); // simulates the slow peer
-        let _ = slow.write_all(late.as_bytes());
-        slow.set_read_timeout(Some(WAIT)).unwrap();
-        let mut buf = [0u8; 1];
-        // The host closed the connection: end of file or a reset, never a hang.
-        matches!(slow.read(&mut buf), Ok(0) | Err(_))
-    });
+#[test]
+fn hook_socket_rejects_oversize_and_serves_peers_past_a_silent_one() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    // A line timeout far above the wait below: a host that served peers one at a time would
+    // answer the second only after the silent peer timed out.
+    let long = AgentHostConfig::new(
+        Duration::from_millis(10),
+        Duration::from_millis(20),
+        Duration::from_secs(30),
+    );
+    let h = hook_host(&fx, &socket, long);
+    let _silent = UnixStream::connect(&socket).unwrap();
 
-    // A second peer is served while the first is silent.
     let mut quick = UnixStream::connect(&socket).unwrap();
     quick.write_all(hook_line(1, "s-quick").as_bytes()).unwrap();
     drop(quick);
-    h.expect("Session s-quick", |e| session(e, "s-quick"));
+    let got = h.rx.recv_timeout(Duration::from_secs(5));
     assert!(
-        silent_since.elapsed() < Duration::from_millis(300),
-        "the second peer waited for the silent one: {:?}",
-        silent_since.elapsed()
+        matches!(&got, Ok(e) if session(e, "s-quick")),
+        "the second peer was not served while the first was silent: {got:?}"
     );
 
     // A line over 64 KiB is dropped, however valid.
@@ -765,7 +768,6 @@ fn hook_socket_rejects_oversize_and_slow_peers() {
     let _ = big.write_all(oversize.as_bytes());
     drop(big);
 
-    assert!(slow_peer.join().unwrap(), "the silent peer was dropped");
     // After both: a valid line is the next session the host reports.
     let mut after = UnixStream::connect(&socket).unwrap();
     after.write_all(hook_line(1, "s-after").as_bytes()).unwrap();
@@ -777,6 +779,26 @@ fn hook_socket_rejects_oversize_and_slow_peers() {
             terminal: t(1),
             session: AgentSessionId::new("s-after").unwrap(),
         }
+    );
+}
+
+#[test]
+fn hook_peer_slower_than_the_line_timeout_is_closed_and_ignored() {
+    let fx = fixture();
+    let socket = fx.dir.path().join("hooks.sock");
+    let mut h = hook_host(&fx, &socket, SHORT);
+    let mut slow = UnixStream::connect(&socket).unwrap();
+    // Well past the 300 ms line timeout: the host has closed the connection by now.
+    thread::sleep(Duration::from_millis(900));
+    let _ = slow.write_all(hook_line(1, "s-late").as_bytes());
+    slow.set_read_timeout(Some(WAIT)).unwrap();
+    let mut buf = [0u8; 1];
+    // End of file or a reset, never a hang.
+    assert!(matches!(slow.read(&mut buf), Ok(0) | Err(_)));
+    let seen = h.barrier();
+    assert!(
+        !seen.iter().any(|e| session(e, "s-late")),
+        "a late line was delivered: {seen:?}"
     );
 }
 
