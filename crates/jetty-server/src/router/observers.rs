@@ -31,7 +31,7 @@ use jetty_protocol::{
     AttachTo, ClientMsg, ClientPrefs, LaunchSpec, OverviewView, ServerMsg, WindowModeView,
 };
 
-use super::launch::launch_of;
+use super::launch::{launch_of, path_of};
 use super::overview_actions::is_row_action;
 use super::status::publish_visibility;
 use super::{Carried, Client, Router, now_unix, shown_set, stream, streamed_set};
@@ -200,7 +200,8 @@ impl Router {
     fn empty_window_command(&mut self, w: WindowId, msg: ClientMsg) {
         match msg {
             ClientMsg::Preview { term } => self.set_preview(w, term.map(Into::into)),
-            ClientMsg::SwitchWorkspace { to, launch } => {
+            // `Default` is ignored, as from a window (the wire's contract).
+            ClientMsg::SwitchWorkspace { to, launch } if !matches!(to, AttachTo::Default) => {
                 self.attach_empty_window(w, &to, launch.as_ref());
             }
             ClientMsg::EndWorkspace { workspace } => self.end_workspace(w, workspace.into()),
@@ -232,8 +233,9 @@ impl Router {
 
     /// Empty window `w` chose a workspace (`SwitchWorkspace`, R5): a
     /// detached one, or a new one with one tab running `launch` (its folder
-    /// as for `Attach`). It then becomes a window (same id, same connection)
-    /// and gets its workspace view. A workspace shown in another window, or
+    /// as for `Attach`); or, for a plain launch's handoff (`Default`), the
+    /// most recently detached one, else a new one. It then becomes a window
+    /// (same id, same connection) and gets its workspace view. A workspace shown in another window, or
     /// gone, is refused with a notice and `w` stays empty.
     pub(super) fn attach_empty_window(
         &mut self,
@@ -262,6 +264,12 @@ impl Router {
                 let launch = launch.map_or_default(launch_of);
                 self.model.attach_window_to_new(w, cwd, launch)
             }
+            AttachTo::Default => self.model.attach_window_with(
+                w,
+                now_unix(),
+                launch.and_then(path_of),
+                launch.map_or_default(launch_of),
+            ),
             _ => return,
         };
         let Some(o) = self.observers.remove(&w) else {

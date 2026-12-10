@@ -603,6 +603,27 @@ fn handoff_attaches_an_overview_only_window() {
 }
 
 #[test]
+fn handoff_raise_attaches_an_overview_only_window_by_default() {
+    let server = TestServer::start();
+    let older = detached_workspace(&server);
+    let newer = detached_workspace(&server);
+    assert_ne!(older, newer);
+    let mut e = attach_with(&server, AttachTo::Overview);
+    e.send(&ClientMsg::WindowFocused { focused: true });
+    round_trip(&mut e);
+
+    let mut h = attach_with(&server, handoff(HandoffRequest::Raise));
+    h.wait_until("HandedOff", |c| c.handed_off);
+    // As a default attach: the most recently detached workspace.
+    let view = e.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(view.id, newer, "the most recently detached workspace");
+    e.wait_until("Raise", |c| !c.raises.is_empty());
+    assert_eq!(e.raises, [Some("tok".to_owned())]);
+    h.wait_eof();
+    assert!(h.workspace.is_none(), "the launch shows no window");
+}
+
+#[test]
 fn handoff_without_a_window_attaches_normally() {
     let server = TestServer::start();
     let id = detached_workspace(&server);

@@ -16,7 +16,9 @@ use crate::client::ClientLink;
 impl Router {
     /// Carries out launch `link`'s `request` in window `target`, then raises
     /// it with `activation_token` and answers the launch `HandedOff`:
-    /// - `Raise` only raises;
+    /// - `Raise` only raises, except that an empty window first gets a
+    ///   workspace as a default attach would (the most recently detached
+    ///   one, else a new one whose tab runs the launch's profile);
     /// - `NewWorkspace` switches `target` to a new workspace whose tab runs
     ///   the launch's profile (an empty window attaches it);
     /// - `Workspace` switches `target` to that workspace when it is detached;
@@ -40,6 +42,11 @@ impl Router {
                     Some(shown) => target = shown,
                     None => self.show_here(target, &AttachTo::Workspace(id), None),
                 }
+            }
+            // A plain launch leaves the user a terminal: an empty window
+            // attaches as `AttachTo::Default` would.
+            HandoffRequest::Raise if !self.clients.contains_key(&target) => {
+                self.attach_empty_window(target, &AttachTo::Default, link.launch.as_deref());
             }
             // `Raise`, and a request from a newer protocol: only the raise.
             _ => {}
