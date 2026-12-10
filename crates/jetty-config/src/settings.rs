@@ -96,8 +96,9 @@ impl<'de> Deserialize<'de> for Rgb {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct FontSettings {
-    /// Font family; `None` asks for "Noto Sans Mono". When that is not installed, the first
-    /// regular-weight face in the system's font list that draws the character is used.
+    /// Font family; `None` asks for "Noto Sans Mono". When that is not installed, an installed
+    /// monospaced font nearest regular weight is used (a proportional font only if no monospaced
+    /// font is installed).
     pub family: Option<String>,
     /// Size in pixels (4.0 to 200.0). Default 14.0.
     pub size_px: f32,
