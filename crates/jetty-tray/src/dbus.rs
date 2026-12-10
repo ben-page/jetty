@@ -10,6 +10,7 @@ use crossbeam_channel::{Receiver, Sender};
 use jetty_dbus::{AppIdentity, Connection, MenuItem, Notifications, StatusNotifier};
 
 use crate::TrayError;
+use crate::badge::{badge_rgba, composite_over};
 use crate::model::{MenuEntry, Notification, NotificationEvent, Shown, TrayEvent, TrayModel};
 use crate::ports::{NotificationClient, Notifier, TrayIcon};
 
@@ -64,11 +65,12 @@ impl From<jetty_dbus::TrayEvent> for TrayEvent {
     }
 }
 
-/// The tray item with the icon as pixmaps, for hosts that cannot find the identity's tray icon in the icon theme.
+/// The tray item with the icon as pixmaps only (no icon theme name: Plasma draws a named icon in preference to the
+/// pixmaps, and never draws the overlay), the needs-you count painted into them.
 #[derive(Debug)]
 pub struct SniTray {
     item: StatusNotifier,
-    /// The icons in the item's pixel format, converted once.
+    /// The icons as given: RGBA, the count is painted into them before they are converted.
     icons: Vec<(u32, Vec<u8>)>,
 }
 
@@ -86,7 +88,7 @@ impl SniTray {
         model: TrayModel,
         events: Sender<TrayEvent>,
     ) -> Result<Self, TrayError> {
-        let icons = argb_icons(icons);
+        let icons = icons.to_vec();
         let item = StatusNotifier::start(bus, identity, item_model(model, &icons), events)?;
         Ok(Self { item, icons })
     }
@@ -102,14 +104,19 @@ impl TrayIcon for SniTray {
     }
 }
 
-/// The item's model for `m`, with `icons` (in the item's pixel format already) as its pixmaps.
+/// The item's model for `m`, with `icons` (RGBA) as its pixmaps: while `m.count` is above 0 each has the count's
+/// badge, drawn at the icon's own side, composited over it; then all are converted to the item's pixel format.
 fn item_model(m: TrayModel, icons: &[(u32, Vec<u8>)]) -> jetty_dbus::TrayModel {
     jetty_dbus::TrayModel {
         tooltip: m.tooltip,
         attention: m.attention,
-        badge: argb_bytes(&m.badge),
-        badge_size: m.badge_size,
-        icon_pixmaps: icons.to_vec(),
+        icon_pixmaps: icons
+            .iter()
+            .map(|(side, rgba)| {
+                let badge = badge_rgba(m.count, *side);
+                (*side, argb_bytes(&composite_over(rgba, &badge)))
+            })
+            .collect(),
         menu: m.menu.into_iter().map(menu_item).collect(),
     }
 }
@@ -125,14 +132,6 @@ fn menu_item(e: MenuEntry) -> MenuItem {
         },
         MenuEntry::Separator { id } => MenuItem::Separator { id },
     }
-}
-
-/// `icons` (RGBA) in the item's pixel format.
-fn argb_icons(icons: &[(u32, Vec<u8>)]) -> Vec<(u32, Vec<u8>)> {
-    icons
-        .iter()
-        .map(|(side, rgba)| (*side, argb_bytes(rgba)))
-        .collect()
 }
 
 /// RGBA pixels (R G B A) as the item's ARGB32 in network byte order (A R G B). Bytes after the last whole pixel
@@ -160,6 +159,58 @@ mod tests {
         assert_eq!(crate::menu::ids::MAX, jetty_dbus::MAX_MENU_ID);
     }
 
+    /// A plain icon of `side`: a translucent grey, so the badge's paint is visible against it.
+    fn plain(side: u32) -> Vec<u8> {
+        [60, 70, 80, 200].repeat((side * side) as usize)
+    }
+
+    #[test]
+    fn the_icons_are_the_plain_icons_at_a_count_of_zero() {
+        let icons: Vec<_> = [22, 24, 32].map(|s| (s, plain(s))).to_vec();
+        let item = item_model(TrayModel::default(), &icons);
+        let expected: Vec<_> = icons
+            .iter()
+            .map(|(s, rgba)| (*s, argb_bytes(rgba)))
+            .collect();
+        assert_eq!(item.icon_pixmaps, expected);
+    }
+
+    #[test]
+    fn the_count_is_painted_into_every_icon_where_the_badge_is_opaque() {
+        for count in [1, 7, 10, 250] {
+            let icons: Vec<_> = [22, 24, 32].map(|s| (s, plain(s))).to_vec();
+            let model = TrayModel {
+                count,
+                ..TrayModel::default()
+            };
+            let item = item_model(model, &icons);
+            assert_eq!(item.icon_pixmaps.len(), 3);
+            for ((side, rgba), (got_side, got)) in icons.iter().zip(&item.icon_pixmaps) {
+                assert_eq!(got_side, side);
+                let badge = badge_rgba(count, *side);
+                let plain_argb = argb_bytes(rgba);
+                let badge_argb = argb_bytes(&badge);
+                let mut painted = 0;
+                for ((g, p), b) in got
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(plain_argb.as_chunks::<4>().0)
+                    .zip(badge_argb.as_chunks::<4>().0)
+                {
+                    // ARGB: byte 0 is the alpha. The badge is either opaque or absent.
+                    if b[0] == 255 {
+                        assert_eq!(g, b, "an opaque badge pixel replaces the icon's");
+                        painted += 1;
+                    } else {
+                        assert_eq!(g, p, "elsewhere the icon is untouched");
+                    }
+                }
+                assert!(painted > 20, "side {side}, count {count}: {painted}");
+            }
+        }
+    }
+
     #[test]
     fn the_model_converts_to_the_items_pixel_order() {
         // 2 × 2 RGBA pixels, row by row.
@@ -167,8 +218,7 @@ mod tests {
         let model = TrayModel {
             tooltip: "tip".into(),
             attention: true,
-            badge: rgba.clone(),
-            badge_size: 2,
+            count: 0,
             menu: vec![
                 MenuEntry::Submenu {
                     id: 7,
@@ -182,12 +232,10 @@ mod tests {
                 MenuEntry::Separator { id: 8 },
             ],
         };
-        let icons = argb_icons(&[(1, vec![10, 20, 30, 40]), (2, rgba)]);
+        let icons = [(1, vec![10, 20, 30, 40]), (2, rgba)];
         let item = item_model(model, &icons);
         // ARGB32 in network byte order: A R G B per pixel.
         let argb = vec![4, 1, 2, 3, 8, 5, 6, 7, 12, 9, 10, 11, 16, 13, 14, 15];
-        assert_eq!(item.badge, argb);
-        assert_eq!(item.badge_size, 2);
         assert_eq!(item.icon_pixmaps, [(1, vec![40, 10, 20, 30]), (2, argb)]);
         assert_eq!(item.tooltip, "tip");
         assert!(item.attention);

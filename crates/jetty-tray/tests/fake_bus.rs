@@ -34,7 +34,6 @@ fn identity() -> AppIdentity {
     AppIdentity {
         name: "Example App".into(),
         notification_icon: "org.example.app".into(),
-        tray_icon: "org.example.app-tray".into(),
         desktop_entry: "org.example.App".into(),
         item_id: "example-app".into(),
         item_title: "Example App".into(),

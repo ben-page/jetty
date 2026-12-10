@@ -43,8 +43,9 @@ const TOKEN_KEEP: Duration = Duration::from_millis(100);
 /// The largest side of a pixmap, in pixels: 128 × 128 × 4 bytes is [`MAX_ARRAY`](crate::MAX_ARRAY), the most one
 /// `ay` may hold.
 pub const MAX_PIXMAP_SIZE: u32 = 128;
-/// The most pixmap bytes one model may carry (icons and badge together), which keeps `GetAll` within a host's
-/// decode budget: the 22, 24 and 32 px icons and a 32 px badge take about 12 KiB.
+/// The most pixmap bytes one model may carry (the icons together), which keeps `GetAll` within a host's decode
+/// budget: the 22, 24 and 32 px icons take about 8 KiB, and each is served twice (`IconPixmap` and
+/// `AttentionIconPixmap`).
 pub(crate) const MAX_PIXMAP_BYTES: usize = 96 * 1024;
 /// How long a call to the watcher may take.
 const WATCHER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,13 +73,9 @@ pub struct TrayModel {
     pub tooltip: String,
     /// Whether the item asks for attention (`Status` `NeedsAttention`; otherwise `Active`).
     pub attention: bool,
-    /// The overlay drawn over the icon (`OverlayIconPixmap`): `badge_size` × `badge_size` ARGB32 pixels in network
-    /// byte order (4 bytes each, A R G B), row by row; empty for none.
-    pub badge: Vec<u8>,
-    /// The overlay's side in pixels; ignored when `badge` is empty.
-    pub badge_size: u32,
-    /// The icon as pixmaps (`IconPixmap`), for hosts that cannot find the identity's tray icon in the icon theme:
-    /// each a side in pixels and side × side ARGB32 pixels in network byte order.
+    /// The icon, as pixmaps only: served as both `IconPixmap` and `AttentionIconPixmap`, with no icon theme name
+    /// (a host that is given one draws it in preference to the pixmaps). Each is a side in pixels and side × side
+    /// ARGB32 pixels in network byte order. The item has no overlay: a count is painted into these.
     pub icon_pixmaps: Vec<(u32, Vec<u8>)>,
     /// The menu.
     pub menu: Vec<MenuItem>,
@@ -209,9 +206,8 @@ impl StatusNotifier {
         })
     }
 
-    /// Shows `model`. Emits `NewStatus`, `NewToolTip`, `NewIcon` (with `NewAttentionIcon`) and `NewOverlayIcon` for
-    /// the parts that changed, and `LayoutUpdated` with a new revision when the menu changed; nothing for an
-    /// unchanged model.
+    /// Shows `model`. Emits `NewStatus`, `NewToolTip`, and `NewIcon` with `NewAttentionIcon` for the parts that
+    /// changed, and `LayoutUpdated` with a new revision when the menu changed; nothing for an unchanged model.
     ///
     /// # Errors
     /// [`DbusError::InvalidValue`], with nothing changed, when a pixmap's side is 0 or above 128 or its bytes are
@@ -224,7 +220,6 @@ impl StatusNotifier {
             status,
             tooltip,
             icon,
-            overlay,
             menu,
         } = Rendered::of(&model, &self.identity)?;
         let (signals, revision) = {
@@ -248,9 +243,6 @@ impl StatusNotifier {
             }
             if attention {
                 signals.push(("NewAttentionIcon", "", Vec::new()));
-            }
-            if item.props.set(ITEM_INTERFACE, "OverlayIconPixmap", overlay) {
-                signals.push(("NewOverlayIcon", "", Vec::new()));
             }
             (signals, item.menu.replace(model.menu, menu))
         };

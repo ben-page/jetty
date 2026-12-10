@@ -79,8 +79,6 @@ pub struct AppIdentity {
     pub name: String,
     /// The icon every notification carries: an icon theme name.
     pub notification_icon: String,
-    /// The tray item's icon (`IconName`, and `AttentionIconName`): an icon theme name.
-    pub tray_icon: String,
     /// Every notification's `desktop-entry` hint: the installed `.desktop` file's name without its suffix.
     pub desktop_entry: String,
     /// The tray item's `Id`.

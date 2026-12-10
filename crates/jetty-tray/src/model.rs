@@ -67,11 +67,9 @@ pub struct TrayModel {
     pub tooltip: String,
     /// Whether the icon asks for attention.
     pub attention: bool,
-    /// The overlay drawn over the icon: `badge_size` × `badge_size` RGBA pixels (4 bytes each, R G B A, alpha not
-    /// premultiplied), row by row from the top left; empty for none.
-    pub badge: Vec<u8>,
-    /// The overlay's side in pixels; ignored when `badge` is empty.
-    pub badge_size: u32,
+    /// The terminals that need the user: above 0, the icon has the count painted over it (see
+    /// [`badge`](crate::badge)).
+    pub count: usize,
     /// The menu.
     pub menu: Vec<MenuEntry>,
 }

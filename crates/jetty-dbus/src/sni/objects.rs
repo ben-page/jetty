@@ -23,18 +23,16 @@ pub(super) struct Rendered {
     pub(super) status: &'static str,
     pub(super) tooltip: Value,
     pub(super) icon: Value,
-    pub(super) overlay: Value,
     pub(super) menu: Menu,
 }
 
 impl Rendered {
     pub(super) fn of(model: &TrayModel, identity: &AppIdentity) -> Result<Self, DbusError> {
-        let total = model.badge.len()
-            + model
-                .icon_pixmaps
-                .iter()
-                .map(|(_, bytes)| bytes.len())
-                .sum::<usize>();
+        let total = model
+            .icon_pixmaps
+            .iter()
+            .map(|(_, bytes)| bytes.len())
+            .sum::<usize>();
         if total > MAX_PIXMAP_BYTES {
             return Err(DbusError::InvalidValue(
                 "pixmaps of more than 96 KiB together",
@@ -45,11 +43,6 @@ impl Rendered {
             .iter()
             .map(|(size, bytes)| pixmap(*size, bytes))
             .collect::<Result<Vec<_>, _>>()?;
-        let overlay = if model.badge.is_empty() {
-            Vec::new()
-        } else {
-            vec![pixmap(model.badge_size, &model.badge)?]
-        };
         let rendered = Self {
             status: if model.attention {
                 "NeedsAttention"
@@ -64,7 +57,6 @@ impl Rendered {
                 Value::Str(String::new()),
             ]),
             icon: pixmaps(icon),
-            overlay: pixmaps(overlay),
             menu: Menu::build(&model.menu)?,
         };
         // What is accepted must be servable: the largest reply is GetAll's.
@@ -114,17 +106,19 @@ pub(super) fn item_properties(r: &Rendered, identity: &AppIdentity) -> Propertie
     set("Id", Value::Str(identity.item_id.clone()));
     set("Title", Value::Str(identity.item_title.clone()));
     set("Status", Value::Str(r.status.to_owned()));
-    set("IconName", Value::Str(identity.tray_icon.clone()));
+    // No icon theme name: a host that is given one (Plasma) draws it in preference to the pixmaps, and never draws
+    // the overlay, so the icon is the pixmaps alone, with the count painted into them (#356).
+    set("IconName", Value::Str(String::new()));
     set("IconPixmap", r.icon.clone());
     // The attention icon is the normal icon: a host that shows it while the status is NeedsAttention shows
     // the application's icon, not a placeholder. The other specification properties are served empty (#234).
-    set("AttentionIconName", Value::Str(identity.tray_icon.clone()));
+    set("AttentionIconName", Value::Str(String::new()));
     set("AttentionIconPixmap", r.icon.clone());
     set("AttentionMovieName", Value::Str(String::new()));
     set("OverlayIconName", Value::Str(String::new()));
     set("IconThemePath", Value::Str(String::new()));
     set("WindowId", Value::I32(0));
-    set("OverlayIconPixmap", r.overlay.clone());
+    set("OverlayIconPixmap", pixmaps(Vec::new()));
     set("ToolTip", r.tooltip.clone());
     set("ItemIsMenu", Value::Bool(false));
     set("Menu", Value::Path(MENU_PATH.into()));

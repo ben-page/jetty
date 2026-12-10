@@ -19,7 +19,6 @@ fn identity() -> AppIdentity {
     AppIdentity {
         name: "Example App".into(),
         notification_icon: "org.example.app".into(),
-        tray_icon: "org.example.app-tray".into(),
         desktop_entry: "org.example.App".into(),
         item_id: "example-app".into(),
         item_title: "Example App".into(),
@@ -91,8 +90,6 @@ fn model() -> TrayModel {
     TrayModel {
         tooltip: "Jetty".into(),
         attention: false,
-        badge: Vec::new(),
-        badge_size: 0,
         icon_pixmaps: vec![(2, (0..16).collect())],
         menu: vec![
             MenuItem::Submenu {
@@ -226,10 +223,13 @@ fn sni_registers_with_the_watcher() {
     assert_eq!(prop("Id"), variant(Value::Str("example-app".into())));
     assert_eq!(prop("Title"), variant(Value::Str("Example App".into())));
     assert_eq!(prop("Status"), variant(Value::Str("Active".into())));
+    // No icon theme name: Plasma draws a named icon in preference to the pixmaps (#356).
+    assert_eq!(prop("IconName"), variant(Value::Str(String::new())));
     assert_eq!(
-        prop("IconName"),
-        variant(Value::Str("org.example.app-tray".into()))
+        prop("AttentionIconName"),
+        variant(Value::Str(String::new()))
     );
+    assert_eq!(prop("AttentionIconPixmap"), prop("IconPixmap"));
     assert_eq!(prop("ItemIsMenu"), variant(Value::Bool(false)));
     assert_eq!(prop("Menu"), variant(Value::Path("/MenuBar".into())));
     let icon: Vec<u8> = (0..16).collect();
@@ -274,16 +274,13 @@ fn sni_properties_follow_set() {
         )
         .unwrap();
     let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
-    let badge: Vec<u8> = vec![7; 4 * 4 * 4];
     let changed = TrayModel {
         tooltip: "Jetty — 2 need you".into(),
         attention: true,
-        badge: badge.clone(),
-        badge_size: 4,
         ..model()
     };
     item.set(changed.clone()).unwrap();
-    let mut members: Vec<(String, Vec<Value>)> = (0..3)
+    let mut members: Vec<(String, Vec<Value>)> = (0..2)
         .map(|_| {
             let m = signals.recv_timeout(WAIT).unwrap();
             (m.member.unwrap(), m.body)
@@ -293,7 +290,6 @@ fn sni_properties_follow_set() {
     assert_eq!(
         members,
         vec![
-            ("NewOverlayIcon".into(), vec![]),
             (
                 "NewStatus".into(),
                 vec![Value::Str("NeedsAttention".into())]
@@ -302,10 +298,7 @@ fn sni_properties_follow_set() {
         ]
     );
     assert_eq!(get(&host, "Status"), Value::Str("NeedsAttention".into()));
-    assert_eq!(
-        get(&host, "OverlayIconPixmap"),
-        pixmaps(vec![pixmap(4, &badge)])
-    );
+    assert_eq!(get(&host, "OverlayIconPixmap"), pixmaps(vec![]));
     let Value::Struct(tooltip) = get(&host, "ToolTip") else {
         panic!()
     };
@@ -339,14 +332,10 @@ fn the_identity_given_is_what_the_server_sees() {
     let c = bus.connect();
     let host = bus.connect();
     let item = StatusNotifier::start(&c, &identity(), model(), no_events()).unwrap();
-    let seen = |host: &Connection| {
-        ["Id", "Title", "IconName", "AttentionIconName"].map(|name| get(host, name))
-    };
+    let seen = |host: &Connection| ["Id", "Title"].map(|name| get(host, name));
     let given = [
         Value::Str("example-app".into()),
         Value::Str("Example App".into()),
-        Value::Str("org.example.app-tray".into()),
-        Value::Str("org.example.app-tray".into()),
     ];
     assert_eq!(seen(&host), given);
     // A change of model leaves the identity as given.
@@ -408,10 +397,8 @@ fn the_attention_icon_is_the_normal_icon() {
     let icon: Vec<u8> = (0..16).collect();
     // Each of the six, read alone.
     assert_eq!(get(&host, "Status"), Value::Str("NeedsAttention".into()));
-    assert_eq!(
-        get(&host, "AttentionIconName"),
-        Value::Str("org.example.app-tray".into())
-    );
+    assert_eq!(get(&host, "AttentionIconName"), Value::Str(String::new()));
+    assert_eq!(get(&host, "IconName"), Value::Str(String::new()));
     assert_eq!(
         get(&host, "AttentionIconPixmap"),
         pixmaps(vec![pixmap(2, &icon)])
@@ -885,11 +872,6 @@ fn invalid_models_are_refused() {
         bad_menu,
         TrayModel {
             icon_pixmaps: vec![(2, vec![0; 15])],
-            ..model()
-        },
-        TrayModel {
-            badge: vec![0; 10],
-            badge_size: 4,
             ..model()
         },
         TrayModel {

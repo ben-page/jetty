@@ -16,7 +16,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::badge::badge_rgba;
 use crate::model::{MenuEntry, TrayModel};
 use crate::policy::{clean, label};
 use jetty_protocol::{
@@ -75,8 +74,6 @@ const MAX_WORKSPACES: usize = 20;
 const MAX_TERMINALS: usize = 30;
 /// The longest terminal title or workspace name in a label, in characters (the title is terminal output).
 const MAX_LABEL: usize = 60;
-/// The badge's side in pixels.
-const BADGE_SIZE: u32 = 32;
 
 /// What choosing a menu entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,12 +323,10 @@ pub fn tray_model(view: &OverviewView, state: &MenuState) -> (TrayModel, MenuAct
     }
     commands(state, &mut a, &mut menu);
 
-    let badge = badge_rgba(count, BADGE_SIZE);
     let model = TrayModel {
         tooltip,
         attention: count > 0,
-        badge_size: if badge.is_empty() { 0 } else { BADGE_SIZE },
-        badge,
+        count,
         menu,
     };
     (model, a)
@@ -432,7 +427,7 @@ mod tests {
         let (m, actions) = tray_model(&two_workspaces(), &MenuState::default());
         assert_eq!(m.tooltip, "Jetty — 2 need you");
         assert!(m.attention);
-        assert!(!m.badge.is_empty());
+        assert_eq!(m.count, 2);
         let top = labels(&m.menu);
         assert_eq!(
             top,
@@ -729,7 +724,7 @@ mod tests {
         let (m, _) = tray_model(&one(vec![term(1, StatusView::Done)]), &MenuState::default());
         assert_eq!(m.tooltip, "Jetty");
         assert!(!m.attention);
-        assert!(m.badge.is_empty());
+        assert_eq!(m.count, 0);
         assert_eq!(labels(&m.menu)[0], "Nothing needs you");
     }
 

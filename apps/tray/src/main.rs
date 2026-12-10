@@ -40,7 +40,7 @@ const EVENT_QUEUE: usize = 256;
 /// How long the helper's exit may take once the loop has ended: closing the notifications on screen and sending
 /// the last messages to the server share it.
 const EXIT_BUDGET: Duration = Duration::from_secs(2);
-/// The icon as pixmaps for hosts that cannot find the tray icon (`jetty-symbolic`) in the icon theme.
+/// The tray icon, full colour, at each size it is sent in; the needs-you count is painted into these (#356).
 const ICONS: [(u32, &[u8]); 3] = [
     (
         22,
@@ -56,13 +56,12 @@ const ICONS: [(u32, &[u8]); 3] = [
     ),
 ];
 
-/// Who the helper is on the desktop: the installed icons (`jetty`, `jetty-symbolic`) and desktop entry
-/// (`jetty.desktop`), and the label of a notification's click.
+/// Who the helper is on the desktop: the installed icon notifications carry, the desktop entry (`jetty.desktop`),
+/// and the label of a notification's click.
 fn identity() -> AppIdentity {
     AppIdentity {
         name: "Jetty".into(),
         notification_icon: "jetty".into(),
-        tray_icon: "jetty-symbolic".into(),
         desktop_entry: "jetty".into(),
         item_id: "jetty".into(),
         item_title: "Jetty".into(),
@@ -411,7 +410,6 @@ mod tests {
             AppIdentity {
                 name: "Jetty".into(),
                 notification_icon: "jetty".into(),
-                tray_icon: "jetty-symbolic".into(),
                 desktop_entry: "jetty".into(),
                 item_id: "jetty".into(),
                 item_title: "Jetty".into(),
