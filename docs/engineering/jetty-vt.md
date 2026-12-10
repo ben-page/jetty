@@ -35,8 +35,11 @@ Each layer uses only the layers to its right.
     their title selector, a `TitleParts`), DA1 and DA2 (only `Ps` 0), `CSI s` and `CSI u` (only without
     parameters), DECSCUSR (a `CursorStyle`), XTMODKEYS (a `ModifyOtherKeys` level) and the kitty set mode (a
     `KittySetMode`);
-  - values: the DECRQM mode number, the kitty flags (`KittyFlags`, a value past 255 read as 255) and the SGR
-    parameter groups, each a `&[u16]` of a parameter and its sub-parameters;
+  - values: the DECRQM mode number and the kitty flags (`KittyFlags`, a value past 255 read as 255);
+  - SGR (`dispatch/sgr.rs`): the parameter groups, each a parameter and its sub-parameters, as a lazy iterator of
+    `SgrChange`s, the pen changes they name (a reset, attributes on or off, an underline, a blink or a color); no
+    groups are one reset, a group that names no change yields none, and an invalid color still consumes its groups.
+    `ops::sgr` applies the changes;
   - the modes: a mode without a hook has its flag stored by dispatch; a mode with a hook leaves its flag to the
     hook, which may decline to store it (DECCOLM).
 - `parser` turns bytes into actions with a table-driven state machine and decodes UTF-8. It knows no terminal state.
