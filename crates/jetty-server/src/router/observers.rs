@@ -235,8 +235,9 @@ impl Router {
     /// detached one, or a new one with one tab running `launch` (its folder
     /// as for `Attach`); or, for a plain launch's handoff (`Default`), the
     /// most recently detached one, else a new one. It then becomes a window
-    /// (same id, same connection) and gets its workspace view. A workspace shown in another window, or
-    /// gone, is refused with a notice and `w` stays empty.
+    /// (same id, same connection) and gets its workspace view. A workspace
+    /// shown in another window, or gone, is refused with a notice and `w`
+    /// stays empty.
     pub(super) fn attach_empty_window(
         &mut self,
         w: WindowId,
