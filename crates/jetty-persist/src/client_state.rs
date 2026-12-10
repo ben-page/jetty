@@ -1,19 +1,15 @@
 //! The JSON-backed [`ClientStateStore`].
 
-use crate::atomic::{io_err, quarantine, remove_stale_temps, write_atomic};
+use crate::versioned::{JsonFormat, VersionedJsonFile};
 use jetty_core::{ClientState, ClientStateStore, StoreError};
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
 
 const FILE_NAME: &str = "client-state.json";
-const VERSION: u32 = 1;
 
 /// Stores [`ClientState`] in `<dir>/client-state.json`.
 pub struct JsonClientStateStore {
-    path: PathBuf,
+    file: VersionedJsonFile<ClientStateFormat>,
 }
 
 impl JsonClientStateStore {
@@ -21,50 +17,35 @@ impl JsonClientStateStore {
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         Self {
-            path: dir.join(FILE_NAME),
+            file: VersionedJsonFile::new(dir.join(FILE_NAME)),
         }
     }
 }
 
+/// `client-state.json`: `{"version":1,"scratch_height":<fraction>}`.
+struct ClientStateFormat;
+
+impl JsonFormat for ClientStateFormat {
+    const VERSION: u32 = 1;
+    type Body = BodyDto;
+}
+
 #[derive(Serialize, Deserialize)]
-struct FileDto {
-    version: u32,
+struct BodyDto {
     scratch_height: f32,
 }
 
 impl ClientStateStore for JsonClientStateStore {
     fn load(&self) -> Result<ClientState, StoreError> {
-        remove_stale_temps(&self.path, SystemTime::now());
-        let bytes = match fs::read(&self.path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ClientState::default()),
-            Err(e) => return Err(io_err("read", &self.path, e)),
-        };
-        match serde_json::from_slice::<FileDto>(&bytes) {
-            Ok(f) if f.version == VERSION => {
-                Ok(ClientState::default().with_scratch_height(f.scratch_height))
-            }
-            Ok(f) => Err(quarantine(
-                &self.path,
-                &format!("unknown version {}", f.version),
-            )),
-            Err(e) => Err(quarantine(&self.path, &format!("parse error: {e}"))),
-        }
+        Ok(self.file.load()?.map_or_else(ClientState::default, |b| {
+            ClientState::default().with_scratch_height(b.scratch_height)
+        }))
     }
 
     fn save(&self, state: &ClientState) -> Result<(), StoreError> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        jetty_platform::create_private_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
-        let dto = FileDto {
-            version: VERSION,
+        self.file.save(&BodyDto {
             scratch_height: state.scratch_height,
-        };
-        let json = serde_json::to_vec_pretty(&dto).map_err(|e| StoreError::Io {
-            action: "encode",
-            path: self.path.display().to_string(),
-            source: Box::new(e),
-        })?;
-        write_atomic(&self.path, &json).map_err(|e| io_err("write", &self.path, e))
+        })
     }
 }
 
@@ -92,7 +73,7 @@ mod tests {
 
     #[test]
     fn corrupt_client_state_is_moved_aside() {
-        for content in ["{ not json", r#"{"version": 2, "scratch_height": 0.5}"#] {
+        for content in ["{ not json", r#"{"version": 0, "scratch_height": 0.5}"#] {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("client-state.json");
             fs::write(&file, content).unwrap();
@@ -111,6 +92,38 @@ mod tests {
             );
             assert_eq!(store.load().unwrap(), ClientState::default());
         }
+
+        // A newer file is not corrupt: reported, and neither moved nor rewritten.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("client-state.json");
+        let newer = r#"{"version": 2, "scratch_height": 0.5}"#;
+        fs::write(&file, newer).unwrap();
+        let store = JsonClientStateStore::new(dir.path());
+        let loaded = store.load();
+        assert!(
+            matches!(
+                loaded,
+                Err(StoreError::Newer {
+                    found: 2,
+                    supported: 1,
+                    ..
+                })
+            ),
+            "load reports it: {loaded:?}"
+        );
+        assert!(
+            matches!(
+                store.save(&ClientState::default()),
+                Err(StoreError::Newer { .. })
+            ),
+            "save refuses it"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no .corrupt- file"
+        );
     }
 
     #[test]
@@ -129,7 +142,7 @@ mod tests {
     fn load_removes_stale_temp_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = JsonClientStateStore::new(dir.path());
-        let stale = store.path.with_file_name("client-state.json.1.0.tmp");
+        let stale = dir.path().join("client-state.json.1.0.tmp");
         let file = fs::File::create(&stale).unwrap();
         file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
             .unwrap();
