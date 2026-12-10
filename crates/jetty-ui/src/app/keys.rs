@@ -28,6 +28,7 @@ impl ClientApp {
         self.events.clear();
         let events = &mut self.events;
         self.ctx.input(|i| events.extend(i.events.iter().cloned()));
+        self.tag_keys();
         self.end_stale_resize_mode();
         self.end_stale_menu_mode();
         self.end_stale_search();
@@ -126,6 +127,20 @@ impl ClientApp {
         self.dispatch(&mut routed);
         self.finish_search_frame();
         self.events = events;
+    }
+
+    /// Matches the key tap's new records to the frame's events (ADR-0033):
+    /// each event goes through the tagger once, here, before a dialog, the
+    /// Overview, the search bar, select mode, menu mode, the input method or
+    /// resize mode sees it, so a keypad press any of them takes still
+    /// consumes its record. `tags[i]` is `events[i]`'s tag.
+    fn tag_keys(&mut self) {
+        let tap = self.raise.key_tap(self.other_key_tap.as_mut());
+        self.key_tags.begin_frame(tap);
+        self.tags.clear();
+        for ev in &self.events {
+            self.tags.push(self.key_tags.tag(ev));
+        }
     }
 
     /// Ends resize mode when a dialog (the palette included) opens, the

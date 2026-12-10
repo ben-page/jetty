@@ -11,11 +11,12 @@
 //! false without `xdg_activation_v1`): its tokens carry the latest input serial
 //! on this window, and it activates this window with a token another one
 //! obtained. It runs on eframe's thread only, is pumped once per frame, and
-//! is closed when the window closes.
+//! is closed when the window closes. It is also the window's key tap
+//! ([`RaiseUi::key_tap`], ADR-0033).
 
 use std::time::Instant;
 
-use jetty_platform::WaylandSession;
+use jetty_platform::{KeyTap, WaylandSession};
 use jetty_protocol::{
     ClientMsg, OverviewRequest, ServerMsg, TerminalId, WorkspaceId, valid_activation_token,
 };
@@ -47,6 +48,15 @@ impl RaiseUi {
         self.raise = None;
         self.reveal = RevealWait::default();
         self.focus = FocusReport::default();
+    }
+
+    /// The key tap: the Wayland session's when there is a session, else
+    /// `other` (the app's `NoKeyTap`, or a test's tap).
+    pub(super) fn key_tap<'a>(&'a mut self, other: &'a mut dyn KeyTap) -> &'a mut dyn KeyTap {
+        match &mut self.wayland {
+            Some(session) => session.keys(),
+            None => other,
+        }
     }
 }
 
@@ -263,7 +273,7 @@ impl ClientApp {
     /// From `logic`, first thing each frame: creates the Wayland session at the
     /// first frame, then dispatches its events (once per frame; eframe's
     /// loop has read them from the socket).
-    pub(super) fn pump_activator(&mut self, frame: &eframe::Frame) {
+    pub(super) fn pump_wayland(&mut self, frame: &eframe::Frame) {
         if !std::mem::replace(&mut self.raise.tried, true) {
             self.raise.wayland = WaylandSession::new(frame)
                 .inspect_err(|e| tracing::warn!(error = %e, "no Wayland activation"))
@@ -368,11 +378,7 @@ impl ClientApp {
     /// frame's input, from the user or from a `Close` sent earlier): the
     /// Wayland session releases its Wayland objects while the display is still
     /// live (a plain drop would leak them).
-    pub(super) fn close_activator_if_closing(
-        &mut self,
-        ctx: &egui::Context,
-        frame: &eframe::Frame,
-    ) {
+    pub(super) fn close_wayland_if_closing(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested())
             && let Some(a) = self.raise.wayland.take()
         {

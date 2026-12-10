@@ -60,6 +60,8 @@ mod ime;
 #[cfg(test)]
 mod ime_tests;
 #[cfg(test)]
+mod key_tag_tests;
+#[cfg(test)]
 mod key_text_tests;
 mod keys;
 mod menu_mode;
@@ -107,6 +109,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use egui::Event;
 use jetty_config::{Action, Chord, Loaded, Settings, TabPosition, TabStyle, Watcher};
 use jetty_core::{ClientState, ClientStateStore};
+use jetty_platform::{KeyTap, NoKeyTap};
 use jetty_protocol::{
     AttachTo, ClientEnv, ClientMsg, LaunchSpec, OverviewRequest, ServerMsg, SessionId, SessionView,
     TabId, TerminalId, WorkspaceId, WorkspaceView,
@@ -120,6 +123,7 @@ use crate::device_loss::{DeviceLoss, WindowFailure};
 use crate::focus_report::{FocusState, focus_changes, remembered_focus};
 use crate::gpu::GpuPower;
 use crate::input_router::{ClickCounter, KeyRouter, WheelAccum};
+use crate::key_tags::{KeyTagger, KeypadTag};
 use crate::latency::{FrameStamps, FrameTrace};
 use crate::menu_keys::MenuNav;
 use crate::new_button::NewShortcuts;
@@ -649,6 +653,12 @@ pub struct ClientApp {
 
     inbox: Vec<ServerMsg>,
     events: Vec<Event>,
+    /// Matches the key tap's keypad records to the frame's presses (ADR-0033).
+    key_tags: KeyTagger,
+    /// The tag of each of `events`, by index, filled before any mode sees them.
+    tags: Vec<Option<KeypadTag>>,
+    /// The key tap while there is no Wayland session: `NoKeyTap`, or a test's.
+    other_key_tap: Box<dyn KeyTap>,
     keys: KeyRouter,
     /// Input-method composition: the preedit and the terminal it belongs to.
     ime: ime::ImeUi,
@@ -891,6 +901,9 @@ impl ClientApp {
             sent_hz: None,
             inbox: Vec::new(),
             events: Vec::new(),
+            key_tags: KeyTagger::default(),
+            tags: Vec::new(),
+            other_key_tap: Box::new(NoKeyTap),
             keys: KeyRouter::default(),
             ime: ime::ImeUi::default(),
             focus: FocusState::default(),
@@ -1028,7 +1041,18 @@ impl ClientApp {
         self.refresh_overview();
         self.send_seen(ctx);
         self.report_focus(ctx);
+        // A keypad record must not outlive the window's keyboard focus: no
+        // press can claim it, and it must not tag one after focus returns.
+        if !window_has_focus(ctx) {
+            self.key_tags.forget();
+        }
         self.sync_settings_and_focus();
+    }
+
+    /// Replaces the key tap used while there is no Wayland session.
+    #[cfg(test)]
+    fn set_key_tap(&mut self, tap: Box<dyn KeyTap>) {
+        self.other_key_tap = tap;
     }
 
     /// Applies the config file's reloads, sends changed prefs and reports
@@ -1143,7 +1167,7 @@ impl eframe::App for ClientApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.pump_activator(frame);
+        self.pump_wayland(frame);
         self.poll_link();
         // Here rather than in `ui`: eframe calls only `logic` while the
         // window is hidden, and the reader thread keeps delivering.
@@ -1174,7 +1198,7 @@ impl eframe::App for ClientApp {
             // (eframe skips the ui of hidden windows).
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
-        self.close_activator_if_closing(ctx, frame);
+        self.close_wayland_if_closing(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

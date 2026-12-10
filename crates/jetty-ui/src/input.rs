@@ -1,6 +1,7 @@
 //! Turning egui key events into the portable key events the server's engine encodes, and checking pastes.
 
 use egui::{Key, Modifiers};
+use jetty_platform::KeypadKey;
 use jetty_protocol::{KeyCode, KeyEvent, KeyKind, KeyName, MAX_PASTE};
 
 /// Mouse report modifier bits: 1 Shift, 2 Alt, 4 Ctrl.
@@ -72,6 +73,43 @@ pub fn key_event(
     event.shifted = shifted;
     event.base_layout = base_layout;
     Some(event)
+}
+
+/// The wire's name for a keypad key.
+#[must_use]
+pub fn keypad_name(k: KeypadKey) -> KeyName {
+    use KeypadKey as K;
+    match k {
+        K::Kp0 => KeyName::Kp0,
+        K::Kp1 => KeyName::Kp1,
+        K::Kp2 => KeyName::Kp2,
+        K::Kp3 => KeyName::Kp3,
+        K::Kp4 => KeyName::Kp4,
+        K::Kp5 => KeyName::Kp5,
+        K::Kp6 => KeyName::Kp6,
+        K::Kp7 => KeyName::Kp7,
+        K::Kp8 => KeyName::Kp8,
+        K::Kp9 => KeyName::Kp9,
+        K::Decimal => KeyName::KpDecimal,
+        K::Divide => KeyName::KpDivide,
+        K::Multiply => KeyName::KpMultiply,
+        K::Subtract => KeyName::KpSubtract,
+        K::Add => KeyName::KpAdd,
+        K::Enter => KeyName::KpEnter,
+        K::Equal => KeyName::KpEqual,
+        K::Separator => KeyName::KpSeparator,
+        K::Left => KeyName::KpLeft,
+        K::Right => KeyName::KpRight,
+        K::Up => KeyName::KpUp,
+        K::Down => KeyName::KpDown,
+        K::PageUp => KeyName::KpPageUp,
+        K::PageDown => KeyName::KpPageDown,
+        K::Home => KeyName::KpHome,
+        K::End => KeyName::KpEnd,
+        K::Insert => KeyName::KpInsert,
+        K::Delete => KeyName::KpDelete,
+        K::Begin => KeyName::KpBegin,
+    }
 }
 
 /// Whether a press of `key` normally types text, so its text follows it as a separate egui event: letters, digits,
@@ -213,6 +251,21 @@ fn function_key(key: Key) -> Option<KeyName> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_keypad_key_has_its_own_wire_name() {
+        let names: std::collections::HashSet<_> = jetty_platform::KeypadKey::ALL
+            .iter()
+            .map(|&k| keypad_name(k))
+            .collect();
+        assert_eq!(names.len(), 29);
+        assert_eq!(keypad_name(jetty_platform::KeypadKey::Kp0), KeyName::Kp0);
+        assert_eq!(
+            keypad_name(jetty_platform::KeypadKey::Begin),
+            KeyName::KpBegin
+        );
+        assert!(names.iter().all(|n| format!("{n:?}").starts_with("Kp")));
+    }
 
     /// The expected press: `ev(key, mods, text, shifted, base_layout)`.
     fn ev(
