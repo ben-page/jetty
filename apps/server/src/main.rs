@@ -7,11 +7,11 @@
 //!
 //! The daemonized server's log is size-capped: over 1 MiB at a start, and
 //! over 8 MiB within a run (unless its path is not UTF-8), it becomes
-//! `server.log.1`. Only the log lines
-//! (tracing) follow a rotation within a run; the process's stderr, where
-//! panic output and the tray helper's output go, is not rotated: after the
-//! first rotation it is `server.log.1`, after the next an unlinked file,
-//! until the server restarts.
+//! `server.log.1`. Only the log lines (tracing) follow a rotation within a
+//! run; the process's stderr, where panic output and the tray helper's
+//! output go, is not rotated: after the first rotation it is
+//! `server.log.1`, after the next an unlinked file, until the server
+//! restarts.
 //!
 //! `SIGTERM` (also `SIGINT` and `SIGHUP`) ends everything as Quit and End
 //! Everything does: sessions go to Recently closed and the server exits. A
