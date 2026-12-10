@@ -441,3 +441,22 @@ wrapped = []
 cells = [
   { row = 0, col = 4, kind = "narrow" },
 ]
+
+[[case]]
+name = "columns_narrow_blanks_the_leading_spacer_of_the_last_row"
+covers = ["Resize: columns", "Wide char at the right edge"]
+size = [6, 2]
+steps = [ { bytes = 'x\r\nabcd中\e[H' }, { resize = [5, 2] } ]
+principle = 3
+sources = [
+  "Jetty issue #280 (github.com/ben-page/jetty/issues/280), ruling: \"wherever a row's wrap is cleared because its continuation is gone, the spacer becomes a blank (`Row::end_line`).\"",
+  "jetty-vt design (docs/superpowers/specs/2026-12-07-jetty-vt-engine-design.md), 6.1 Ruling principles, principle 3: \"Where xterm has a limitation or a defect, Jetty may fix it (it does not reflow; it limits titles).\"",
+]
+[case.expect]
+screen = ["x", "abcd"]
+scrollback = []
+cursor = [0, 0]
+wrapped = []
+cells = [
+  { row = 1, col = 4, kind = "narrow" },
+]

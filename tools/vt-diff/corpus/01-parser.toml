@@ -264,6 +264,7 @@ principle = 4
 sources = [
   "Jetty issue #228 (github.com/ben-page/jetty/issues/228), ruling: \"a byte at or above 0x80 in Escape aborts to Ground and is decoded.\"",
   "The Unicode Standard 3.9.6 (https://www.unicode.org/versions/latest/core-spec/chapter-3/): the two bytes C3 A9 are one well-formed character, U+00E9, and the text after it is read normally",
+  "xterm VTPrsTbl.c, esc_table (line 6287): the entry for 'eacute' (0xE9) is 'CASE_GROUND_STATE', and charproc.c, case CASE_GROUND_STATE (line 3660): 'TRACE((\"CASE_GROUND_STATE - exit ignore mode\\n\")); ResetState(sp);', so U+00E9 after ESC abandons the sequence with no dispatch (xterm then drops the byte; Jetty decodes it, per #228)",
 ]
 [case.expect]
 screen = ["éabc"]

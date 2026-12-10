@@ -62,6 +62,11 @@ reason = "does not rewrap this way: the screen is [fgh, \"\", \"\"] with no wrap
 
 [[failure]]
 engine = "alacritty"
+case = "columns_narrow_blanks_the_leading_spacer_of_the_last_row"
+reason = "keeps all three rows of the reflow, so x scrolls into history and the screen shows abcd (still wrapping) over the wide character, where Jetty cuts the reflow to the screen and blanks the spacer"
+
+[[failure]]
+engine = "alacritty"
 case = "csi_s_with_a_parameter_does_not_save"
 reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
 
@@ -89,6 +94,11 @@ reason = "answers CSI ? 6 c (VT102)"
 engine = "alacritty"
 case = "da2_reports_kind_version_and_zero"
 reason = "answers CSI > 0;2600;1 c (VT100, its own version, ROM 1)"
+
+[[failure]]
+engine = "alacritty"
+case = "dch_blanks_a_leading_spacer_instead_of_shifting_it"
+reason = "shifts the leading spacer left with the row, so column 3 holds a spacer instead of a blank"
 
 [[failure]]
 engine = "alacritty"
@@ -204,6 +214,11 @@ reason = "EL 0 leaves the head of the wide character in place: the cell stays wi
 engine = "alacritty"
 case = "el0_with_pending_wrap_erases_the_last_column"
 reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
+
+[[failure]]
+engine = "alacritty"
+case = "esc_before_non_ascii_abandons_the_sequence"
+reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"
 
 [[failure]]
 engine = "alacritty"
@@ -357,6 +372,16 @@ reason = "RIS clears the title stack: the pop after it restores nothing"
 
 [[failure]]
 engine = "alacritty"
+case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
+reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
+
+[[failure]]
+engine = "alacritty"
+case = "saved_pending_wrap_follows_a_widening_resize"
+reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
+
+[[failure]]
+engine = "alacritty"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
@@ -482,6 +507,11 @@ reason = "does not rewrap this way: the screen is [fgh, \"\", \"\"] with no wrap
 
 [[failure]]
 engine = "rio"
+case = "columns_narrow_blanks_the_leading_spacer_of_the_last_row"
+reason = "keeps all three rows of the reflow, so x scrolls into history and the screen shows abcd (still wrapping) over the wide character, where Jetty cuts the reflow to the screen and blanks the spacer"
+
+[[failure]]
+engine = "rio"
 case = "csi_s_with_a_parameter_does_not_save"
 reason = "CSI 1 s saves the cursor like CSI s, where xterm ignores a parameter"
 
@@ -594,6 +624,11 @@ reason = "pushes a blank screen into scrollback as one row"
 engine = "rio"
 case = "el0_with_pending_wrap_erases_the_last_column"
 reason = "EL 0 keeps the pending wrap and does not erase the last column: e stays"
+
+[[failure]]
+engine = "rio"
+case = "esc_before_non_ascii_abandons_the_sequence"
+reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"
 
 [[failure]]
 engine = "rio"
@@ -717,6 +752,16 @@ reason = "RIS clears the title stack and sends a title-reset event"
 
 [[failure]]
 engine = "rio"
+case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
+reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
+
+[[failure]]
+engine = "rio"
+case = "saved_pending_wrap_follows_a_widening_resize"
+reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
+
+[[failure]]
+engine = "rio"
 case = "sgr21_double_underline"
 reason = "reads SGR 21 as bold off, so the cell has no double underline"
 
@@ -784,38 +829,3 @@ reason = "answers CSI 6 t with a 0x0 cell size report"
 engine = "rio"
 case = "xthimouse_form_is_consumed"
 reason = "scrolls down by the first parameter instead of consuming the XTHIMOUSE form"
-
-[[failure]]
-engine = "rio"
-case = "saved_pending_wrap_follows_a_widening_resize"
-reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
-
-[[failure]]
-engine = "alacritty"
-case = "saved_pending_wrap_follows_a_widening_resize"
-reason = "keeps the saved pending wrap through the widening, so the restored cursor wraps to the next row before printing"
-
-[[failure]]
-engine = "rio"
-case = "esc_before_non_ascii_abandons_the_sequence"
-reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"
-
-[[failure]]
-engine = "alacritty"
-case = "esc_before_non_ascii_abandons_the_sequence"
-reason = "ignores the non-ASCII bytes in Escape and stays there, so the next ASCII byte becomes the ESC final and is lost (prints only \"bc\")"
-
-[[failure]]
-engine = "alacritty"
-case = "dch_blanks_a_leading_spacer_instead_of_shifting_it"
-reason = "shifts the leading spacer left with the row, so column 3 holds a spacer instead of a blank"
-
-[[failure]]
-engine = "alacritty"
-case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
-reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
-
-[[failure]]
-engine = "rio"
-case = "rows_shrink_blanks_the_leading_spacer_of_the_last_kept_row"
-reason = "keeps the last row's wrap and its leading spacer after the rows below the cursor are dropped"
