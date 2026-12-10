@@ -162,14 +162,35 @@ pub enum TargetError {
         source: io::Error,
     },
     /// A Jetty launch failed; its server and client logs are copied to `log`.
-    #[error("launching Jetty failed; the server and client logs are copied to {}", log.display())]
+    #[error(
+        "launching Jetty failed; the server and client logs are copied to {}{}",
+        log.display(),
+        copy_note(copy.as_deref())
+    )]
     JettyLaunch {
         /// Where the launch's logs go when it ends.
         log: PathBuf,
+        /// Why the logs could not be copied there after all, if so.
+        copy: Option<Box<TargetError>>,
         /// What failed.
         #[source]
         source: Box<TargetError>,
     },
+}
+
+/// ` (but copying them failed: ...)` for a failed copy, else nothing.
+fn copy_note(copy: Option<&TargetError>) -> String {
+    copy.map_or_else(String::new, |e| {
+        let mut text = format!(" (but {e}");
+        let mut source = std::error::Error::source(e);
+        while let Some(inner) = source {
+            text.push_str(": ");
+            text.push_str(&inner.to_string());
+            source = inner.source();
+        }
+        text.push(')');
+        text
+    })
 }
 
 impl TargetError {
@@ -484,6 +505,9 @@ impl Target {
                     })
                     .map_err(|source| TargetError::JettyLaunch {
                         log: copy_to.clone(),
+                        // The logs are copied now, so a failed copy is told
+                        // here: the drop that would do it cannot report.
+                        copy: running.shutdown().err().map(Box::new),
                         source: Box::new(source),
                     })?;
             }
@@ -1192,7 +1216,7 @@ Num       RefCount Protocol Flags    Type St Inode Path
         // An unknown or invalid key loads as an error beside the other keys.
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         // The argument list, not its text: a renamed key makes Jetty fall back
-        // to the login shell, which `load` reports as `None`.
+        // to the login shell; with an unknown key `load` is an `Err` instead.
         let shell: Vec<String> = SHELL.iter().map(|arg| (*arg).to_owned()).collect();
         assert_eq!(loaded.settings.shell, Some(shell));
     }
@@ -1399,6 +1423,29 @@ Num       RefCount Protocol Flags    Type St Inode Path
         };
         let text = chain(&exits.spawn(&launches, false).err().unwrap());
         assert!(text.contains(trace_dir.to_str().unwrap()), "{text}");
+    }
+
+    #[test]
+    fn a_failed_jetty_launch_reports_a_failed_log_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace_dir = dir.path().join("trace");
+        // Launch 2's log path is a directory, so copying the logs there fails.
+        std::fs::create_dir_all(trace_dir.join("jetty-2.log")).unwrap();
+        let target = Target::Jetty {
+            server: dir.path().join("no-such-server"),
+            client: dir.path().join("no-such-client"),
+            trace_dir: trace_dir.clone(),
+        };
+        let launches = Launches::default();
+        launches.jetty.set(1);
+        let err = target.spawn(&launches, false).err().unwrap();
+        let text = chain(&err);
+        assert!(text.contains("starting jetty-server"), "{text}");
+        assert!(text.contains("copying the Jetty logs"), "{text}");
+        assert!(
+            matches!(&err, TargetError::JettyLaunch { copy: Some(_), .. }),
+            "{err:?}"
+        );
     }
 
     #[test]
