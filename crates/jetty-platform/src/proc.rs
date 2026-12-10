@@ -244,8 +244,9 @@ fn read_proc_file(dir: &OwnedFd, name: &str, max: u64) -> Option<Vec<u8>> {
 /// the path is not UTF-8, or the folder was removed.
 ///
 /// The kernel reports a removed folder as its old path followed by ` (deleted)`, and a live folder
-/// may carry that name too. So a text ending in ` (deleted)` is returned only when the path it
-/// names is the process's folder itself (same device and inode); otherwise the folder was removed.
+/// may carry that name too. So for a text ending in ` (deleted)` the folder itself is asked, through
+/// `/proc/<pid>/cwd` rather than by walking the path: a removed folder has no links left
+/// (`st_nlink == 0`), a live one keeps its text.
 #[must_use]
 pub fn proc_cwd(pid: u32) -> Option<String> {
     let dir = open_proc_dir(pid)?;
@@ -257,8 +258,7 @@ pub fn proc_cwd(pid: u32) -> Option<String> {
         return Some(text);
     }
     let cwd = rustix::fs::statat(&dir, "cwd", AtFlags::empty()).ok()?;
-    let named = rustix::fs::stat(text.as_str()).ok()?;
-    (named.st_dev == cwd.st_dev && named.st_ino == cwd.st_ino).then_some(text)
+    (cwd.st_nlink != 0).then_some(text)
 }
 
 /// The name of process `pid` (`/proc/<pid>/comm`: the executable's file
@@ -447,13 +447,14 @@ pub fn file_change_time(meta: &std::fs::Metadata) -> (i64, i64) {
 /// Creates `path` and any missing parents; directories created get mode 0700.
 ///
 /// The leaf `path` is then opened without following a symlink and checked through that handle: a
-/// symlink is refused (`ELOOP`), a folder owned by another user is refused, and an existing folder
+/// symlink is refused (`ENOTDIR`), a folder owned by another user is refused, and an existing folder
 /// with other permission bits is set to mode 0700 (older builds made state folders 0755). Parent
 /// folders that already existed are left as they are.
 ///
 /// # Errors
 /// Any I/O error from creating, opening or setting the mode of the folders; a symlinked leaf fails
-/// with `ELOOP` (or `AlreadyExists` when it dangles), a file in its place with `AlreadyExists`, and
+/// with `ENOTDIR` (Linux reports that, not `ELOOP`, for `O_DIRECTORY | O_NOFOLLOW` on a symlink;
+/// `AlreadyExists` when it dangles), a file in its place with `AlreadyExists`, and
 /// another user's folder with `PermissionDenied`.
 pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
@@ -781,6 +782,31 @@ mod tests {
         let again = Sleeper::in_dir(&live);
         std::fs::remove_dir(&live).expect("rmdir");
         assert_eq!(proc_cwd(again.pid()), None);
+    }
+
+    /// Restores mode 0700 on a folder on drop, so a failing test leaves a removable tempdir.
+    struct Reopen<'a>(&'a Path);
+    impl Drop for Reopen<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[test]
+    fn proc_cwd_keeps_a_live_folder_named_deleted_that_its_path_cannot_reach() {
+        if crate::own_euid() == 0 {
+            eprintln!("skipped: root walks a mode-0 folder, so the path stays reachable");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = dir.path().join("locked");
+        let live = locked.join("x (deleted)");
+        std::fs::create_dir_all(&live).expect("mkdir");
+        let child = Sleeper::in_dir(&live);
+        // The path no longer resolves for anyone but root; the folder is still live.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let _reopen = Reopen(&locked);
+        assert_eq!(proc_cwd(child.pid()).as_deref(), live.to_str());
     }
 
     #[test]
