@@ -89,15 +89,17 @@ impl Notifier for FakeNotifier {
     }
 
     fn notify(&self, n: &Notification) -> Result<Shown, TrayError> {
-        let server = self.server.lock().unwrap().clone();
+        // The answer is fixed before the call is reported: a test that changes the server or the numbering once
+        // it sees the call changes the next show's answer, never this one's.
+        let shown = Shown {
+            id: self.next.fetch_add(1, Ordering::SeqCst) + 1,
+            server: self.server.lock().unwrap().clone(),
+        };
         self.calls.send(NoteCall::Notify(n.clone())).unwrap();
         if let Some(g) = &self.gate {
             let _ = g.recv();
         }
-        Ok(Shown {
-            id: self.next.fetch_add(1, Ordering::SeqCst) + 1,
-            server,
-        })
+        Ok(shown)
     }
 
     fn close(&self, id: u32, server: &str) -> Result<(), TrayError> {
