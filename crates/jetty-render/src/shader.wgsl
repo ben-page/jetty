@@ -1,6 +1,7 @@
 // Instanced quads: kind 0 = solid fill, 1 = mask glyph (tinted), 2 = color glyph.
 // Colors are premultiplied, gamma space (egui's framebuffer is non-sRGB). Instance UVs are in
 // atlas texels and normalized here, so growing the atlas never invalidates instances.
+// The atlas has one mip level, so sampling is at an explicit level 0 (valid in non-uniform flow).
 // Glyphs are not clipped to their cells: backgrounds are an earlier layer of the instance buffer.
 
 struct Uniforms {
@@ -45,7 +46,7 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     if in.kind == 0u {
         return in.color;
     }
-    let t = textureSample(atlas, atlas_sampler, in.uv);
+    let t = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0);
     if in.kind == 1u {
         return in.color * t.a;
     }

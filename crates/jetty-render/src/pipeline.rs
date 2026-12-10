@@ -220,3 +220,41 @@ mod until_stable_tests {
         assert_eq!(calls, MAX_REBUILD_PASSES as u64);
     }
 }
+
+#[cfg(test)]
+mod shader_tests {
+    use egui_wgpu::wgpu::naga::{
+        Expression,
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+
+    /// naga disables its fragment-stage uniformity analysis (`DISABLE_UNIFORMITY_REQ_FOR_FRAGMENT_STAGE`
+    /// in `valid/analyzer.rs`), so `Validator` alone cannot catch an implicit-level sample under
+    /// non-uniform control flow, which Tint and WebGPU reject. This test validates the module, then
+    /// rejects every sample whose level comes from derivatives.
+    #[test]
+    fn the_shader_passes_the_uniformity_check() {
+        let module = wgsl::parse_str(include_str!("shader.wgsl")).expect("shader.wgsl parses");
+        let result =
+            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module);
+        if let Err(e) = result {
+            panic!(
+                "shader.wgsl fails validation: {}",
+                e.emit_to_string("shader.wgsl")
+            );
+        }
+        let implicit = module
+            .entry_points
+            .iter()
+            .map(|ep| &ep.function)
+            .chain(module.functions.iter().map(|(_, f)| f))
+            .flat_map(|f| f.expressions.iter())
+            .filter(|(_, e)| matches!(e, Expression::ImageSample { level, .. } if level.implicit_derivatives()))
+            .count();
+        assert_eq!(
+            implicit, 0,
+            "textureSample and textureSampleBias need uniform control flow; use textureSampleLevel"
+        );
+    }
+}

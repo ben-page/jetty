@@ -1376,4 +1376,23 @@ mod tests {
         };
         assert_eq!(blk.cols_on_row(2, 10), Some((2, 6)));
     }
+
+    #[test]
+    fn every_box_character_fits_its_glyph_slots() {
+        let mut known = 0;
+        for cp in 0..=char::MAX as u32 {
+            let Some(ch) = char::from_u32(cp) else {
+                continue;
+            };
+            if let Some(segs) = box_segments(ch) {
+                known += 1;
+                assert!(
+                    segs.len() <= GLYPH_SLOTS,
+                    "U+{cp:04X} has {} segments, over the {GLYPH_SLOTS} glyph slots",
+                    segs.len()
+                );
+            }
+        }
+        assert!(known > 100, "box_segments knew only {known} characters");
+    }
 }
