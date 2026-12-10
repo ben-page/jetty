@@ -132,6 +132,9 @@ struct Record {
     title: Option<String>,
     msg: Option<String>,
     updated: u64,
+    /// A Done or Error record still present when the shell took the foreground back: its
+    /// program is gone, so it gives its status and message only.
+    result: bool,
 }
 
 impl Record {
@@ -404,25 +407,37 @@ impl StatusEngine {
             StatusInput::Seen => {
                 self.new_output = false;
                 self.command_result = None;
-                for r in &mut self.records {
-                    if matches!(r.state, ReportState::Done | ReportState::Error) {
-                        r.state = ReportState::Idle;
-                        r.msg = None;
+                let shell = self.foreground == Foreground::Shell;
+                self.records.retain_mut(|r| {
+                    if !matches!(r.state, ReportState::Done | ReportState::Error) {
+                        return true;
                     }
-                }
+                    if shell || r.result {
+                        return false;
+                    }
+                    r.state = ReportState::Idle;
+                    r.msg = None;
+                    true
+                });
             }
         }
     }
 
-    /// A bell or notification counts only for a non-shell program with no status record.
+    /// A bell or notification counts only for a non-shell program with no status record; an
+    /// unseen result belongs to a program that has ended.
     fn may_attract(&self) -> bool {
-        self.foreground == Foreground::Program && self.records.is_empty()
+        self.foreground == Foreground::Program && self.records.iter().all(|r| r.result)
     }
 
     fn shell_in_foreground(&mut self) {
         self.foreground = Foreground::Shell;
         self.records
-            .retain(|r| !matches!(r.state, ReportState::Working | ReportState::Blocked));
+            .retain(|r| matches!(r.state, ReportState::Done | ReportState::Error));
+        for r in &mut self.records {
+            r.result = true;
+            r.app = None;
+            r.title = None;
+        }
         self.burst = None;
         self.gone_quiet = false;
         self.attention = None;
@@ -446,6 +461,7 @@ impl StatusEngine {
             title: r.title,
             msg: r.msg,
             updated: self.counter,
+            result: false,
         };
         if let Some(slot) = self.records.iter_mut().find(|x| x.id == record.id) {
             *slot = record;
@@ -627,6 +643,129 @@ mod tests {
         e.apply(StatusInput::Report(r), secs(0));
         assert_eq!(e.app(), Some("root"));
         assert_eq!(e.title(), Some("T"));
+    }
+
+    fn full_report(state: ReportState, id: Option<&str>, title: &str, app: &str) -> StatusInput {
+        let mut r = report(state, id);
+        r.title = Some(title.into());
+        r.app = Some(app.into());
+        StatusInput::Report(r)
+    }
+
+    #[test]
+    fn a_record_that_outlives_its_program_frees_the_title_and_the_bell() {
+        let mut e = engine();
+        e.apply(StatusInput::ForegroundShell(false), secs(0));
+        e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
+        e.apply(StatusInput::ForegroundShell(true), secs(2));
+        e.apply(StatusInput::Seen, secs(3));
+        e.apply(StatusInput::ForegroundShell(false), secs(4));
+        assert!(e.apply(StatusInput::Bell, secs(5)));
+        assert_eq!(e.status(), Status::NeedsYou);
+        assert_eq!(e.title(), None);
+        assert_eq!(e.app(), None);
+    }
+
+    #[test]
+    fn a_later_program_is_not_silenced_by_an_unseen_result() {
+        for via_prompt in [false, true] {
+            let mut e = engine();
+            e.apply(StatusInput::ForegroundShell(false), secs(0));
+            e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
+            e.apply(
+                if via_prompt {
+                    prompt()
+                } else {
+                    StatusInput::ForegroundShell(true)
+                },
+                secs(2),
+            );
+            assert_eq!(e.status(), Status::Done);
+            e.apply(StatusInput::ForegroundShell(false), secs(3));
+            assert!(e.apply(StatusInput::Bell, secs(4)));
+            assert_eq!(e.status(), Status::NeedsYou);
+            assert_eq!(e.title(), None);
+            assert_eq!(e.app(), None);
+            e.apply(StatusInput::UserInput, secs(5));
+            assert!(e.apply(StatusInput::Notification("n".into()), secs(6)));
+            e.apply(StatusInput::UserInput, secs(7));
+            assert_eq!(e.status(), Status::Done);
+            assert!(e.apply(StatusInput::Seen, secs(8)));
+            assert_eq!(e.status(), Status::Idle);
+            assert!(e.records.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_idle_record_goes_when_the_shell_returns() {
+        let mut e = engine();
+        e.apply(StatusInput::ForegroundShell(false), secs(0));
+        e.apply(full_report(ReportState::Idle, None, "X", "agent"), secs(1));
+        assert_eq!(e.title(), Some("X"));
+        e.apply(StatusInput::ForegroundShell(true), secs(2));
+        assert_eq!(e.title(), None);
+        assert_eq!(e.app(), None);
+        assert!(e.records.is_empty());
+    }
+
+    #[test]
+    fn a_report_over_a_result_is_a_live_record_again() {
+        let mut e = engine();
+        e.apply(StatusInput::ForegroundShell(false), secs(0));
+        e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
+        e.apply(StatusInput::ForegroundShell(true), secs(2));
+        assert_eq!(e.title(), None);
+        e.apply(StatusInput::ForegroundShell(false), secs(3));
+        e.apply(
+            full_report(ReportState::Working, None, "Y", "agent2"),
+            secs(4),
+        );
+        assert_eq!(e.title(), Some("Y"));
+        assert_eq!(e.app(), Some("agent2"));
+        assert!(!e.apply(StatusInput::Bell, secs(5)));
+        // Seen with a program in the foreground does not remove a live record.
+        e.apply(full_report(ReportState::Done, None, "Z", "a"), secs(6));
+        e.apply(StatusInput::Seen, secs(7));
+        assert_eq!(e.status(), Status::Idle);
+        assert_eq!(e.title(), Some("Z"));
+    }
+
+    #[test]
+    fn a_result_keeps_its_message_until_seen_and_a_child_carries_no_app() {
+        let mut e = engine();
+        e.apply(StatusInput::ForegroundShell(false), secs(0));
+        let mut r = report(ReportState::Error, Some("a/b"));
+        r.app = Some("child".into());
+        r.msg = Some("boom".into());
+        e.apply(StatusInput::Report(r), secs(1));
+        assert_eq!(e.app(), Some("child"));
+        e.apply(StatusInput::ForegroundShell(true), secs(2));
+        assert_eq!(e.app(), None);
+        assert_eq!(e.status(), Status::Failed);
+        assert_eq!(e.message(), Some("boom"));
+        assert!(e.apply(StatusInput::Seen, secs(3)));
+        assert_eq!(e.message(), None);
+        assert_eq!(e.status(), Status::Idle);
+    }
+
+    #[test]
+    fn a_status_printed_at_the_prompt_is_kept_until_the_shells_next_return() {
+        let mut e = engine();
+        e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
+        assert_eq!(e.title(), Some("X"));
+        assert_eq!(e.status(), Status::Done);
+        e.apply(StatusInput::Output, secs(2));
+        assert_eq!(e.title(), Some("X"));
+        e.apply(StatusInput::ForegroundShell(false), secs(3));
+        assert!(!e.apply(StatusInput::Bell, secs(4)));
+        e.apply(StatusInput::ForegroundShell(true), secs(5));
+        assert_eq!(e.title(), None);
+        assert_eq!(e.status(), Status::Done);
+        // Seen with the shell in the foreground removes a Done record.
+        let mut e = engine();
+        e.apply(full_report(ReportState::Done, None, "X", "agent"), secs(1));
+        assert!(e.apply(StatusInput::Seen, secs(2)));
+        assert!(e.records.is_empty());
     }
 
     #[test]
