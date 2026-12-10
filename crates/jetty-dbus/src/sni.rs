@@ -21,10 +21,11 @@ use self::objects::{Item, ItemObject, MenuObject, Rendered, item_properties};
 use crate::bus::OwnerChange;
 use crate::conn::bus_method;
 use crate::dbusmenu::{DBUSMENU_INTERFACE, MENU_PATH, MenuBar};
+use crate::proxy::Proxy;
 use crate::token::{Clock, Pairing, system_clock};
 use crate::{
-    AppIdentity, Connection, DbusError, MenuItem, Message, PROPERTIES_INTERFACE, RequestNameReply,
-    Signature, Value, name_has_owner, name_owner_changes, release_name, request_name,
+    AppIdentity, Connection, DbusError, MenuItem, PROPERTIES_INTERFACE, RequestNameReply, Value,
+    name_has_owner, name_owner_changes, release_name, request_name,
 };
 
 /// The item's object path.
@@ -47,6 +48,20 @@ pub const MAX_PIXMAP_SIZE: u32 = 128;
 pub(crate) const MAX_PIXMAP_BYTES: usize = 96 * 1024;
 /// How long a call to the watcher may take.
 const WATCHER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Calls to the watcher's own interface.
+const WATCHER: Proxy = Proxy {
+    destination: WATCHER_NAME,
+    path: WATCHER_PATH,
+    interface: WATCHER_NAME,
+    timeout: WATCHER_TIMEOUT,
+};
+/// Calls to the watcher's properties.
+const WATCHER_PROPERTIES: Proxy = Proxy {
+    destination: WATCHER_NAME,
+    path: WATCHER_PATH,
+    interface: PROPERTIES_INTERFACE,
+    timeout: WATCHER_TIMEOUT,
+};
 
 /// What the tray item shows.
 ///
@@ -317,15 +332,15 @@ pub fn tray_host_present(c: &Connection) -> Result<bool, DbusError> {
     if !name_has_owner(c, WATCHER_NAME)? {
         return Ok(false);
     }
-    let mut get = Message::method_call(WATCHER_PATH, "Get");
-    get.destination = Some(WATCHER_NAME.to_owned());
-    get.interface = Some(PROPERTIES_INTERFACE.to_owned());
-    get.signature = Signature::fixed("ss");
-    get.body = vec![
-        Value::Str(WATCHER_NAME.to_owned()),
-        Value::Str(HOST_REGISTERED.to_owned()),
-    ];
-    let reply = c.call(get, WATCHER_TIMEOUT)?;
+    let reply = WATCHER_PROPERTIES.call(
+        c,
+        "Get",
+        "ss",
+        vec![
+            Value::Str(WATCHER_NAME.to_owned()),
+            Value::Str(HOST_REGISTERED.to_owned()),
+        ],
+    )?;
     match reply.body.first() {
         Some(Value::Variant(v)) => match **v {
             Value::Bool(b) => Ok(b),
@@ -357,12 +372,12 @@ fn release_without_reply(c: &Connection, name: &str) {
 /// Registers the item `name` with the watcher. A failure is not an error: no tray host runs yet, and the item
 /// registers when one appears.
 fn register(c: &Connection, name: &str) {
-    let mut m = Message::method_call(WATCHER_PATH, "RegisterStatusNotifierItem");
-    m.destination = Some(WATCHER_NAME.to_owned());
-    m.interface = Some(WATCHER_NAME.to_owned());
-    m.signature = Signature::fixed("s");
-    m.body = vec![Value::Str(name.to_owned())];
-    match c.call(m, WATCHER_TIMEOUT) {
+    match WATCHER.call(
+        c,
+        "RegisterStatusNotifierItem",
+        "s",
+        vec![Value::Str(name.to_owned())],
+    ) {
         Ok(_) => tracing::debug!(name, "registered the tray item with the watcher"),
         Err(e) => tracing::debug!(error = %e, "no StatusNotifierWatcher took the tray item yet"),
     }

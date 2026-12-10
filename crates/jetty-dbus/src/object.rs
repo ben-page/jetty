@@ -61,7 +61,8 @@ impl Reply {
         )
     }
 
-    fn invalid_args(expected: &str) -> Self {
+    /// The reply to a call whose arguments are not of signature `expected`.
+    pub(crate) fn invalid_args(expected: &str) -> Self {
         Self::Error(
             error_name::INVALID_ARGS.to_owned(),
             format!("expected arguments `{expected}`"),

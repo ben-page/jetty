@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, after, bounded, never, select, unbounded};
 
 use crate::conn::Delivery;
+use crate::proxy::{Proxy, strings_of};
 use crate::rule::owner_rule;
 use crate::token::{Clock, Pairing, system_clock};
 use crate::{
@@ -38,6 +39,13 @@ const MAX_URGENCY: u8 = 2;
 const CLICK_GRACE: Duration = Duration::from_millis(50);
 /// How long a call to the server may take. A server started on demand by the bus answers its first call late.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Calls to the notification server.
+const SERVER: Proxy = Proxy {
+    destination: NAME,
+    path: PATH,
+    interface: NAME,
+    timeout: CALL_TIMEOUT,
+};
 
 /// One notification to show.
 ///
@@ -167,18 +175,10 @@ impl Notifications {
     /// reply that is not a list of strings.
     pub fn capabilities(&self) -> Result<Vec<String>, DbusError> {
         let reply = self.call("GetCapabilities", "", Vec::new())?;
-        match reply.body.first() {
-            Some(Value::Array(_, items)) => items
-                .iter()
-                .map(|v| match v {
-                    Value::Str(s) => Ok(s.clone()),
-                    _ => Err(DbusError::Malformed("a capability that is not a string")),
-                })
-                .collect(),
-            _ => Err(DbusError::Malformed(
-                "a GetCapabilities reply without its list",
-            )),
-        }
+        strings_of(
+            &reply,
+            "a GetCapabilities reply that is not a list of strings",
+        )
     }
 
     /// Whether the server parses bodies as markup: its capabilities list `body-markup`. Blocks up to 5 s.
@@ -244,12 +244,7 @@ impl Notifications {
         sig: &'static str,
         body: Vec<Value>,
     ) -> Result<Message, DbusError> {
-        let mut m = Message::method_call(PATH, member);
-        m.destination = Some(NAME.to_owned());
-        m.interface = Some(NAME.to_owned());
-        m.signature = Signature::fixed(sig);
-        m.body = body;
-        self.conn.call(m, CALL_TIMEOUT)
+        SERVER.call(&self.conn, member, sig, body)
     }
 }
 

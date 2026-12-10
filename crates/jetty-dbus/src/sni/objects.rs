@@ -15,7 +15,7 @@ use crate::token::{Clock, Pairing};
 use crate::wire::fits_in_a_reply;
 use crate::{
     AppIdentity, DbusError, Message, ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply,
-    Signature, Value, error_name,
+    Signature, Value,
 };
 
 /// A model turned into property values, validated.
@@ -196,10 +196,7 @@ impl ObjectHandler for ItemObject {
                     let _ = item.pairing.token((), token, now);
                     Reply::empty()
                 }
-                _ => Reply::Error(
-                    error_name::INVALID_ARGS.to_owned(),
-                    "expected arguments `s`".to_owned(),
-                ),
+                _ => Reply::invalid_args("s"),
             },
             _ => Reply::unknown_method(msg),
         }

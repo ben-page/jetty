@@ -40,6 +40,7 @@ use self::handshake::{authenticate, connect, handshake_error, hello};
 pub(crate) use self::shared::{Delivery, Sink};
 use self::shared::{Shared, State, Subscription, lock};
 use self::threads::{dispatch_loop, read_loop};
+use crate::proxy::Proxy;
 use crate::rule::BUS_NAME;
 use crate::{
     BusAddress, DbusError, MatchRule, Message, MessageType, ObjectHandler, Signature, Value,
@@ -56,6 +57,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the connection's own bus calls (`AddMatch`, `RemoveMatch`) wait.
 pub(crate) const BUS_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// The bus itself.
+const BUS: Proxy = Proxy {
+    destination: BUS_NAME,
+    path: "/org/freedesktop/DBus",
+    interface: BUS_NAME,
+    timeout: BUS_CALL_TIMEOUT,
+};
 
 /// The user-facing owner: when the last [`Connection`] clone drops, the socket is shut down and the threads end.
 struct Handle {
@@ -357,12 +365,7 @@ impl Connection {
 
 /// A method call to the bus itself.
 pub(crate) fn bus_method(member: &str, body: Vec<Value>) -> Message {
-    let mut msg = Message::method_call("/org/freedesktop/DBus", member);
-    msg.interface = Some(BUS_NAME.to_owned());
-    msg.destination = Some(BUS_NAME.to_owned());
-    msg.signature = body_signature(&body);
-    msg.body = body;
-    msg
+    BUS.message(member, body_signature(&body), body)
 }
 
 /// The signature of `body`, whose values each have a valid one (they are built by this crate).

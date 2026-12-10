@@ -3,6 +3,7 @@
 use crossbeam_channel::{Receiver, TrySendError, bounded};
 
 use crate::conn::{BUS_CALL_TIMEOUT, Delivery, bus_method};
+use crate::proxy::strings_of;
 use crate::rule::owner_rule;
 use crate::{Connection, DbusError, Message, SIGNAL_QUEUE, Value};
 
@@ -91,20 +92,10 @@ pub fn name_has_owner(c: &Connection, name: &str) -> Result<bool, DbusError> {
 /// What [`Connection::call`] returns; [`DbusError::Malformed`] for a reply that is not a list of strings.
 pub fn list_activatable_names(c: &Connection) -> Result<Vec<String>, DbusError> {
     let reply = call(c, "ListActivatableNames", Vec::new())?;
-    match reply.body.first() {
-        Some(Value::Array(_, items)) => items
-            .iter()
-            .map(|v| match v {
-                Value::Str(s) => Ok(s.clone()),
-                _ => Err(DbusError::Malformed(
-                    "an activatable name that is not a string",
-                )),
-            })
-            .collect(),
-        _ => Err(DbusError::Malformed(
-            "a ListActivatableNames reply without its list",
-        )),
-    }
+    strings_of(
+        &reply,
+        "a ListActivatableNames reply that is not a list of strings",
+    )
 }
 
 /// Watches `name`'s owner: each `NameOwnerChanged` for it as `(old owner, new owner)`, `None` for no owner. The

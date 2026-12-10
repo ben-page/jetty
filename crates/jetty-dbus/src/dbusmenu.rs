@@ -327,13 +327,6 @@ fn ids_value(ids: Vec<i32>) -> Value {
     )
 }
 
-fn invalid_args(expected: &str) -> Reply {
-    Reply::Error(
-        error_name::INVALID_ARGS.to_owned(),
-        format!("expected arguments `{expected}`"),
-    )
-}
-
 fn unknown_id(id: i32) -> Reply {
     Reply::Error(
         error_name::INVALID_ARGS.to_owned(),
@@ -415,7 +408,7 @@ impl MenuBar {
                         unknown_id(*id)
                     }
                 }
-                _ => invalid_args("isvu"),
+                _ => Reply::invalid_args("isvu"),
             },
             Some("EventGroup") => self.event_group(body, clicks),
             Some("AboutToShow") => match body {
@@ -423,7 +416,7 @@ impl MenuBar {
                     Reply::Ok(Signature::fixed("b"), vec![Value::Bool(false)])
                 }
                 [Value::I32(id)] => unknown_id(*id),
-                _ => invalid_args("i"),
+                _ => Reply::invalid_args("i"),
             },
             Some("AboutToShowGroup") => match body {
                 [ids] => match id_list(ids) {
@@ -437,9 +430,9 @@ impl MenuBar {
                             vec![ids_value(Vec::new()), ids_value(errors)],
                         )
                     }
-                    None => invalid_args("ai"),
+                    None => Reply::invalid_args("ai"),
                 },
-                _ => invalid_args("ai"),
+                _ => Reply::invalid_args("ai"),
             },
             _ => Reply::unknown_method(msg),
         }
@@ -447,10 +440,10 @@ impl MenuBar {
 
     fn get_layout(&self, body: &[Value]) -> Reply {
         let [Value::I32(parent), Value::I32(depth), names] = body else {
-            return invalid_args("iias");
+            return Reply::invalid_args("iias");
         };
         let Some(wanted) = Wanted::from_names(names) else {
-            return invalid_args("iias");
+            return Reply::invalid_args("iias");
         };
         match self.menu.layout(*parent, *depth, wanted) {
             Some(layout) => Reply::Ok(
@@ -463,10 +456,10 @@ impl MenuBar {
 
     fn get_group_properties(&self, body: &[Value]) -> Reply {
         let [ids, names] = body else {
-            return invalid_args("aias");
+            return Reply::invalid_args("aias");
         };
         let (Some(ids), Some(wanted)) = (id_list(ids), Wanted::from_names(names)) else {
-            return invalid_args("aias");
+            return Reply::invalid_args("aias");
         };
         // An empty list asks for every item. Otherwise each known id is answered once, however often it is
         // listed: at most one entry per menu item.
@@ -491,7 +484,7 @@ impl MenuBar {
 
     fn get_property(&self, body: &[Value]) -> Reply {
         let [Value::I32(id), Value::Str(name)] = body else {
-            return invalid_args("is");
+            return Reply::invalid_args("is");
         };
         let Some(node) = self.menu.node(*id) else {
             return unknown_id(*id);
@@ -528,16 +521,16 @@ impl MenuBar {
 
     fn event_group(&self, body: &[Value], clicks: &mut Vec<u32>) -> Reply {
         let [Value::Array(_, events)] = body else {
-            return invalid_args("a(isvu)");
+            return Reply::invalid_args("a(isvu)");
         };
         let mut errors = Vec::new();
         let mut ignored = 0;
         for event in events {
             let Value::Struct(fields) = event else {
-                return invalid_args("a(isvu)");
+                return Reply::invalid_args("a(isvu)");
             };
             let [Value::I32(id), Value::Str(kind), _, Value::U32(_)] = fields.as_slice() else {
-                return invalid_args("a(isvu)");
+                return Reply::invalid_args("a(isvu)");
             };
             if !self.event(*id, kind, clicks, &mut ignored) {
                 errors.push(*id);

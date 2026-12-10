@@ -8,8 +8,8 @@ use super::*;
 use crate::testing::{FakeBus, FakePeer};
 use crate::token::ManualClock;
 use crate::{
-    AppIdentity, MatchRule, PROPERTIES_INTERFACE, Properties, Reply, error_name, name_has_owner,
-    name_owner_changes, request_name,
+    AppIdentity, MatchRule, Message, PROPERTIES_INTERFACE, Properties, Reply, Signature,
+    error_name, name_has_owner, name_owner_changes, request_name,
 };
 
 const WAIT: Duration = Duration::from_secs(5);

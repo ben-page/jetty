@@ -29,6 +29,7 @@ mod message;
 #[cfg(unix)]
 mod notifications;
 mod object;
+mod proxy;
 mod rule;
 #[cfg(unix)]
 mod sni;
