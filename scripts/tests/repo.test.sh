@@ -165,8 +165,10 @@ PY
   [ -z "$out" ] && ok "$name" || bad "$name" "$out"
 }
 
-# Every variable the gate scripts read from the environment with a default is classified in release-gate.sh's lists (the one home): a
-# seam, a knob, required, or internal with a reason. A new one added to a gate script fails here until it is placed.
+# Every variable the gate scripts read through a ${NAME<op>...} expansion (op: :- - :? ? := = :+ +; NAME upper case) is
+# classified in release-gate.sh's lists (the one home): a seam, a knob, required, or internal with a reason. A new one
+# fails here until it is placed. Not seen: a bare $NAME or ${NAME} (a caller's variable cannot be told from a local
+# by regex), ${!name} indirection, lower-case names, and a read in a script outside the five listed.
 t_every_variable_the_gates_read_is_classified() {
   local name=${FUNCNAME[0]} s="$HERE/scripts" lists read missing="" v dup=""
   lists="$(sed -n '/^# classification:begin/,/^# classification:end/p' "$s/release-gate.sh")"
@@ -179,7 +181,7 @@ t_every_variable_the_gates_read_is_classified() {
   done
   dup="$(printf '%s\n' "${known[@]}" | sort | uniq -d | tr '\n' ' ')"
   read="$(cat "$s/release-gate.sh" "$s/bench-common.sh" "$s/bench-idle-mem.sh" "$s/bench-slice.sh" "$s/perf-latency.sh" \
-    | grep -oE '\$\{[A-Z][A-Z0-9_]*:-' | tr -d '${:-' | sort -u)"
+    | grep -oE '\$\{[A-Z][A-Z0-9_]*(:-|-|:\?|\?|:=|=|:\+|\+)' | sed -E 's/^\$\{([A-Z0-9_]+).*/\1/' | sort -u)"
   for v in $read; do
     printf '%s\n' "${known[@]}" | grep -qx "$v" || missing+=" $v"
   done

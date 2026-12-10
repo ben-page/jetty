@@ -377,6 +377,10 @@ t_knobs_are_recorded_and_named_in_the_summary() {
   setup kc; CASES='scrolling cat' gate
   { [ $rc -eq 0 ] && grep -qx "knob: CASES='scrolling cat'" "$RUN/env.txt" && head -1 "$RUN/summary.txt" | grep -qF "CASES='scrolling cat'"; } \
     || msg+=" [space: rc=$rc env=$(grep -i knob "$RUN/env.txt")]"
+  setup ke; MAX_LOAD=1.0 RELEASE_GATE_LOAD_WAIT=300 gate  # documented defaults, set explicitly: still named
+  { [ $rc -eq 0 ] && grep -qx 'knob: MAX_LOAD=1.0' "$RUN/env.txt" && grep -qx 'knob: RELEASE_GATE_LOAD_WAIT=300' "$RUN/env.txt" \
+    && head -1 "$RUN/summary.txt" | grep -q ' MAX_LOAD=1.0 ' && head -1 "$RUN/summary.txt" | grep -qE ' RELEASE_GATE_LOAD_WAIT=300( |$)'; } \
+    || msg+=" [default: rc=$rc env=$(grep -i knob "$RUN/env.txt") first=$(head -1 "$RUN/summary.txt")]"
   setup kd; BENCH_TAG=x OWNER_PID=1 JROOT=/nonexistent BENCH_HEADLESS=1 BENCH_NO_OUT=1 gate
   { [ $rc -eq 0 ] && ! cat "$STUB_ENV_DIR"/*.env | grep -qE '^(BENCH_TAG|OWNER_PID|JROOT|BENCH_HEADLESS|BENCH_NO_OUT)='; } \
     || msg+=" [internal: rc=$rc]"
