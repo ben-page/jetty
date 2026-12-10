@@ -8,6 +8,9 @@
 //! - Every broadcast signal goes to every client except its sender: match rules are recorded (`AddMatch` and
 //!   `RemoveMatch` are logged and answered) but not applied, so a client's local filter is what tests exercise.
 //! - `RequestName` never queues: a name owned by another client is `Exists`.
+//!
+//! As a real bus does, it answers a call whose recipient disconnects without replying with
+//! `org.freedesktop.DBus.Error.NoReply`, so the caller does not wait for its timeout.
 //! - The uid in SASL is not checked.
 //!
 //! Setup failures (no socket pair, no thread, a failed handshake) panic: they mean the test environment is broken.
@@ -54,6 +57,9 @@ struct BusState {
     next_client: u32,
     /// Names `ListActivatableNames` reports after the bus's own.
     activatable: Vec<String>,
+    /// Calls routed to a client and not yet answered: (caller's unique name, the call's serial) → the recipient's
+    /// unique name.
+    pending: HashMap<(String, u32), String>,
 }
 
 #[derive(Debug)]
@@ -207,7 +213,7 @@ impl BusInner {
     }
 
     /// Logs `msg` and writes it to `to`, or to every client but its sender when `to` is `None`. Returns whether
-    /// a recipient was found.
+    /// a recipient was found. A call that wants a reply is recorded as pending until its reply is routed.
     fn route(&self, msg: &Message, to: Option<&str>) -> bool {
         let writers: Vec<_> = {
             let mut state = lock(&self.state);
@@ -215,15 +221,18 @@ impl BusInner {
             match to {
                 Some(name) => {
                     let unique = if name.starts_with(':') {
-                        Some(name)
+                        Some(name.to_owned())
                     } else {
-                        state.names.get(name).map(String::as_str)
+                        state.names.get(name).cloned()
                     };
-                    unique
+                    let writer = unique
+                        .as_deref()
                         .and_then(|u| state.clients.get(u))
-                        .map(|c| Arc::clone(&c.writer))
-                        .into_iter()
-                        .collect()
+                        .map(|c| Arc::clone(&c.writer));
+                    if let (Some(u), Some(_)) = (&unique, &writer) {
+                        note_pending(&mut state.pending, msg, u);
+                    }
+                    writer.into_iter().collect()
                 }
                 None => state
                     .clients
@@ -302,7 +311,7 @@ impl BusInner {
     }
 
     fn disconnect(&self, name: &str) {
-        let owned: Vec<String> = {
+        let (owned, unanswered): (Vec<String>, Vec<(String, u32)>) = {
             let mut state = lock(&self.state);
             state.clients.remove(name);
             let owned = state
@@ -312,12 +321,30 @@ impl BusInner {
                 .map(|(n, _)| n.clone())
                 .collect();
             state.names.retain(|_, owner| owner != name);
-            owned
+            let unanswered = state
+                .pending
+                .iter()
+                .filter(|((caller, _), callee)| callee.as_str() == name && caller != name)
+                .map(|(key, _)| key.clone())
+                .collect();
+            state
+                .pending
+                .retain(|(caller, _), callee| callee != name && caller != name);
+            (owned, unanswered)
         };
         for n in owned {
             self.owner_changed(&n, name, "");
         }
         self.owner_changed(name, name, "");
+        // dbus-daemon's answer to a call whose recipient left without replying.
+        for (caller, serial) in unanswered {
+            let mut msg = Message::error(serial, "org.freedesktop.DBus.Error.NoReply");
+            msg.signature = Signature::parse("s").expect("a fixed signature");
+            msg.body = vec![Value::Str(
+                "Message recipient disconnected from message bus without replying".to_owned(),
+            )];
+            self.send_from_bus(msg, Some(&caller));
+        }
     }
 
     /// A message from client `sender`: to the bus, to one client, or broadcast.
@@ -439,6 +466,24 @@ impl BusInner {
                 "not on the fake bus",
             ),
         }
+    }
+}
+
+/// Records `msg` routed to the client `to` in `pending` if it is a call that wants a reply, and forgets the call a
+/// reply answers.
+fn note_pending(pending: &mut HashMap<(String, u32), String>, msg: &Message, to: &str) {
+    match msg.kind {
+        MessageType::MethodCall if !msg.no_reply => {
+            if let Some(caller) = &msg.sender {
+                pending.insert((caller.clone(), msg.serial), to.to_owned());
+            }
+        }
+        MessageType::MethodReturn | MessageType::Error => {
+            if let Some(serial) = msg.reply_serial {
+                pending.remove(&(to.to_owned(), serial));
+            }
+        }
+        _ => {}
     }
 }
 

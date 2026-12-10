@@ -482,6 +482,48 @@ fn bus_going_away_fails_pending_calls() {
 }
 
 #[test]
+fn a_call_whose_recipient_leaves_unanswered_fails_with_no_reply() {
+    let bus = FakeBus::new();
+    let peer = bus.peer("org.example.Svc");
+    let (handler, calls) = recording_echo();
+    peer.handle("/svc", handler);
+    let c = bus.connect();
+    let pending = {
+        let c = c.clone();
+        thread::spawn(move || {
+            c.call(
+                call_to("org.example.Svc", "/svc", "org.example.I", "Hold"),
+                WAIT * 4,
+            )
+        })
+    };
+    calls.recv_timeout(WAIT).unwrap();
+    // The recipient leaves without replying: the bus answers for it, as dbus-daemon does.
+    let started = Instant::now();
+    peer.connection().close();
+    let err = pending.join().unwrap().unwrap_err();
+    assert!(
+        matches!(&err, DbusError::Remote { name, .. } if name == "org.freedesktop.DBus.Error.NoReply"),
+        "{err:?}"
+    );
+    assert!(started.elapsed() < WAIT, "failed at once, not by timeout");
+    // An answered call leaves nothing pending: the next one to a new owner works as usual.
+    let next = bus.peer("org.example.Svc");
+    let (handler, _calls) = recording_echo();
+    next.handle("/svc", handler);
+    let reply = c
+        .call(
+            with_str(
+                call_to("org.example.Svc", "/svc", "org.example.I", "Echo"),
+                "hi",
+            ),
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!(first_str(&reply), "hi");
+}
+
+#[test]
 fn name_owner_changes_are_reported() {
     let bus = FakeBus::new();
     let c = bus.connect();
