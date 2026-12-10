@@ -1,9 +1,10 @@
-//! A minimal session-bus D-Bus client for Jetty's tray helper (`jetty-tray`): bus addresses, SASL EXTERNAL
-//! authentication, the D-Bus wire format, and a [`Connection`] that makes calls, receives signals and exports
-//! objects.
+//! A minimal session-bus D-Bus client for Jetty's tray helper (`jetty-tray`) and for the windows' reads of the
+//! desktop's settings: bus addresses, SASL EXTERNAL authentication, the D-Bus wire format, and a [`Connection`]
+//! that makes calls, receives signals and exports objects.
 //!
-//! This crate is used only by the tray helper. It is never a dependency of the server, `jetty-core` or the UI. It
-//! depends on no other Jetty crate and holds no product string: the caller supplies the uid to authenticate as
+//! This crate is used by the tray helper, and by the UI only through `jetty-platform`'s feature `desktop-settings`
+//! (which only `jetty-ui` enables), to read the desktop's settings from the settings portal ([`read_setting`]).
+//! It is never a dependency of the server or `jetty-core` (ADR-0021, amended for #353). It depends on no other Jetty crate and holds no product string: the caller supplies the uid to authenticate as
 //! and the application's identity ([`AppIdentity`]). Each desktop service's bus name, object path and capability
 //! strings are written here once; callers ask through this crate's functions.
 //!
@@ -41,6 +42,8 @@ mod object;
 mod proxy;
 mod rule;
 #[cfg(unix)]
+mod settings;
+#[cfg(unix)]
 mod sni;
 #[cfg(all(unix, feature = "testing"))]
 pub mod testing;
@@ -65,6 +68,8 @@ pub use notifications::{
 };
 pub use object::{ObjectHandler, PROPERTIES_INTERFACE, Properties, Reply, error_name};
 pub use rule::MatchRule;
+#[cfg(unix)]
+pub use settings::read_setting;
 #[cfg(unix)]
 pub use sni::{MAX_PIXMAP_SIZE, StatusNotifier, TrayEvent, TrayModel, tray_host_present};
 pub use value::{Signature, Value};
