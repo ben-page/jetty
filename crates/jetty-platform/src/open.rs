@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::paths::home_dir;
 
@@ -31,12 +32,12 @@ pub trait Desktop: Send + Sync {
     fn spawn_detached(&self, argv: &[String]) -> io::Result<()>;
 
     /// The desktop's default app for `mime` (`xdg-mime query default`), with its desktop file's `Name`; `None`
-    /// when there is none, the tools are missing or `mime` is not a plain `type/subtype`.
+    /// when there is none, the tools are missing or take over 2 s, or `mime` is not a plain `type/subtype`.
     fn default_app(&self, mime: &str) -> Option<DesktopApp>;
 
     /// The desktop's MIME type for the file at `path` (`xdg-mime query filetype`, the path as one argument),
-    /// lowercased; `None` for a path that is not absolute, when the tools are missing or fail, or when the
-    /// answer is not a plain `type/subtype`.
+    /// lowercased; `None` for a path that is not absolute, when the tools are missing, fail or take over
+    /// 2 s, or when the answer is not a plain `type/subtype`.
     fn file_type(&self, path: &Path) -> Option<String>;
 }
 
@@ -84,16 +85,11 @@ impl Desktop for XdgDesktop {
         if !is_plain_mime(mime) {
             return None;
         }
-        let out = Command::new("xdg-mime")
-            .args(["query", "default", mime])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let id = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        let out = bounded_stdout(
+            Command::new("xdg-mime").args(["query", "default", mime]),
+            XDG_MIME_TIMEOUT,
+        )?;
+        let id = String::from_utf8(out).ok()?.trim().to_owned();
         if !is_desktop_id(&id) {
             return None;
         }
@@ -115,18 +111,54 @@ impl Desktop for XdgDesktop {
         if !path.is_absolute() {
             return None;
         }
-        let out = Command::new("xdg-mime")
-            .args(["query", "filetype"])
-            .arg(path)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        filetype_answer(&out.stdout)
+        let out = bounded_stdout(
+            Command::new("xdg-mime")
+                .args(["query", "filetype"])
+                .arg(path),
+            XDG_MIME_TIMEOUT,
+        )?;
+        filetype_answer(&out)
     }
+}
+
+/// How long an `xdg-mime` query may take before it is killed and counts as no answer: a hung one must not
+/// hold up the link worker and every job behind it.
+const XDG_MIME_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `command`'s standard output when it exits successfully within `deadline`; `None` when it cannot start,
+/// fails, or is still running at the deadline (then it is killed and reaped).
+///
+/// The output is read once the child exits: the answers asked for are one short line, far below a pipe's
+/// buffer. A child that writes more blocks on the full pipe and is killed at the deadline.
+fn bounded_stdout(command: &mut Command, deadline: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    /// How often the child is checked on.
+    const POLL: Duration = Duration::from_millis(5);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < deadline => std::thread::sleep(POLL),
+            // Still running at the deadline, or it cannot be waited on: stop it and reap it.
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut out = Vec::new();
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// Spawns `command` with stdio null and reaps it on a named thread so it never lingers as a zombie.
@@ -284,6 +316,40 @@ mod tests {
         for bad in [&b""[..], b"text/plain; charset=x\n", b"\xff/x", b"a/b c"] {
             assert_eq!(filetype_answer(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_slow_command_is_cut_off_at_the_deadline() {
+        let started = Instant::now();
+        assert_eq!(
+            bounded_stdout(Command::new("sleep").arg("5"), XDG_MIME_TIMEOUT),
+            None
+        );
+        assert!(
+            started.elapsed() < XDG_MIME_TIMEOUT + Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_quick_command_answers() {
+        assert_eq!(
+            bounded_stdout(
+                Command::new("printf").arg("text/plain\\n"),
+                XDG_MIME_TIMEOUT
+            )
+            .as_deref(),
+            Some(&b"text/plain\n"[..])
+        );
+        assert_eq!(
+            bounded_stdout(&mut Command::new("false"), XDG_MIME_TIMEOUT),
+            None
+        );
+        assert_eq!(
+            bounded_stdout(&mut Command::new("/nonexistent/jetty-x"), XDG_MIME_TIMEOUT),
+            None
+        );
     }
 
     #[test]

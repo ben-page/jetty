@@ -1,5 +1,5 @@
-//! Whether a text file may go to the desktop opener. A script, a `.desktop` file or an executable is never
-//! handed to it: the opener could run it. An editor may still open one.
+//! Whether a file may go to the desktop opener. A script, a `.desktop` file or an executable is never
+//! handed to it: the opener could run it. An editor may still open a text one.
 
 /// Why a text file is not handed to the desktop opener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +31,7 @@ pub fn desktop_refusal(
     if head.starts_with(b"#!") {
         return Some(DesktopRefusal::Shebang);
     }
-    let desktop_name = file_name
-        .len()
-        .checked_sub(".desktop".len())
-        .and_then(|at| file_name.get(at..))
-        .is_some_and(|end| end.eq_ignore_ascii_case(".desktop"));
+    let desktop_name = desktop_name(file_name);
     let entry_line = head
         .split(|&b| b == b'\n')
         .any(|line| line.trim_ascii() == b"[Desktop Entry]");
@@ -53,6 +49,35 @@ pub fn desktop_refusal(
         }
         _ => None,
     }
+}
+
+/// Why an image, audio or video file named `file_name` may not go to the desktop opener; `None` when it
+/// may. Its bytes were sniffed as media, but the opener goes by the desktop's own type (`filetype`, from
+/// `xdg-mime query filetype`, `None` when unknown), which can follow the name. No execute-bit check: some
+/// file systems (FAT, NTFS) mark every file executable.
+#[must_use]
+pub fn media_desktop_refusal(file_name: &str, filetype: Option<&str>) -> Option<DesktopRefusal> {
+    if desktop_name(file_name) {
+        return Some(DesktopRefusal::DesktopEntry);
+    }
+    let runnable = |t: &str| {
+        ["desktop", "script", "executable", "x-sharedlib"]
+            .iter()
+            .any(|word| t.contains(word))
+    };
+    filetype
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| runnable(t))
+        .map(|_| DesktopRefusal::FileType)
+}
+
+/// Whether `file_name` ends in `.desktop`, in any case.
+fn desktop_name(file_name: &str) -> bool {
+    file_name
+        .len()
+        .checked_sub(".desktop".len())
+        .and_then(|at| file_name.get(at..))
+        .is_some_and(|end| end.eq_ignore_ascii_case(".desktop"))
 }
 
 #[cfg(test)]
@@ -159,5 +184,46 @@ mod tests {
             None,
             "trimmed"
         );
+    }
+
+    #[test]
+    fn a_media_file_may_go_to_the_desktop() {
+        assert_eq!(media_desktop_refusal("a.png", Some("image/png")), None);
+        assert_eq!(media_desktop_refusal("a.ogg", None), None, "no xdg-mime");
+        assert_eq!(
+            media_desktop_refusal("song.mp3", Some("audio/mpeg")),
+            None,
+            "an execute bit is no reason"
+        );
+    }
+
+    #[test]
+    fn a_desktop_name_refuses_media() {
+        for name in ["x.desktop", "X.DESKTOP"] {
+            assert_eq!(
+                media_desktop_refusal(name, Some("image/png")),
+                Some(DesktopRefusal::DesktopEntry),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_runnable_type_refuses_media() {
+        for filetype in [
+            "application/x-desktop",
+            "application/x-shellscript",
+            "text/x-python-script",
+            "application/x-executable",
+            "application/x-pie-executable",
+            "application/x-sharedlib",
+            "Application/X-SharedLib",
+        ] {
+            assert_eq!(
+                media_desktop_refusal("a.png", Some(filetype)),
+                Some(DesktopRefusal::FileType),
+                "{filetype}"
+            );
+        }
     }
 }

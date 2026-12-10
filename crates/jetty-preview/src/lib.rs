@@ -8,7 +8,7 @@ mod local;
 
 use std::path::Path;
 
-pub use desktop::{DesktopRefusal, desktop_refusal};
+pub use desktop::{DesktopRefusal, desktop_refusal, media_desktop_refusal};
 pub use local::LocalFiles;
 
 /// What a path holds.

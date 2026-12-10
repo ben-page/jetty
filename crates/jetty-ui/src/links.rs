@@ -381,15 +381,18 @@ pub(crate) fn open_failure_notice(
     text
 }
 
-/// The notice for a text file the desktop opener is not given (a script, a `.desktop` file or an
-/// executable): "Jetty won't hand {path} to the desktop; set [links] editor to open it", the path
-/// escaped and shortened as the pill shows it.
+/// The notice for a file the desktop opener is not given (a script, a `.desktop` file or an
+/// executable): "Jetty won't hand {path} to the desktop", the path escaped and shortened as the pill
+/// shows it. For a text file (`text`) it adds "; set [links] editor to open it": an editor may.
 #[must_use]
-pub(crate) fn not_for_desktop_notice(path: &str, home: Option<&str>) -> String {
-    let mut text = String::from("Jetty won't hand ");
-    push_shown(&mut text, &shorten_home(path, home));
-    text.push_str(" to the desktop; set [links] editor to open it");
-    text
+pub(crate) fn not_for_desktop_notice(path: &str, text: bool, home: Option<&str>) -> String {
+    let mut notice = String::from("Jetty won't hand ");
+    push_shown(&mut notice, &shorten_home(path, home));
+    notice.push_str(" to the desktop");
+    if text {
+        notice.push_str("; set [links] editor to open it");
+    }
+    notice
 }
 
 /// What opens a file a link names, as the pill says it.

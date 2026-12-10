@@ -1098,3 +1098,80 @@ fn focus_lost_after_a_consumed_press_forgets_it() {
         [(MouseKind::Press, 20, 2, 0), (MouseKind::Release, 20, 2, 0)]
     );
 }
+
+#[test]
+fn a_media_file_the_desktop_could_run_is_not_handed_to_it() {
+    let png = facts(FileKind::Image, "image/png");
+    let refused = |path: &str| Some(format!("Jetty won't hand {path} to the desktop"));
+    let cases: Vec<(&str, &str, Option<&str>)> = vec![
+        ("a .desktop name", "/m/App.DESKTOP", Some("image/png")),
+        ("a desktop type", "/m/a.png", Some("application/x-desktop")),
+        (
+            "a script type",
+            "/m/a.png",
+            Some("application/x-shellscript"),
+        ),
+        (
+            "an executable type",
+            "/m/a.png",
+            Some("application/x-executable"),
+        ),
+        (
+            "a shared library type",
+            "/m/a.png",
+            Some("application/x-sharedlib"),
+        ),
+    ];
+    for (why, path, filetype) in cases {
+        let (mut app, _, desktop) = app_with(&[(path, Some(png.clone()))]);
+        if let Some(t) = filetype {
+            file_type(&desktop, path, t);
+        }
+        hovering(&mut app, file_target(path, None));
+        ctrl_click(&mut app, 5, 2);
+        assert_eq!(opened(&desktop), [], "{why}");
+        assert_eq!(app.notice.map(|(text, _)| text), refused(path), "{why}");
+    }
+}
+
+#[test]
+fn a_png_still_opens_with_the_desktop_even_if_executable() {
+    let png = facts(FileKind::Image, "image/png");
+    let (mut app, files, desktop) = app_with(&[("/mnt/usb/a.png", Some(png))]);
+    // A FAT stick: every file is 0777.
+    files.set_head("/mnt/usb/a.png", 0o100_777, b"\x89PNG\r\n\x1a\n");
+    file_type(&desktop, "/mnt/usb/a.png", "image/png");
+    hovering(&mut app, file_target("/mnt/usb/a.png", None));
+    ctrl_click(&mut app, 5, 2);
+    assert_eq!(
+        opened(&desktop),
+        [DesktopCall::Path("/mnt/usb/a.png".into())]
+    );
+    assert_eq!(app.notice, None);
+}
+
+#[test]
+fn a_tab_for_a_terminal_closed_meanwhile_is_not_launched() {
+    let text = facts(FileKind::Text, "text/plain");
+    let (mut app, _, _) = app_with(&[("/r/src/pty.rs", Some(text))]);
+    app.editor_env.visual = Some("nvim".into());
+    hovering(&mut app, file_target("/r/src/pty.rs", Some(42)));
+    let here = at(&app, 5, 2);
+    app.press_with(here, PointerButton::Primary, Modifiers::CTRL);
+    app.release_with(here, PointerButton::Primary, Modifiers::CTRL);
+    // The worker's answer waits; meanwhile the terminal closes (its workspace no longer shows it).
+    let mut other = one_pane();
+    other.tabs[0].layout.nodes = vec![LayoutNode::Leaf(term(2))];
+    other.tabs[0].focused = term(2);
+    app.inbox.push(ServerMsg::Workspace(other));
+    app.drain();
+    assert!(!app.terms.contains_key(&term(1)), "terminal 1 is gone");
+    app.take_sent();
+    app.flush_worker();
+    assert_eq!(
+        launches(&app.take_sent()),
+        [],
+        "no tab for a closed terminal"
+    );
+    assert_eq!(app.notice, None);
+}

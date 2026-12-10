@@ -207,6 +207,7 @@ fn a_file_is_checked_again_before_it_opens() {
         desktop.calls(),
         [
             DesktopCall::DefaultApp("image/png".into()),
+            DesktopCall::FileType("/a.png".into()),
             DesktopCall::Path("/a.png".into())
         ]
     );

@@ -183,6 +183,12 @@ impl ClientApp {
                         self.ctx.request_repaint();
                     }
                 }
+                // The terminal closed while the worker checked: its folder is gone, so no tab.
+                Reply::Opened {
+                    open: Open::InTab { term, .. },
+                    origin: Origin::Link,
+                    result: Ok(()),
+                } if !self.terms.contains_key(&term) => {}
                 Reply::Opened {
                     open: Open::InTab { argv, term, .. },
                     origin: Origin::Link,
@@ -202,9 +208,9 @@ impl ClientApp {
                 Reply::Opened {
                     open,
                     origin: Origin::Link,
-                    result: Err(OpenFailure::NotForDesktop),
+                    result: Err(OpenFailure::NotForDesktop { text }),
                 } => {
-                    let notice = not_for_desktop_notice(open.target(), self.home.as_deref());
+                    let notice = not_for_desktop_notice(open.target(), text, self.home.as_deref());
                     self.show_notice(notice);
                 }
                 Reply::Opened {

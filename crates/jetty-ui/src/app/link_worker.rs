@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use jetty_platform::{Desktop, DesktopApp};
-use jetty_preview::{FileFacts, FileKind, FileReader, desktop_refusal};
+use jetty_preview::{FileFacts, FileKind, FileReader, desktop_refusal, media_desktop_refusal};
 use jetty_protocol::TerminalId;
 
 /// How long a file's facts are reused: a file written after a check becomes a link this soon.
@@ -84,9 +84,12 @@ impl Open {
 pub(super) enum OpenFailure {
     /// It failed; the error's text.
     Failed(String),
-    /// A text file that is a script, a `.desktop` file or an executable: never handed to the desktop
-    /// opener (an editor may open it).
-    NotForDesktop,
+    /// A file the desktop opener could run (a script, a `.desktop` file, an executable): never handed
+    /// to it. `text`: a text file, which an editor may open instead.
+    NotForDesktop {
+        /// It is a text file.
+        text: bool,
+    },
 }
 
 impl From<io::Error> for OpenFailure {
@@ -99,7 +102,7 @@ impl std::fmt::Display for OpenFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Failed(e) => f.write_str(e),
-            Self::NotForDesktop => f.write_str("Jetty won't hand it to the desktop"),
+            Self::NotForDesktop { .. } => f.write_str("Jetty won't hand it to the desktop"),
         }
     }
 }
@@ -262,8 +265,12 @@ impl WorkerCore {
             )),
             Open::Path { path, kind } => {
                 self.check_again(path, *kind, now)?;
-                if *kind == FileKind::Text {
-                    self.check_for_desktop(path)?;
+                match kind {
+                    FileKind::Text => self.check_for_desktop(path)?,
+                    FileKind::Image | FileKind::Audio | FileKind::Video => {
+                        self.check_media_for_desktop(path)?;
+                    }
+                    FileKind::Folder | FileKind::Other => {}
                 }
                 Ok(self.desktop.open_path(Path::new(path))?)
             }
@@ -292,7 +299,24 @@ impl WorkerCore {
             None => Ok(()),
             Some(why) => {
                 tracing::debug!(?why, "a text file was not handed to the desktop");
-                Err(OpenFailure::NotForDesktop)
+                Err(OpenFailure::NotForDesktop { text: true })
+            }
+        }
+    }
+
+    /// Requires the image, audio or video file `path` to be safe for the desktop opener: no
+    /// `.desktop` name, and no desktop, script, executable or library type by `xdg-mime` when it
+    /// answers ([`media_desktop_refusal`]). No execute-bit check (FAT and NTFS mark every file so).
+    fn check_media_for_desktop(&self, path: &str) -> Result<(), OpenFailure> {
+        let file_type = self.desktop.file_type(Path::new(path));
+        let name = Path::new(path)
+            .file_name()
+            .map_or_else(Default::default, |n| n.to_string_lossy());
+        match media_desktop_refusal(&name, file_type.as_deref()) {
+            None => Ok(()),
+            Some(why) => {
+                tracing::debug!(?why, "a media file was not handed to the desktop");
+                Err(OpenFailure::NotForDesktop { text: false })
             }
         }
     }
