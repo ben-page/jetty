@@ -129,11 +129,13 @@ fn run_guarded(host: Host, rx: &Receiver<Msg>) {
     }
 }
 
-/// Sends one answer to `sink`. A sink that panics loses this send, not the host.
-fn send(sink: &dyn ContextSink, key: ContextKey, ctx: TerminalContext) {
-    if catch_unwind(AssertUnwindSafe(|| sink.context(key, ctx))).is_err() {
+/// Sends one answer to `sink`; `false` if the sink panicked. A sink that panics loses this send, not the host.
+fn send(sink: &dyn ContextSink, key: ContextKey, ctx: TerminalContext) -> bool {
+    let sent = catch_unwind(AssertUnwindSafe(|| sink.context(key, ctx))).is_ok();
+    if !sent {
         error!(?key, "context sink panicked; this answer is lost");
     }
+    sent
 }
 
 /// A request to the host thread.
@@ -417,22 +419,28 @@ impl Host {
                                 continue;
                             }
                             tracked.watch.clear();
-                            tracked.sent_cwd = Some(cwd);
+                            let prev_cwd = tracked.sent_cwd.replace(cwd);
                             let empty = TerminalContext::default();
                             if tracked.sent.as_ref().is_none_or(|sent| *sent == empty) {
                                 continue;
                             }
-                            tracked.sent = Some(empty.clone());
-                            send(&*self.sink, ContextKey::Terminal(t), empty);
+                            let prev = tracked.sent.replace(empty.clone());
+                            // A lost send leaves the record as it was, so the next resolve sends again.
+                            if !send(&*self.sink, ContextKey::Terminal(t), empty) {
+                                tracked.sent = prev;
+                                tracked.sent_cwd = prev_cwd;
+                            }
                             continue;
                         }
                     };
                     tracked.watch.clone_from(&watch);
-                    tracked.sent_cwd = Some(cwd);
+                    let prev_cwd = tracked.sent_cwd.replace(cwd);
                     let changed = tracked.sent.as_ref() != Some(&ctx);
-                    if changed {
-                        tracked.sent = Some(ctx.clone());
-                    }
+                    let prev = if changed {
+                        tracked.sent.replace(ctx.clone())
+                    } else {
+                        None
+                    };
                     for file in &watch {
                         if !self.mtimes.contains_key(file) {
                             self.mtimes.insert(file.clone(), modified(file));
@@ -441,8 +449,10 @@ impl Host {
                     if !watch.is_empty() && self.next_poll.is_none() {
                         self.next_poll = Some(Instant::now() + self.cfg.watch_poll);
                     }
-                    if changed {
-                        send(&*self.sink, ContextKey::Terminal(t), ctx);
+                    // A lost send leaves the record as it was, so the next resolve sends again.
+                    if changed && !send(&*self.sink, ContextKey::Terminal(t), ctx) {
+                        tracked.sent = prev;
+                        tracked.sent_cwd = prev_cwd;
                     }
                 }
             }
@@ -545,6 +555,27 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
     /// How long to watch for a message that must not come.
     const QUIET: Duration = Duration::from_millis(300);
+
+    /// Silences the expected panics' output; puts the previous hook back when dropped, even on a failed assert.
+    type Hook = Box<dyn Fn(&panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+    struct QuietPanics(Option<Hook>);
+
+    impl QuietPanics {
+        fn new() -> Self {
+            let hook = panic::take_hook();
+            panic::set_hook(Box::new(|_| {}));
+            Self(Some(hook))
+        }
+    }
+
+    impl Drop for QuietPanics {
+        fn drop(&mut self) {
+            if let Some(hook) = self.0.take() {
+                panic::set_hook(hook);
+            }
+        }
+    }
 
     fn fact(name: &str) -> ContextFact {
         ContextFact::Git(GitContext {
@@ -1246,13 +1277,12 @@ mod tests {
             ..Setup::default()
         }
         .start();
-        let hook = panic::take_hook();
-        panic::set_hook(Box::new(|_| {})); // keep the expected panic out of the test output
+        let quiet = QuietPanics::new();
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/boom".to_owned());
         assert_eq!(rig.call(), "/f/boom");
         let first = rig.answer();
-        panic::set_hook(hook);
+        drop(quiet);
         assert_eq!(
             first,
             (ContextKey::Terminal(term(1)), TerminalContext::default())
@@ -1365,29 +1395,33 @@ mod tests {
         let rig = Setup {
             folders: vec!["a"],
             panicking_sink: true,
+            cfg: Some(fast_poll()),
             ..Setup::default()
         }
         .start();
-        let hook = panic::take_hook();
-        panic::set_hook(Box::new(|_| {})); // keep the expected panic out of the test output
+        let quiet = QuietPanics::new();
         rig.host
             .locate(ContextKey::Terminal(term(1)), "/f/a".to_owned());
         assert_eq!(rig.call(), "/f/a"); // resolved; its send panics and is lost
+        // The lost send is not recorded as delivered: a refresh sends the same context again.
+        rig.host.refresh(term(1));
+        assert_eq!(rig.call(), "/f/a");
+        assert_eq!(rig.answer(), (ContextKey::Terminal(term(1)), ctx("a")));
         // The host still serves: a probe in the same drain order answers through the sink.
         rig.host.locate(ContextKey::Probe(7), "/f/a".to_owned());
         assert_eq!(rig.call(), "/f/a");
         let second = rig.answer();
-        panic::set_hook(hook);
+        drop(quiet);
         assert_eq!(second, (ContextKey::Probe(7), ctx("a")));
     }
 
     #[test]
     fn drop_returns_at_once_when_the_thread_died_of_a_panic() {
-        // A thread that ends by a panic while holding the completion guard, as the host thread would.
+        // Covers only `ContextHost::drop` on a thread that ended by a panic. The real thread catches its panics
+        // (`run_guarded`) and returns normally, so this does not exercise the spawner's unwind path.
         let (tx, _rx) = unbounded();
         let (finished_tx, finished) = crossbeam_channel::bounded::<()>(0);
-        let hook = panic::take_hook();
-        panic::set_hook(Box::new(|_| {})); // keep the expected panic out of the test output
+        let quiet = QuietPanics::new();
         let handle = thread::spawn(move || {
             let _finished = Finished(finished_tx);
             panic!("the thread dies");
@@ -1396,7 +1430,7 @@ mod tests {
             finished.recv_timeout(WAIT),
             Err(RecvTimeoutError::Disconnected)
         );
-        panic::set_hook(hook);
+        drop(quiet);
         let host = ContextHost {
             tx,
             thread: Some((handle, finished)),
