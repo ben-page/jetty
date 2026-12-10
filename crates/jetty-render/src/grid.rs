@@ -1311,6 +1311,28 @@ mod tests {
     }
 
     #[test]
+    fn the_thin_cursors_keep_a_dim_colour_the_block_replaces() {
+        // Grey 44 on black contrasts by 1.5 opaque, but drawn at the block's 0.6 it shows as
+        // grey 26 and does not.
+        let mut scheme = ColorScheme::default();
+        scheme.background = Rgb(0, 0, 0);
+        scheme.foreground = Rgb(255, 255, 255);
+        scheme.cursor = Rgb(44, 44, 44);
+        let plain = styled("a", Color::Default, Color::Default, 0);
+        assert_near!(
+            rgb_of(&quad_over(plain.clone(), DrawnShape::Block, &scheme)),
+            scheme.foreground
+        );
+        for shape in [DrawnShape::Beam, DrawnShape::Underline] {
+            assert_near!(
+                rgb_of(&quad_over(plain.clone(), shape, &scheme)),
+                scheme.cursor,
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_cursor_follows_the_selection_and_search_tints() {
         let palette = Palette::new(&ColorScheme::default());
         let bg = palette.background;

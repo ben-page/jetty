@@ -260,8 +260,22 @@ mod tests {
         // The foreground fallback is checked as drawn too: the cursor fails, a dim fg that
         // passes opaque fails drawn, so black/white wins (white on black).
         assert_eq!(cursor_color_over(grey(v), grey(v), black, 0.6), white);
-        // Fully faded out (alpha 0) shows only the background: nothing contrasts, the more
-        // contrasting of black and white is returned.
+        // Nothing contrasts (cursor, fg and bg are all white): the more contrasting of black and
+        // white as drawn is returned; black drawn at 0.6 over white is grey 102.
         assert_eq!(cursor_color_over(white, white, white, 0.6), black);
+    }
+
+    #[test]
+    fn the_black_or_white_fallback_is_chosen_by_contrast_as_drawn() {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        // Mid grey 116: opaque, white contrasts a little more than black (white wins ties);
+        // drawn at 0.6, black shows as grey 46 (2.91) and white as 189 (2.76), so black wins.
+        let bg = Rgb(116, 116, 116);
+        assert!(
+            contrast_ratio(white, bg) >= contrast_ratio(black, bg),
+            "opaque picks white"
+        );
+        assert_eq!(cursor_color_over(bg, bg, bg, 1.0), white);
+        assert_eq!(cursor_color_over(bg, bg, bg, 0.6), black);
     }
 }
