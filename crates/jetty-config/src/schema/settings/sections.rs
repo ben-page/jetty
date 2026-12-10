@@ -492,6 +492,35 @@ pub struct OverviewSettings {
 
 impl Check for OverviewSettings {}
 
+/// Which GPU a window asks for when it opens (`[gpu] power_preference`), on a
+/// machine with more than one. The client maps it to the renderer's own
+/// preference; `WGPU_POWER_PREF`, when set to a value the renderer accepts,
+/// overrides it for that launch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum PowerPreference {
+    /// The low-power GPU, usually the integrated one (default).
+    #[default]
+    Low,
+    /// The high-performance GPU, usually the discrete one.
+    High,
+    /// No preference: the renderer's own choice.
+    None,
+}
+
+/// The GPU (`[gpu]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct GpuSettings {
+    /// Which GPU a window asks for. Read when a window opens, so a change
+    /// applies to windows opened after it. Default [`PowerPreference::Low`].
+    pub power_preference: PowerPreference,
+}
+
+impl Check for GpuSettings {}
+
 /// Key binding overrides: action name (`snake_case`) to chord (e.g. `"ctrl+shift+t"`).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(transparent)]
@@ -566,6 +595,8 @@ pub struct Settings {
     pub notifications: NotificationSettings,
     /// The tray icon (`[tray]`).
     pub tray: TraySettings,
+    /// The GPU a window asks for (`[gpu]`).
+    pub gpu: GpuSettings,
 }
 
 impl Default for Settings {
@@ -592,6 +623,7 @@ impl Default for Settings {
             overview: OverviewSettings::default(),
             notifications: NotificationSettings::default(),
             tray: TraySettings::default(),
+            gpu: GpuSettings::default(),
         }
     }
 }
@@ -664,6 +696,7 @@ impl Settings {
             overview,
             notifications,
             tray,
+            gpu,
         } = self;
         let mut out = Vec::new();
         let mut add = |key, ps: Vec<Problem>| out.extend(ps.into_iter().map(|p| (key, p)));
@@ -688,6 +721,7 @@ impl Settings {
         add("overview", overview.problems());
         add("notifications", notifications.problems());
         add("tray", tray.problems());
+        add("gpu", gpu.problems());
         if let Some((pair, ps)) = Pair::ALL.iter().find_map(|r| {
             let ps = r.check(self);
             (!ps.is_empty()).then_some((r, ps))

@@ -26,7 +26,8 @@ pub enum Category {
     Appearance,
     /// What a terminal starts with and keeps.
     Terminal,
-    /// The tab bar, where new terminals open, and the Overview.
+    /// The tab bar, where new terminals open, the Overview, and the GPU a
+    /// window asks for.
     TabsAndWindows,
     /// How windows show workspaces.
     Workspaces,
@@ -77,6 +78,8 @@ pub enum Applies {
     Now,
     /// In terminals started after the change.
     NewTerminals,
+    /// In windows opened after the change.
+    NewWindows,
     /// After Jetty restarts.
     Restart,
 }
@@ -451,6 +454,21 @@ static ENTRIES: &[Entry] = &[
         previews: true,
         read: |s| choice(s.overview.rows),
         write: |s, v| set_choice(&mut s.overview.rows, v),
+    },
+    Entry {
+        key: "gpu.power_preference",
+        category: Category::TabsAndWindows,
+        label: "GPU",
+        hint: Some("Which GPU a window asks for; WGPU_POWER_PREF overrides it for one launch"),
+        kind: Kind::Choice(&[
+            ("low", "Low power"),
+            ("high", "High performance"),
+            ("none", "No preference"),
+        ]),
+        applies: Applies::NewWindows,
+        previews: false,
+        read: |s| choice(s.gpu.power_preference),
+        write: |s, v| set_choice(&mut s.gpu.power_preference, v),
     },
     // Workspaces
     Entry {

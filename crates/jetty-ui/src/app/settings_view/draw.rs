@@ -323,6 +323,7 @@ fn page_note(c: Category) -> Option<&'static str> {
 fn scope_text(a: Applies) -> Option<&'static str> {
     match a {
         Applies::NewTerminals => Some("new terminals"),
+        Applies::NewWindows => Some("new windows"),
         Applies::Restart => Some("after restart"),
         _ => None,
     }

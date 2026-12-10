@@ -488,22 +488,43 @@ fn keys_are_unique_and_found() {
 #[test]
 fn only_restart_free_scopes_today() {
     // No setting needs a restart (spec, Constraints). The doc's Range cell
-    // says which apply only to terminals (or shells) started after a change.
+    // says which apply only to terminals (or shells) started after a change,
+    // and which only to windows opened after one.
     const NEW_TERMINALS: &[&str] = &[
         "applies to terminals started after a change",
         "applies to shells started after a change",
     ];
+    const NEW_WINDOWS: &str = "applies to windows opened after a change";
     let doc = documented(SETTINGS_DOC);
-    let mut new_terminals = 0;
+    let (mut new_terminals, mut new_windows) = (0, 0);
     for e in entries() {
         let range = doc[e.key].range.to_lowercase();
         let want = if NEW_TERMINALS.iter().any(|p| range.contains(p)) {
             new_terminals += 1;
             Applies::NewTerminals
+        } else if range.contains(NEW_WINDOWS) {
+            new_windows += 1;
+            Applies::NewWindows
         } else {
             Applies::Now
         };
         assert_eq!(e.applies, want, "{}: the doc's Range is {range:?}", e.key);
     }
     assert!(new_terminals > 0, "the doc names no new-terminals setting");
+    assert!(new_windows > 0, "the doc names no new-windows setting");
+}
+
+#[test]
+fn the_gpu_power_preference_applies_to_new_windows() {
+    let e = entry("gpu.power_preference").expect("gpu.power_preference has an entry");
+    assert_eq!(e.applies, Applies::NewWindows);
+    assert!(!e.previews, "the adapter is chosen when a window opens");
+    let Kind::Choice(choices) = e.kind else {
+        panic!("gpu.power_preference is a choice");
+    };
+    let values: Vec<_> = choices.iter().map(|(v, _)| *v).collect();
+    assert_eq!(values, ["low", "high", "none"]);
+    assert_eq!(e.read(&Settings::default()), str_value("low"));
+    let hint = e.hint.unwrap_or_default();
+    assert!(hint.contains("WGPU_POWER_PREF"), "{hint}");
 }

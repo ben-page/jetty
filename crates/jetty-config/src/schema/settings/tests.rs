@@ -680,6 +680,8 @@ rows = \"one-line\"
 working = true
 [tray]
 enabled = false
+[gpu]
+power_preference = \"high\"
 ";
     let l = parse_over(text, &Settings::default());
     assert!(l.errors.is_empty(), "{:?}", l.errors);
@@ -708,6 +710,7 @@ enabled = false
         overview,
         notifications,
         tray,
+        gpu,
     } = &l.settings;
     for (key, differs) in [
         ("font", *font != d.font),
@@ -734,6 +737,7 @@ enabled = false
         ("overview", *overview != d.overview),
         ("notifications", *notifications != d.notifications),
         ("tray", *tray != d.tray),
+        ("gpu", *gpu != d.gpu),
     ] {
         assert!(differs, "{key} kept its default");
     }
@@ -898,6 +902,71 @@ fn overview_rows_rejects_others() {
             e => panic!("{text:?}: unexpected {e:?}"),
         }
     }
+}
+
+#[test]
+fn gpu_power_preference_defaults_to_low() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        Settings::default().gpu.power_preference,
+        PowerPreference::Low
+    );
+    let p = write(&dir, "scrollback_lines = 500\n");
+    assert_eq!(
+        load_strict(&p).unwrap().gpu.power_preference,
+        PowerPreference::Low
+    );
+}
+
+#[test]
+fn gpu_power_preference_parses_each_value() {
+    let dir = tempfile::tempdir().unwrap();
+    for (text, want) in [
+        ("low", PowerPreference::Low),
+        ("high", PowerPreference::High),
+        ("none", PowerPreference::None),
+    ] {
+        let p = write(&dir, &format!("[gpu]\npower_preference = \"{text}\"\n"));
+        assert_eq!(
+            load_strict(&p).unwrap().gpu.power_preference,
+            want,
+            "{text}"
+        );
+        assert_eq!(
+            read_back(&dir, "[gpu]\npower_preference", want, |s| s
+                .gpu
+                .power_preference),
+            text
+        );
+    }
+}
+
+#[test]
+fn gpu_power_preference_rejects_others_and_keeps_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in [
+        "[gpu]\npower_preference = \"medium\"\n",
+        "[gpu]\npower_preference = \"High\"\n",
+        "[gpu]\npower_preference = 1\n",
+        "[gpu]\npower = \"low\"\n",
+    ] {
+        let p = write(&dir, text);
+        // The error points at line 2, inside the [gpu] table.
+        match load_strict(&p).unwrap_err() {
+            ConfigError::Parse { line, message, .. } => {
+                assert_eq!(line, 2, "{text:?}: {message}");
+            }
+            e => panic!("{text:?}: unexpected {e:?}"),
+        }
+    }
+    // The bad table costs only itself: it keeps the value in use.
+    let mut base = Settings::default();
+    base.gpu.power_preference = PowerPreference::High;
+    let text = format!("{GOOD_TOP}[gpu]\npower_preference = \"medium\"\n{GOOD_NOTIFY}");
+    let l = parse_over(&text, &base);
+    assert_good_loaded(&l.settings, &text);
+    assert_eq!(l.settings.gpu.power_preference, PowerPreference::High);
+    assert_eq!(costs(&l), [Some("gpu")], "{:?}", l.errors);
 }
 
 #[test]

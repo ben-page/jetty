@@ -20,10 +20,10 @@ pub(crate) use problem::Problem;
 pub(crate) use sections::DEFAULT_EMOJI_FONT;
 pub use sections::{
     ACTIVITY_PANEL_WIDTH_MAX, ACTIVITY_PANEL_WIDTH_MIN, ActivityPanelSettings, CursorSettings,
-    CursorStyle, FontSettings, KeyOverrides, KeyboardSettings, MAX_FONT_FALLBACK_BYTES,
-    MAX_FONT_FALLBACKS, MenuSettings, NewTerminal, OverviewSettings, PanelSide, RowLayout,
-    Settings, ShellIntegrationSettings, StatusSettings, TabPosition, TabSettings, TabStyle,
-    WindowMode, WindowSettings, WorkspaceSettings,
+    CursorStyle, FontSettings, GpuSettings, KeyOverrides, KeyboardSettings,
+    MAX_FONT_FALLBACK_BYTES, MAX_FONT_FALLBACKS, MenuSettings, NewTerminal, OverviewSettings,
+    PanelSide, PowerPreference, RowLayout, Settings, ShellIntegrationSettings, StatusSettings,
+    TabPosition, TabSettings, TabStyle, WindowMode, WindowSettings, WorkspaceSettings,
 };
 pub(crate) use sections::{
     MAX_FONT_SIZE, MAX_OPACITY, MAX_SCROLLBACK, MAX_STATUS_SECS, MIN_FONT_SIZE, MIN_OPACITY,

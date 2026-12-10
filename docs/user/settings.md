@@ -1,8 +1,8 @@
 # Settings
 
 Jetty reads `~/.config/jetty/config.toml` (or `$XDG_CONFIG_HOME/jetty/config.toml`) and reloads it when it changes.
-Every setting follows the file while Jetty runs, with no restart. A few apply only to terminals started after the
-change, and opacity has a limit; each says so below.
+Every setting follows the file while Jetty runs, with no restart. A few apply only to terminals started (or windows
+opened) after the change, and opacity has a limit; each says so below.
 
 Every setting is optional: a missing one takes its default. A missing file means all defaults. A wrong type or an
 out-of-range value is an error that costs only its top-level key: a top-level setting, or a whole table such as
@@ -30,7 +30,8 @@ every window follows. Cancel or Escape puts this window back; with edits made, i
 While it saves, Jetty holds a hidden `.config.toml.jetty-lock` beside the file so that two windows (or a window and the
 tray) saving at once both land; the file stays afterwards and is safe to leave in place.
 
-A dot marks a row you changed. A pill on a row says when it applies: "new terminals" or "after restart".
+A dot marks a row you changed. A pill on a row says when it applies: "new terminals", "new windows" or "after
+restart".
 
 The dialog edits every single-value setting. `[keys]`, `[[profiles]]`, `font.fallbacks` and `shell` stay in the file.
 When the file has errors, a banner at the top of the dialog lists the first ten, then "and N more", until a reload has
@@ -126,6 +127,22 @@ blinking cursor.
 stay opaque. A window opened with opacity 1.0 stays opaque until it is reopened; a window opened below 1.0 follows
 later changes. Below 1.0 needs a compositor that supports transparency. A cell whose explicit background has the same
 color as the scheme's background also turns translucent (a known limit).
+
+## `[gpu]`
+
+| Setting | Default | Range |
+|---|---|---|
+| `power_preference` | `"low"` | `low` (the low-power GPU, usually the integrated one), `high` (the high-performance GPU, usually the discrete one) or `none` (the renderer's own choice); applies to windows opened after a change |
+
+On a machine with more than one GPU, this picks the one a window renders on. Each window chooses when it opens, so an
+open window keeps its GPU. `low` saves power on a laptop. Choose `high` when the monitor is plugged into the discrete
+card, as on many desktops, where drawing on the integrated GPU costs a copy between cards. On a machine with one GPU
+it makes no difference.
+
+The environment variable `WGPU_POWER_PREF` (`low`, `high` or `none`) overrides the setting for the windows of that
+launch, for example `WGPU_POWER_PREF=high jetty`. Any other value is ignored, with a warning in the log, and the
+setting applies. With `JETTY_LOG=info`, each window logs the GPU it got, the preference and where the preference came
+from.
 
 ## `[menus]`
 

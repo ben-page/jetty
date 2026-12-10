@@ -391,6 +391,24 @@ fn a_new_terminals_entry_shows_its_pill() {
 }
 
 #[test]
+fn a_new_windows_entry_shows_its_pill() {
+    let mut app = ClientApp::for_test();
+    assert!(app.open_dialog(dialog_with(Settings::default(), |d| {
+        d.category = Category::TabsAndWindows;
+    })));
+    let out = app.show_dialog(big(), 8, Vec::new());
+    let (_, label) = text(&out, "GPU");
+    let (_, pill) = text(&out, "new windows");
+    assert!(pill.left() > label.right(), "{label:?} {pill:?}");
+    assert!(pill.left() - label.right() < 40.0, "{label:?} {pill:?}");
+    let mid = pill.center().y;
+    assert!(
+        label.top() < mid && mid < label.bottom(),
+        "{label:?} {pill:?}"
+    );
+}
+
+#[test]
 fn a_changed_entry_shows_its_dot() {
     let ligatures = entry("font.ligatures").expect("entry");
     let on = Settings::default().font.ligatures;
