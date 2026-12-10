@@ -133,9 +133,9 @@ impl GridBuffers {
         let inst = cursor_instance(
             at.cursor,
             cpu.cursor_shape(),
-            cols,
-            rows,
+            (cols, rows),
             at.wide,
+            at.under,
             cpu.metrics(),
             cpu.palette(),
         );
@@ -217,7 +217,10 @@ impl GridRenderer {
         let start = Instant::now();
         let mut stats = PrepareStats::default();
         let epoch = shared.cpu.epoch();
-        let Some(plan) = self.frame.plan(grid, epoch, viewport_px) else {
+        let Some(plan) = self
+            .frame
+            .plan(grid, epoch, viewport_px, shared.cpu.palette())
+        else {
             self.count = 0;
             return stats;
         };

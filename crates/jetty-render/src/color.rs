@@ -42,6 +42,50 @@ pub fn mix(a: Rgb, b: Rgb, num: u32, den: u32) -> Rgb {
     Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
+/// The WCAG 2.x relative luminance of `c`, from 0 (black) to 1 (white).
+#[must_use]
+pub fn relative_luminance(c: Rgb) -> f64 {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+/// The WCAG contrast ratio of two colours, from 1 (equal) to 21 (black on white).
+#[must_use]
+pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The least contrast the cursor keeps against the cell under it.
+pub const CURSOR_MIN_CONTRAST: f64 = 1.5;
+
+/// The colour the cursor is drawn in over a cell drawn as `fg` on `bg`: `cursor` while it
+/// contrasts with `bg` by at least [`CURSOR_MIN_CONTRAST`], else `fg` if that does, else black
+/// or white, whichever contrasts more.
+#[must_use]
+pub fn cursor_color_over(cursor: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
+    let ok = |c: Rgb| contrast_ratio(c, bg) >= CURSOR_MIN_CONTRAST;
+    if ok(cursor) {
+        cursor
+    } else if ok(fg) {
+        fg
+    } else {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        if contrast_ratio(white, bg) >= contrast_ratio(black, bg) {
+            white
+        } else {
+            black
+        }
+    }
+}
+
 impl Palette {
     /// Builds a palette from the configured scheme.
     #[must_use]
@@ -125,5 +169,46 @@ mod tests {
         let mut st = Style::default();
         st.flags = flags::INVERSE;
         assert_eq!(p.resolve(&st), (Rgb(1, 2, 3), Rgb(10, 20, 30)));
+    }
+
+    #[test]
+    fn luminance_and_contrast_follow_wcag() {
+        assert_eq!(relative_luminance(Rgb(0, 0, 0)), 0.0);
+        assert!((relative_luminance(Rgb(255, 255, 255)) - 1.0).abs() < 1e-9);
+        assert!((relative_luminance(Rgb(255, 0, 0)) - 0.2126).abs() < 1e-9);
+        assert!((relative_luminance(Rgb(0, 255, 0)) - 0.7152).abs() < 1e-9);
+        assert!((relative_luminance(Rgb(0, 0, 255)) - 0.0722).abs() < 1e-9);
+        // Mid grey 119 (0x77) is the well-known 0.184 luminance.
+        assert!((relative_luminance(Rgb(119, 119, 119)) - 0.184).abs() < 1e-3);
+        let (b, w) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        assert!((contrast_ratio(b, w) - 21.0).abs() < 1e-9);
+        assert_eq!(contrast_ratio(w, b), contrast_ratio(b, w), "symmetric");
+        assert_eq!(contrast_ratio(w, w), 1.0);
+    }
+
+    #[test]
+    fn the_cursor_colour_changes_only_below_one_and_a_half() {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        // Equal to the background: takes the foreground.
+        assert_eq!(cursor_color_over(white, black, white), black);
+        // Contrasts already: kept, whatever the foreground.
+        assert_eq!(cursor_color_over(white, white, black), white);
+        // Foreground fails too: black or white, whichever contrasts more.
+        let grey = Rgb(120, 120, 120);
+        assert_eq!(cursor_color_over(grey, grey, grey), black);
+        let dark = Rgb(20, 20, 20);
+        assert_eq!(cursor_color_over(dark, dark, dark), white);
+        // The threshold itself: 1.5 keeps, just under replaces. Grey 100 over black is
+        // (0.127 + 0.05) / 0.05 = 3.5; find a pair straddling 1.5 on black.
+        let on_black = |v: u8| contrast_ratio(Rgb(v, v, v), black);
+        let v = (0..=255u8)
+            .find(|&v| on_black(v) >= CURSOR_MIN_CONTRAST)
+            .unwrap();
+        assert!(on_black(v - 1) < CURSOR_MIN_CONTRAST);
+        assert_eq!(cursor_color_over(Rgb(v, v, v), white, black), Rgb(v, v, v));
+        assert_eq!(
+            cursor_color_over(Rgb(v - 1, v - 1, v - 1), white, black),
+            white
+        );
     }
 }

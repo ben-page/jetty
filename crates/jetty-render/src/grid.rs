@@ -10,7 +10,7 @@
 
 use crate::atlas::{Atlas, CellMetrics, GlyphInfo};
 use crate::boxdraw::box_segments;
-use crate::color::{Palette, mix};
+use crate::color::{Palette, cursor_color_over, mix};
 use crate::ligature::{JoinedRun, LigaturePlanner, MAX_LIGATURE_RUN, run_text};
 use bytemuck::{Pod, Zeroable};
 use jetty_config::{CursorStyle, Rgb};
@@ -183,13 +183,22 @@ impl RowSearch<'_> {
     }
 }
 
-/// The background of the cell at `col` under the search highlights: the current match tinted
-/// like a selection, the other matches lighter; `bg` elsewhere.
-fn search_bg(bg: Rgb, col: u16, search: &RowSearch<'_>, palette: &Palette) -> Rgb {
+/// A background after the selection and the search highlights: the selection wins, then the
+/// current match, then the other matches (`other` is asked only then).
+fn tinted(
+    bg: Rgb,
+    col: u16,
+    selected: Option<(u16, u16)>,
+    current: Option<(u16, u16)>,
+    other: impl FnOnce() -> bool,
+    palette: &Palette,
+) -> Rgb {
     let inside = |&(a, b): &(u16, u16)| col >= a && col < b;
-    if search.current.as_ref().is_some_and(inside) {
+    if selected.as_ref().is_some_and(inside) {
+        mix(bg, palette.selection, SEL_NUM, SEL_DEN)
+    } else if current.as_ref().is_some_and(inside) {
         mix(bg, palette.search_tint(), SEL_NUM, SEL_DEN)
-    } else if search.others.iter().any(inside) {
+    } else if other() {
         mix(bg, palette.search_tint(), MATCH_NUM, MATCH_DEN)
     } else {
         bg
@@ -205,12 +214,62 @@ fn cell_bg(
     search: Option<&RowSearch<'_>>,
     palette: &Palette,
 ) -> Rgb {
-    if selected.is_some_and(|(a, b)| col >= a && col < b) {
-        mix(bg, palette.selection, SEL_NUM, SEL_DEN)
-    } else if let Some(search) = search {
-        search_bg(bg, col, search, palette)
-    } else {
-        bg
+    let inside = |&(a, b): &(u16, u16)| col >= a && col < b;
+    let current = search.and_then(|s| s.current);
+    let other = || search.is_some_and(|s| s.others.iter().any(inside));
+    tinted(bg, col, selected, current, other, palette)
+}
+
+/// The colours a cell is drawn in: its foreground, and its background after the selection and
+/// the search highlights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CellColours {
+    pub fg: Rgb,
+    pub bg: Rgb,
+}
+
+impl CellColours {
+    /// The colours of an empty cell: the scheme's own.
+    pub(crate) fn plain(palette: &Palette) -> Self {
+        Self {
+            fg: palette.foreground,
+            bg: palette.background,
+        }
+    }
+}
+
+/// The colours drawn under the cursor, from the row already in `grid` (no allocation): the
+/// plain colours while the cursor is hidden or outside the grid. On the spacer half of a wide
+/// character it is the first half's, whose background spans both.
+pub(crate) fn colours_under_cursor(grid: &GridView, palette: &Palette) -> CellColours {
+    let c = grid.cursor;
+    if !c.visible || c.col >= grid.cols || c.row >= grid.rows {
+        return CellColours::plain(palette);
+    }
+    let row = grid.row(c.row);
+    let mut col = usize::from(c.col);
+    if row.get(col).is_some_and(|cell| cell.wide_spacer) {
+        col = col.saturating_sub(1);
+    }
+    let Some(cell) = row.get(col) else {
+        return CellColours::plain(palette);
+    };
+    let col = col as u16;
+    let (fg, bg) = palette.resolve(&cell.style);
+    let selected = grid.selection.and_then(|s| s.cols_on_row(c.row, grid.cols));
+    let current = grid
+        .search_current
+        .and_then(|s| s.cols_on_row(c.row, grid.cols));
+    let other = || {
+        let inside = |m: &SelRange| {
+            m.cols_on_row(c.row, grid.cols)
+                .is_some_and(|(a, b)| col >= a && col < b)
+        };
+        grid.search_matches.iter().any(inside)
+    };
+    CellColours {
+        fg,
+        bg: tinted(bg, col, selected, current, other, palette),
     }
 }
 
@@ -460,13 +519,14 @@ pub(crate) fn cursor_shape_of(style: CursorStyle) -> CursorShape {
 
 /// The cursor quad (zero-size when hidden or outside the grid). A cursor whose shape is
 /// [`CursorShape::Unset`] (the program chose none) is drawn as `default_shape`, the configured
-/// style.
+/// style. `under` is what the cell under it is drawn in: the cursor takes another colour where
+/// its own would not show against `under.bg` ([`cursor_color_over`]).
 pub(crate) fn cursor_instance(
     cursor: CursorView,
     default_shape: CursorShape,
-    grid_cols: u16,
-    grid_rows: u16,
+    (grid_cols, grid_rows): (u16, u16),
     wide: bool,
+    under: CellColours,
     m: &CellMetrics,
     palette: &Palette,
 ) -> Instance {
@@ -475,6 +535,7 @@ pub(crate) fn cursor_instance(
     }
     let (x, y) = (f32::from(cursor.col) * m.w, f32::from(cursor.row) * m.h);
     let w = if wide { m.w * 2.0 } else { m.w };
+    let colour = cursor_color_over(palette.cursor, under.fg, under.bg);
     let shape = match cursor.shape {
         CursorShape::Unset => default_shape,
         shape => shape,
@@ -482,13 +543,13 @@ pub(crate) fn cursor_instance(
     match shape {
         CursorShape::Beam => {
             let t = (m.w / 8.0).round().max(m.line_th);
-            fill(x, y, t, m.h, premul(palette.cursor, 1.0))
+            fill(x, y, t, m.h, premul(colour, 1.0))
         }
         CursorShape::Underline => {
             let t = m.line_th.max(1.0);
-            fill(x, y + m.h - t, w, t, premul(palette.cursor, 1.0))
+            fill(x, y + m.h - t, w, t, premul(colour, 1.0))
         }
-        _ => fill(x, y, w, m.h, premul(palette.cursor, CURSOR_BLOCK_ALPHA)),
+        _ => fill(x, y, w, m.h, premul(colour, CURSOR_BLOCK_ALPHA)),
     }
 }
 
@@ -496,7 +557,9 @@ pub(crate) fn cursor_instance(
 mod tests {
     use super::*;
     use crate::atlas::{TEST_FAMILY, test_atlas};
+    use crate::color::contrast_ratio;
     use crate::ligature::RunShaper;
+    use jetty_config::ColorScheme;
     use jetty_protocol::{Color, Style};
 
     fn metrics() -> CellMetrics {
@@ -523,9 +586,9 @@ mod tests {
         cursor_instance(
             cursor(shape),
             default_shape,
-            10,
-            5,
+            (10, 5),
             false,
+            CellColours::plain(&palette),
             &metrics(),
             &palette,
         )
@@ -869,8 +932,286 @@ mod tests {
         let palette = Palette::new(&jetty_config::ColorScheme::default());
         let mut c = cursor(CursorShape::Unset);
         c.visible = false;
-        let inst = cursor_instance(c, CursorShape::Beam, 10, 5, false, &metrics(), &palette);
+        let under = CellColours::plain(&palette);
+        let inst = cursor_instance(
+            c,
+            CursorShape::Beam,
+            (10, 5),
+            false,
+            under,
+            &metrics(),
+            &palette,
+        );
         assert_eq!(inst, Instance::default());
+    }
+
+    /// A 10 by 5 grid whose cursor (col 2, row 1) is on `cell`, and the quad it draws.
+    fn quad_over(cell: DecodedCell, shape: CursorShape, scheme: &ColorScheme) -> Instance {
+        let mut g = GridView::new(10, 5);
+        g.cells[10 + 2] = cell;
+        g.cursor = cursor(shape);
+        quad_in(&g, shape, scheme)
+    }
+
+    fn quad_in(g: &GridView, shape: CursorShape, scheme: &ColorScheme) -> Instance {
+        let palette = Palette::new(scheme);
+        let wide = g
+            .row(g.cursor.row)
+            .get(2)
+            .is_some_and(|c| c.style.flags & flags::WIDE != 0);
+        cursor_instance(
+            g.cursor,
+            shape,
+            (g.cols, g.rows),
+            wide,
+            colours_under_cursor(g, &palette),
+            &metrics(),
+            &palette,
+        )
+    }
+
+    const SHAPES: [CursorShape; 3] = [
+        CursorShape::Block,
+        CursorShape::Beam,
+        CursorShape::Underline,
+    ];
+
+    /// Two colours within rounding of a premultiplied 0.6 alpha (two per channel).
+    macro_rules! assert_near {
+        ($a:expr, $b:expr) => {
+            assert!(near($a, $b))
+        };
+        ($a:expr, $b:expr, $($arg:tt)+) => {
+            assert!(near($a, $b), $($arg)+)
+        };
+    }
+
+    fn near(a: Rgb, b: Rgb) -> bool {
+        let d = |x: u8, y: u8| x.abs_diff(y) <= 2;
+        d(a.0, b.0) && d(a.1, b.1) && d(a.2, b.2)
+    }
+
+    /// The quad's colour with its premultiplied alpha divided out.
+    fn rgb_of(q: &Instance) -> Rgb {
+        let a = f32::from(q.color[3]) / 255.0;
+        let un = |v: u8| (f32::from(v) / a).round() as u8;
+        Rgb(un(q.color[0]), un(q.color[1]), un(q.color[2]))
+    }
+
+    #[test]
+    fn the_cursor_contrasts_with_an_inverse_blank_cell() {
+        let scheme = ColorScheme::default();
+        assert_eq!(scheme.cursor, scheme.foreground, "the default scheme");
+        let blank = styled(" ", Color::Default, Color::Default, flags::INVERSE);
+        for shape in SHAPES {
+            let q = quad_over(blank.clone(), shape, &scheme);
+            assert_ne!(q.size, [0.0, 0.0], "{shape:?} is drawn");
+            let drawn = rgb_of(&q);
+            // The cell is drawn on the scheme's foreground; the cursor takes its foreground.
+            assert_near!(drawn, scheme.background, "{shape:?}");
+            assert!(contrast_ratio(drawn, scheme.foreground) >= 1.5, "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn the_cursor_keeps_its_colour_where_it_already_contrasts() {
+        let scheme = ColorScheme::default();
+        let plain = styled("a", Color::Default, Color::Default, 0);
+        let on_red = styled("a", Color::Default, Color::Rgb(200, 0, 0), 0);
+        for shape in SHAPES {
+            assert_near!(
+                rgb_of(&quad_over(plain.clone(), shape, &scheme)),
+                scheme.cursor
+            );
+            assert_near!(
+                rgb_of(&quad_over(on_red.clone(), shape, &scheme)),
+                scheme.cursor
+            );
+        }
+    }
+
+    #[test]
+    fn a_cell_whose_foreground_equals_its_background_gets_black_or_white() {
+        let scheme = ColorScheme::default();
+        let same = Color::Rgb(250, 250, 250);
+        let cell = styled("x", same, same, 0);
+        let drawn = rgb_of(&quad_over(cell, CursorShape::Block, &scheme));
+        assert_near!(
+            drawn,
+            Rgb(0, 0, 0),
+            "cursor, foreground and background all fail"
+        );
+        let dark = Color::Rgb(5, 5, 5);
+        let cell = styled("x", dark, dark, 0);
+        assert_near!(
+            rgb_of(&quad_over(cell, CursorShape::Beam, &scheme)),
+            scheme.cursor
+        );
+        // Cursor white on white with the foreground the same white: black.
+        let white = Color::Rgb(255, 255, 255);
+        let cell = styled("x", white, white, 0);
+        assert_near!(
+            rgb_of(&quad_over(cell, CursorShape::Underline, &scheme)),
+            Rgb(0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn a_scheme_whose_cursor_equals_its_background_still_shows_it() {
+        let mut scheme = ColorScheme::default();
+        scheme.cursor = scheme.background;
+        let blank = styled(" ", Color::Default, Color::Default, 0);
+        for shape in SHAPES {
+            let drawn = rgb_of(&quad_over(blank.clone(), shape, &scheme));
+            assert_near!(drawn, scheme.foreground, "{shape:?}");
+        }
+    }
+
+    /// A grey that contrasts with `bg` by 1.5 but not with `tinted`: the cursor colour that a
+    /// tint, and only a tint, takes away.
+    fn grey_the_tint_hides(bg: Rgb, tinted: Rgb) -> Rgb {
+        (0..=255u8)
+            .map(|v| Rgb(v, v, v))
+            .find(|&g| contrast_ratio(g, bg) >= 1.5 && contrast_ratio(g, tinted) < 1.5)
+            .expect("a grey the tint hides")
+    }
+
+    #[test]
+    fn the_cursor_follows_the_selection_and_search_tints() {
+        let palette = Palette::new(&ColorScheme::default());
+        let bg = palette.background;
+        let mut g = GridView::new(10, 5);
+        g.cursor = cursor(CursorShape::Block);
+        let sr = |c0, c1| SelRange {
+            start: (1, c0),
+            end: (1, c1),
+            block: false,
+        };
+        let tint = |t, n, d| mix(bg, t, n, d);
+        let cases = [
+            (tint(palette.selection, SEL_NUM, SEL_DEN), "selection"),
+            (tint(palette.search_tint(), SEL_NUM, SEL_DEN), "current"),
+            (tint(palette.search_tint(), MATCH_NUM, MATCH_DEN), "match"),
+        ];
+        for (tinted, what) in cases {
+            let mut s = ColorScheme::default();
+            s.cursor = grey_the_tint_hides(bg, tinted);
+            g.selection = None;
+            g.search_current = None;
+            g.search_matches.clear();
+            let quad = |g: &GridView| rgb_of(&quad_in(g, CursorShape::Block, &s));
+            assert_near!(quad(&g), s.cursor, "{what}: no tint");
+            match what {
+                "selection" => g.selection = Some(sr(0, 9)),
+                "current" => g.search_current = Some(sr(2, 2)),
+                _ => g.search_matches = vec![sr(0, 4)],
+            }
+            assert_near!(quad(&g), palette.foreground, "{what}: tinted");
+        }
+    }
+
+    #[test]
+    fn the_colours_under_the_cursor_are_the_ones_build_row_draws() {
+        let scheme = ColorScheme::default();
+        let palette = Palette::new(&scheme);
+        let mut g = GridView::new(10, 5);
+        g.cursor = cursor(CursorShape::Block);
+        g.cells[12] = styled("a", Color::Indexed(1), Color::Indexed(4), flags::DIM);
+        g.selection = Some(SelRange {
+            start: (1, 1),
+            end: (1, 3),
+            block: false,
+        });
+        let (fg, bg) = palette.resolve(&g.cells[12].style);
+        let want = CellColours {
+            fg,
+            bg: mix(bg, palette.selection, SEL_NUM, SEL_DEN),
+        };
+        assert_eq!(colours_under_cursor(&g, &palette), want);
+        let mut atlas = test_atlas(TEST_FAMILY);
+        let mut ctx = RowCtx {
+            atlas: &mut atlas,
+            palette: &palette,
+            ligatures: None,
+        };
+        let mut out = RowLayers::default();
+        let sel = g.selection.and_then(|s| s.cols_on_row(1, 10));
+        build_row(&mut ctx, g.row(1), 1, sel, RowSearch::default(), &mut out);
+        assert_eq!(
+            out.bg[2].color,
+            premul(want.bg, 1.0),
+            "the drawn background"
+        );
+        assert_eq!(
+            out.fg[2 * FG_SLOTS_PER_CELL].color,
+            premul(want.fg, 1.0),
+            "the drawn glyph"
+        );
+    }
+
+    #[test]
+    fn on_the_spacer_half_of_a_wide_character_the_cursor_reads_the_first_half() {
+        let scheme = ColorScheme::default();
+        let mut g = GridView::new(10, 5);
+        let mut wide = styled(
+            "\u{4e2d}",
+            Color::Default,
+            Color::Default,
+            flags::INVERSE | flags::WIDE,
+        );
+        wide.wide_spacer = false;
+        let mut spacer = styled("", Color::Default, Color::Default, 0);
+        spacer.wide_spacer = true;
+        g.cells[11] = wide;
+        g.cells[12] = spacer;
+        g.cursor = cursor(CursorShape::Block);
+        let q = quad_in(&g, CursorShape::Block, &scheme);
+        assert_near!(
+            rgb_of(&q),
+            scheme.background,
+            "the first half's inverse colours"
+        );
+    }
+
+    #[test]
+    fn a_hidden_cursor_or_one_outside_the_grid_draws_nothing_and_reads_plain_colours() {
+        let scheme = ColorScheme::default();
+        let palette = Palette::new(&scheme);
+        let mut g = GridView::new(10, 5);
+        g.cells[12] = styled(" ", Color::Default, Color::Default, flags::INVERSE);
+        g.cursor = cursor(CursorShape::Block);
+        g.cursor.visible = false;
+        assert_eq!(
+            quad_in(&g, CursorShape::Block, &scheme),
+            Instance::default()
+        );
+        assert_eq!(
+            colours_under_cursor(&g, &palette),
+            CellColours::plain(&palette)
+        );
+        g.cursor.visible = true;
+        g.cursor.col = 10;
+        assert_eq!(
+            quad_in(&g, CursorShape::Block, &scheme),
+            Instance::default()
+        );
+        assert_eq!(
+            colours_under_cursor(&g, &palette),
+            CellColours::plain(&palette)
+        );
+        g.cursor.col = 2;
+        g.cursor.row = 5;
+        assert_eq!(
+            colours_under_cursor(&g, &palette),
+            CellColours::plain(&palette)
+        );
+        // An inconsistent grid has no cell to read.
+        g.cursor.row = 1;
+        g.cells.clear();
+        assert_eq!(
+            colours_under_cursor(&g, &palette),
+            CellColours::plain(&palette)
+        );
     }
 
     #[test]
@@ -897,18 +1238,22 @@ mod tests {
             others: &others,
         };
         let tint = palette.search_tint();
-        let current = search_bg(bg, 3, &search, &palette);
-        let other = search_bg(bg, 7, &search, &palette);
+        let current = cell_bg(bg, 3, None, Some(&search), &palette);
+        let other = cell_bg(bg, 7, None, Some(&search), &palette);
         assert_eq!(current, mix(bg, tint, 3, 5));
         assert_eq!(other, mix(bg, tint, 1, 3));
         assert_ne!(current, other);
-        assert_eq!(search_bg(bg, 5, &search, &palette), bg, "between matches");
+        assert_eq!(
+            cell_bg(bg, 5, None, Some(&search), &palette),
+            bg,
+            "between matches"
+        );
         // The current match wins where it overlaps another.
         let overlap = RowSearch {
             current: Some((0, 1)),
             others: &others,
         };
-        assert_eq!(search_bg(bg, 0, &overlap, &palette), current);
+        assert_eq!(cell_bg(bg, 0, None, Some(&overlap), &palette), current);
         // The selection is drawn over both, as before.
         let selected = cell_bg(bg, 3, Some((3, 4)), Some(&search), &palette);
         assert_eq!(selected, mix(bg, palette.selection, SEL_NUM, SEL_DEN));

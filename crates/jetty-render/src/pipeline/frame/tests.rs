@@ -4,6 +4,10 @@ use jetty_protocol::flags;
 
 const VP: [f32; 2] = [80.0, 48.0];
 
+fn palette() -> Palette {
+    Palette::new(&jetty_config::ColorScheme::default())
+}
+
 /// What one frame's plan said, copied out of the borrow.
 #[derive(Debug, PartialEq)]
 struct Seen {
@@ -16,7 +20,9 @@ struct Seen {
 
 /// Plans a frame at `epoch` and `viewport_px`, then records it as settled, as `prepare` does.
 fn frame_at(fm: &mut FrameMemory, grid: &mut GridView, epoch: u64, viewport_px: [f32; 2]) -> Seen {
-    let plan = fm.plan(grid, epoch, viewport_px).expect("a drawable grid");
+    let plan = fm
+        .plan(grid, epoch, viewport_px, &palette())
+        .expect("a drawable grid");
     let seen = Seen {
         full: plan.full,
         rows: plan.rows.to_vec(),
@@ -116,7 +122,9 @@ fn a_new_epoch_dimension_or_viewport_rebuilds_all() {
     assert_eq!(seen.rows, [0, 1, 2, 3, 4]);
 
     // A frame whose atlas never settled: the next one rebuilds in full at the same epoch.
-    let plan = fm.plan(&mut g, 1, [81.0, 48.0]).expect("drawable");
+    let plan = fm
+        .plan(&mut g, 1, [81.0, 48.0], &palette())
+        .expect("drawable");
     assert!(!plan.full);
     fm.settle(None);
     let seen = frame_at(&mut fm, &mut g, 1, [81.0, 48.0]);
@@ -215,7 +223,10 @@ fn an_inconsistent_grid_draws_nothing_then_rebuilds_all() {
     let mut fm = drawn(&mut g);
     g.cells.truncate(5);
     g.dirty_rows.push(1);
-    assert!(fm.plan(&mut g, 0, VP).is_none(), "nothing is drawn");
+    assert!(
+        fm.plan(&mut g, 0, VP, &palette()).is_none(),
+        "nothing is drawn"
+    );
     assert_eq!(
         g.dirty_rows,
         [] as [u16; 0],
@@ -232,9 +243,9 @@ fn an_inconsistent_grid_draws_nothing_then_rebuilds_all() {
     // Adversarial: a 0 by 0 grid, and a grid with no columns.
     let mut empty = GridView::new(0, 0);
     let mut fm = FrameMemory::new();
-    assert!(fm.plan(&mut empty, 0, VP).is_none());
+    assert!(fm.plan(&mut empty, 0, VP, &palette()).is_none());
     let mut no_cols = GridView::new(0, 3);
-    assert!(fm.plan(&mut no_cols, 0, VP).is_none());
+    assert!(fm.plan(&mut no_cols, 0, VP, &palette()).is_none());
     assert_eq!(no_cols.dirty_rows, [] as [u16; 0]);
 }
 
@@ -266,4 +277,69 @@ fn the_cursor_is_rewritten_when_it_moves_or_its_cell_turns_wide() {
         frame_at(&mut fm, &mut g, 9, VP).cursor,
         "a full rebuild rewrites it"
     );
+}
+
+#[test]
+fn the_cursor_is_rewritten_when_its_cell_changes_colour() {
+    let mut g = GridView::new(10, 6);
+    g.cursor.col = 3;
+    g.cursor.row = 2;
+    g.cursor.visible = true;
+    let at = 2 * 10 + 3;
+    let mut fm = drawn(&mut g);
+    assert!(!frame(&mut fm, &mut g).cursor, "nothing changed");
+
+    // Inverse video turns on under a cursor that did not move.
+    g.cells[at].style.flags |= flags::INVERSE;
+    g.dirty_rows.push(2);
+    assert!(frame(&mut fm, &mut g).cursor, "inverse video");
+    assert!(!frame(&mut fm, &mut g).cursor, "still");
+
+    // A selection covers it, then lets go, with no dirty row marked by the caller.
+    g.selection = Some(sel((2, 0), (2, 9)));
+    assert!(frame(&mut fm, &mut g).cursor, "selected");
+    assert!(!frame(&mut fm, &mut g).cursor);
+    g.selection = Some(sel((2, 5), (2, 9)));
+    assert!(frame(&mut fm, &mut g).cursor, "deselected");
+
+    // A search match covers it: the current one, then another.
+    g.selection = None;
+    frame(&mut fm, &mut g);
+    g.search_current = Some(sel((2, 3), (2, 3)));
+    assert!(frame(&mut fm, &mut g).cursor, "current match");
+    g.search_current = None;
+    g.search_matches = vec![sel((2, 0), (2, 4))];
+    assert!(frame(&mut fm, &mut g).cursor, "another match");
+    assert!(!frame(&mut fm, &mut g).cursor);
+    g.search_matches = vec![sel((3, 0), (3, 4))];
+    assert!(frame(&mut fm, &mut g).cursor, "the match left the cell");
+
+    // A cell of another colour elsewhere changes nothing for the cursor.
+    g.cells[0].style.flags |= flags::INVERSE;
+    g.dirty_rows.push(0);
+    assert!(!frame(&mut fm, &mut g).cursor, "another cell");
+
+    // The spacer half of a wide character reads the first half.
+    g.cursor.col = 4;
+    g.cells[at].style.flags |= flags::WIDE;
+    g.cells[at + 1].wide_spacer = true;
+    frame(&mut fm, &mut g);
+    g.cells[at].style.flags ^= flags::INVERSE;
+    g.dirty_rows.push(2);
+    assert!(
+        frame(&mut fm, &mut g).cursor,
+        "the first half changed colour"
+    );
+
+    // A hidden cursor, or one outside the grid, is not rewritten for a cell it is not on.
+    g.cursor.visible = false;
+    frame(&mut fm, &mut g);
+    g.cells[at].style.flags ^= flags::INVERSE;
+    g.dirty_rows.push(2);
+    assert!(!frame(&mut fm, &mut g).cursor, "hidden");
+    g.cursor.visible = true;
+    g.cursor.col = 50;
+    frame(&mut fm, &mut g);
+    g.selection = Some(sel((0, 0), (5, 9)));
+    assert!(!frame(&mut fm, &mut g).cursor, "outside the grid");
 }

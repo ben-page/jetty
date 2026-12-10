@@ -1,16 +1,20 @@
 //! What one terminal's renderer remembers between frames, and from it which rows a frame
 //! rebuilds: CPU only, so it is tested without a GPU device.
 
-use crate::grid::{GridView, SLOTS_PER_CELL, SelRange};
+use crate::color::Palette;
+use crate::grid::{CellColours, GridView, SLOTS_PER_CELL, SelRange, colours_under_cursor};
 use jetty_protocol::{CursorView, flags};
 
-/// What the cursor instance is drawn from: the cursor, and whether its cell is wide.
+/// What the cursor instance is drawn from: the cursor, whether its cell is wide, and the
+/// colours that cell is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CursorCell {
     /// Where the cursor is, and how it is drawn.
     pub(crate) cursor: CursorView,
     /// The cell under the cursor is a wide character's first half.
     pub(crate) wide: bool,
+    /// The colours drawn under the cursor, selection and search tints included.
+    pub(crate) under: CellColours,
 }
 
 /// What a [`GridRenderer`](super::GridRenderer) remembers between frames. Every buffer here is
@@ -65,12 +69,14 @@ impl FrameMemory {
     /// Plans the frame that draws `grid` at `epoch` into a `viewport_px` paint rect, drains
     /// `grid.dirty_rows`, and remembers what the plan draws. `None`: the grid is empty or its
     /// cells do not match its size, so nothing is drawn and the next drawable frame rebuilds in
-    /// full. Call [`settle`](Self::settle) once the rows are built.
+    /// full. `palette` resolves the colours under the cursor. Call [`settle`](Self::settle)
+    /// once the rows are built.
     pub(crate) fn plan(
         &mut self,
         grid: &mut GridView,
         epoch: u64,
         viewport_px: [f32; 2],
+        palette: &Palette,
     ) -> Option<FramePlan<'_>> {
         let (cols, rows) = (grid.cols, grid.rows);
         if cols == 0 || rows == 0 || !grid.is_consistent() {
@@ -110,7 +116,7 @@ impl FrameMemory {
         self.mark_search(grid, rows);
         self.rows.sort_unstable();
         self.rows.dedup();
-        let cursor = self.cursor_changed(grid);
+        let cursor = self.cursor_changed(grid, palette);
         Some(FramePlan {
             full,
             rows: &self.rows,
@@ -154,9 +160,9 @@ impl FrameMemory {
         }
     }
 
-    /// The cursor to write when it moved, changed, or its cell's width did; remembered as
-    /// written.
-    fn cursor_changed(&mut self, grid: &GridView) -> Option<CursorCell> {
+    /// The cursor to write when it moved, changed, or its cell's width or colours did;
+    /// remembered as written.
+    fn cursor_changed(&mut self, grid: &GridView, palette: &Palette) -> Option<CursorCell> {
         let c = grid.cursor;
         let wide = c.col < grid.cols
             && c.row < grid.rows
@@ -164,7 +170,12 @@ impl FrameMemory {
                 .row(c.row)
                 .get(usize::from(c.col))
                 .is_some_and(|cell| cell.style.flags & flags::WIDE != 0);
-        let now = CursorCell { cursor: c, wide };
+        let under = colours_under_cursor(grid, palette);
+        let now = CursorCell {
+            cursor: c,
+            wide,
+            under,
+        };
         if self.last_cursor == Some(now) {
             return None;
         }
