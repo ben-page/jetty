@@ -18,14 +18,19 @@ use crate::{MAX_COMMAND_TEXT_CHARS, MAX_OUTPUT_BYTES, MAX_TITLE_CHARS};
 /// dropped, so a monitor that keeps asking cannot hold the host thread.
 const MAX_STEPS: usize = 4096;
 
-/// Cuts the agent-supplied text of `event` to the host's caps, on a character boundary.
+/// Cuts the agent-supplied text of `event` to the host's caps, on a character boundary, and frees
+/// what was cut (`String::truncate` alone keeps the allocation).
 fn cut_event(event: &mut ActivityEvent) {
     match event {
         ActivityEvent::CommandStarted { command, .. } => {
-            truncate_chars(command, MAX_COMMAND_TEXT_CHARS);
+            if truncate_chars(command, MAX_COMMAND_TEXT_CHARS) {
+                command.shrink_to_fit();
+            }
         }
         ActivityEvent::CommandFinished { output, .. } => {
-            truncate_bytes(output, MAX_OUTPUT_BYTES);
+            if truncate_bytes(output, MAX_OUTPUT_BYTES) {
+                output.shrink_to_fit();
+            }
         }
     }
 }
@@ -146,7 +151,9 @@ fn act(out: &mut Out<'_>, agent: &mut Agent, o: AgentOutput, queue: &mut VecDequ
     let terminal = out.terminal;
     match o {
         AgentOutput::Title(mut title) => {
-            truncate_chars(&mut title, MAX_TITLE_CHARS);
+            if truncate_chars(&mut title, MAX_TITLE_CHARS) {
+                title.shrink_to_fit();
+            }
             out.event(AgentEvent::Title { terminal, title });
         }
         AgentOutput::Session(session) => out.event(AgentEvent::Session { terminal, session }),
