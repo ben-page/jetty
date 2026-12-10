@@ -99,9 +99,8 @@ impl NoteWorker {
     }
 
     /// Ends the worker after the calls already queued and waits for it, at most `wait`: a hung server must not
-    /// hold the helper's exit. Whether it ended in time (a thread that did not is left behind, and the process
-    /// exit ends it).
-    pub(super) fn finish(self, wait: Duration) -> bool {
+    /// hold the helper's exit. A thread that does not end in time is left behind, and the process exit ends it.
+    pub(super) fn finish(self, wait: Duration) {
         let Self {
             jobs,
             thread,
@@ -112,12 +111,11 @@ impl NoteWorker {
         // Nothing is ever sent: the wait ends when the thread's loop does, or at the deadline.
         if ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
             tracing::warn!("the notification service did not finish in time; leaving it");
-            return false;
+            return;
         }
         if thread.join().is_err() {
             tracing::warn!("the notification worker panicked");
         }
-        true
     }
 
     /// Queues a notification for `term`; dropped with a warning when the server has fallen behind. Whether it

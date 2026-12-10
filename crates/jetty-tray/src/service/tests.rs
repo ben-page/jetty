@@ -1483,3 +1483,37 @@ fn a_hung_show_does_not_hold_the_exit_past_its_deadline() {
     gate_tx.send(()).unwrap();
     assert_eq!(h.next_note(), NoteCall::Close(1));
 }
+
+#[test]
+fn a_goodbye_from_the_settings_closes_what_is_on_screen_before_returning() {
+    let h = start(Options::default());
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    h.enabled.send((false, false)).unwrap();
+    assert_eq!(h.ended(), Ended::Goodbye);
+    assert_eq!(
+        h.note_calls.try_recv(),
+        Ok(NoteCall::Close(1)),
+        "closed before run returned"
+    );
+}
+
+#[test]
+fn a_goodbye_from_the_settings_waits_for_the_notification_worker() {
+    // The server hangs inside a show: the worker cannot end, so the wait for it runs its whole deadline.
+    let wait = Duration::from_millis(100);
+    let (gate_tx, gate) = unbounded();
+    let h = start(Options {
+        gate: Some(gate),
+        exit_wait: Some(wait),
+        ..Options::default()
+    });
+    prime_then(&h, StatusView::NeedsYou);
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    let sent = Instant::now();
+    h.enabled.send((false, false)).unwrap();
+    assert_eq!(h.ended(), Ended::Goodbye);
+    assert!(sent.elapsed() >= wait, "returned without waiting");
+    gate_tx.send(()).unwrap();
+    assert_eq!(h.next_note(), NoteCall::Close(1));
+}

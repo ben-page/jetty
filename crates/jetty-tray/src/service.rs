@@ -154,6 +154,18 @@ where
         clock: &dyn Fn() -> Instant,
         midnight: &dyn Fn() -> Option<Instant>,
     ) -> Ended {
+        self.run_timed(out, inputs, clock, midnight).0
+    }
+
+    /// As [`TrayService::run`], and also the deadline of the exit wait (the exit wait after the loop ended, so
+    /// that what the caller waits for afterwards can share it).
+    pub fn run_timed(
+        self,
+        out: Sender<ClientMsg>,
+        inputs: Inputs,
+        clock: &dyn Fn() -> Instant,
+        midnight: &dyn Fn() -> Option<Instant>,
+    ) -> (Ended, Instant) {
         let notes = self
             .notifier
             .and_then(|n| started("notification", NoteWorker::start(n)));
@@ -163,7 +175,7 @@ where
         if notes.is_none() && icon.is_none() {
             tracing::info!("neither notifications nor a tray icon: saying goodbye");
             let _ = out.send(ClientMsg::Detach);
-            return Ended::Goodbye;
+            return (Ended::Goodbye, Instant::now() + self.exit_wait);
         }
         let start_notes = self.notifier_starter.map(|s| {
             Box::new(move || {
@@ -201,6 +213,7 @@ where
             generation: 0,
             midnight,
             exit_wait: self.exit_wait,
+            retiring: None,
             start_notes,
             start_icon,
         };
@@ -252,6 +265,8 @@ struct Loop<'a, L, W> {
     midnight: &'a dyn Fn() -> Option<Instant>,
     /// The longest the end of the loop waits for the notification worker.
     exit_wait: Duration,
+    /// The worker the settings retired in the step that ended the loop: [`Loop::serve`] waits for it.
+    retiring: Option<NoteWorker>,
     /// Starts the notification worker (`None`: no starter, enabling live does nothing).
     start_notes: Option<Box<dyn Fn() -> Option<NoteWorker>>>,
     /// Starts the tray worker.
@@ -276,15 +291,19 @@ enum Next {
 
 impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// Runs the loop; unless the bus was lost, it then withdraws the notifications on screen and waits for the
-    /// notification worker, up to `exit_wait`.
-    fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> Ended {
+    /// notification worker, up to `exit_wait`. Returns why it ended and the deadline of that wait.
+    fn serve(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> (Ended, Instant) {
         let ended = self.serve_events(inputs, clock);
-        if ended != Ended::BusLost
-            && let Some(worker) = self.withdraw_notes(clock())
-        {
-            worker.finish(self.exit_wait);
+        let deadline = Instant::now() + self.exit_wait;
+        if ended != Ended::BusLost {
+            let worker = self
+                .withdraw_notes(clock())
+                .or_else(|| self.retiring.take());
+            if let Some(worker) = worker {
+                worker.finish(deadline.saturating_duration_since(Instant::now()));
+            }
         }
-        ended
+        (ended, deadline)
     }
 
     fn serve_events(&mut self, inputs: Inputs, clock: &dyn Fn() -> Instant) -> Ended {

@@ -32,9 +32,10 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
     /// Makes the notification client and the tray icon match `(notifications, tray)`. With neither left, says
     /// goodbye (`Detach`) as at start, so the server restarts the helper only when the file turns one back on.
     pub(super) fn follow(&mut self, (notes, tray): (bool, bool), now: Instant) -> Next {
+        let mut retired = None;
         if !notes && self.notes.is_some() {
-            // The worker ends after the calls already queued; nobody waits for it.
-            drop(self.withdraw_notes(now));
+            // The worker ends after the calls already queued. Nobody waits for it unless the loop ends too.
+            retired = self.withdraw_notes(now);
         } else if notes && self.notes.is_none() {
             self.notes = self.start_notes.as_ref().and_then(|start| start());
         }
@@ -48,6 +49,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
         if self.notes.is_none() && self.icon.is_none() {
             tracing::info!("neither notifications nor a tray icon any more: saying goodbye");
             let _ = self.out.send(ClientMsg::Detach);
+            self.retiring = retired;
             return Next::Stop(Ended::Goodbye);
         }
         Next::Continue

@@ -34,8 +34,9 @@ const CLIENT_PROGRAM: &str = "jetty";
 /// How long after start the desktop services are checked (a panel or notification daemon started with the
 /// session may come up after the helper).
 const CHECK_DELAY: Duration = Duration::from_secs(3);
-/// How long the last messages to the server may take to go out at exit.
-const FLUSH_WAIT: Duration = Duration::from_secs(2);
+/// How long the helper's exit may take once the loop has ended: closing the notifications on screen and sending
+/// the last messages to the server share it.
+const EXIT_BUDGET: Duration = Duration::from_secs(2);
 /// The icon as pixmaps for hosts that cannot find `jetty-symbolic` in the icon theme.
 const ICONS: [(u32, &[u8]); 3] = [
     (
@@ -343,7 +344,7 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Some((notifier, tray)) = starters {
         service = service.with_starters(notifier, tray);
     }
-    let ended = service.run(
+    let (ended, exit_by) = service.with_exit_wait(EXIT_BUDGET).run_timed(
         conn.out,
         Inputs {
             server: conn.incoming,
@@ -357,8 +358,11 @@ fn main() -> anyhow::Result<ExitCode> {
         &Instant::now,
         &next_midnight,
     );
-    // The writer ends once the service's sender is gone; give a last `Detach` the time to go out.
-    let _ = conn.flushed.recv_timeout(FLUSH_WAIT);
+    // The writer ends once the service's sender is gone; give a last `Detach` the time to go out, within what is
+    // left of the exit budget.
+    let _ = conn
+        .flushed
+        .recv_timeout(exit_by.saturating_duration_since(Instant::now()));
     // The reader says why it stopped before `incoming` closes, which is what ended the loop.
     Ok(exit_code(ended, conn.read_end.try_recv().ok()))
 }
