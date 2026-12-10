@@ -6,7 +6,7 @@ use crate::fixtures::{one, term, tid};
 use crate::ports::{ConfigWriter, HintStore, Notifier, Starter, TrayIcon};
 use jetty_protocol::{NotificationView, StatusView, WorkspaceId};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -28,7 +28,22 @@ enum IconCall {
     Dropped,
 }
 
-/// Records calls and numbers notifications 1, 2, … . With a gate, `notify` waits for one message on it first.
+/// The notification clients subscribed to the server's signals ([`Harness::broadcast`]): each one's event sender,
+/// alive while the client is.
+type Subscribers = Arc<Mutex<Vec<Weak<Sender<NotificationEvent>>>>>;
+
+/// Subscribes a client that sends its events on `events`; the client holds the returned handle.
+fn subscribe(
+    subscribers: &Subscribers,
+    events: Sender<NotificationEvent>,
+) -> Arc<Sender<NotificationEvent>> {
+    let events = Arc::new(events);
+    subscribers.lock().unwrap().push(Arc::downgrade(&events));
+    events
+}
+
+/// Records calls and numbers notifications 1, 2, … . With a gate, `notify` waits for one message on it first;
+/// so do `close` with `close_gate` and `body_markup` with `cap_gate`, each after reporting the call.
 struct FakeNotifier {
     calls: Sender<NoteCall>,
     /// The last id given out; a test sets it to make a restarted server number again.
@@ -39,11 +54,18 @@ struct FakeNotifier {
     /// One message per `body_markup` call, sent as the call starts.
     cap_calls: Sender<()>,
     gate: Option<Receiver<()>>,
+    close_gate: Option<Receiver<()>>,
+    cap_gate: Option<Receiver<()>>,
+    /// Its subscription to the server's signals: [`Harness::broadcast`] reaches it while it lives.
+    _events: Arc<Sender<NotificationEvent>>,
 }
 
 impl Notifier for FakeNotifier {
     fn body_markup(&self) -> Result<bool, TrayError> {
         let _ = self.cap_calls.send(());
+        if let Some(g) = &self.cap_gate {
+            let _ = g.recv();
+        }
         self.caps
             .lock()
             .unwrap()
@@ -60,6 +82,9 @@ impl Notifier for FakeNotifier {
 
     fn close(&self, id: u32) -> Result<(), TrayError> {
         self.calls.send(NoteCall::Close(id)).unwrap();
+        if let Some(g) = &self.close_gate {
+            let _ = g.recv();
+        }
         Ok(())
     }
 }
@@ -97,11 +122,20 @@ impl TrayIcon for FakeIcon {
     }
 }
 
-struct FakeLauncher(Sender<(Launch, Option<String>)>);
+/// Records launches. With `park`, each launch then reports itself on the first channel and waits for one message
+/// on the second: the loop is held inside it.
+struct FakeLauncher {
+    launches: Sender<(Launch, Option<String>)>,
+    park: Option<(Sender<()>, Receiver<()>)>,
+}
 
 impl Launcher for FakeLauncher {
     fn launch(&self, what: Launch, token: Option<String>) -> std::io::Result<()> {
-        self.0.send((what, token)).unwrap();
+        self.launches.send((what, token)).unwrap();
+        if let Some((entered, release)) = &self.park {
+            entered.send(()).unwrap();
+            let _ = release.recv();
+        }
         Ok(())
     }
 }
@@ -132,6 +166,15 @@ struct Options {
     /// Whether the notifier renders body markup; `None`: it does not answer.
     caps: Option<bool>,
     gate: Option<Receiver<()>>,
+    /// The first notifier's `close` waits on it.
+    close_gate: Option<Receiver<()>>,
+    /// The first notifier's `body_markup` waits on it.
+    cap_gate: Option<Receiver<()>>,
+    /// The launcher's park ([`FakeLauncher`]).
+    park: Option<(Sender<()>, Receiver<()>)>,
+    /// The first client's events reach the loop through a rendezvous: [`Harness::broadcast`] returns once the
+    /// loop has taken the event, so whatever the test sends next is handled after it.
+    rendezvous: bool,
     settings: NotificationSettings,
     hints: Hints,
     /// How long the service waits for its notification worker at the end (`None`: the default).
@@ -145,6 +188,10 @@ impl Default for Options {
             tray: true,
             caps: None,
             gate: None,
+            close_gate: None,
+            cap_gate: None,
+            park: None,
+            rendezvous: false,
             settings: NotificationSettings::default(),
             hints: Hints::default(),
             exit_wait: None,
@@ -157,7 +204,6 @@ impl Default for Options {
 struct Harness {
     out: Receiver<ClientMsg>,
     server: Option<Sender<ServerMsg>>,
-    notes: Sender<NotificationEvent>,
     tray: Sender<TrayEvent>,
     settings: Sender<NotificationSettings>,
     enabled: Sender<(bool, bool)>,
@@ -180,52 +226,88 @@ struct Harness {
     bus_closed: Option<Sender<()>>,
     /// The hints the service saved, in order.
     saved_hints: Arc<Mutex<Vec<Hints>>>,
+    subscribers: Subscribers,
 }
 
 const MIDNIGHT: Duration = Duration::from_hours(5);
 
-fn start(o: Options) -> Harness {
+/// The notifiers' ends that a test reads.
+struct NoteEnds {
+    calls: Receiver<NoteCall>,
+    cap_calls: Receiver<()>,
+    caps: Arc<Mutex<Option<bool>>>,
+    next_id: Arc<AtomicU32>,
+    subscribers: Subscribers,
+}
+
+/// The first notifier (if `o.notifier`), the starter of later ones, and their ends. Every notifier sends its
+/// events on `events`.
+fn notifiers(
+    o: &mut Options,
+    events: &Sender<NotificationEvent>,
+    starts: &Arc<AtomicUsize>,
+) -> (Option<FakeNotifier>, FakeStarter<FakeNotifier>, NoteEnds) {
+    let (calls_tx, calls) = unbounded();
+    let (cap_tx, cap_calls) = unbounded();
+    let caps = Arc::new(Mutex::new(o.caps));
+    let next_id = Arc::new(AtomicU32::new(0));
+    let subscribers = Subscribers::default();
+    let first = o.notifier.then(|| FakeNotifier {
+        calls: calls_tx.clone(),
+        next: Arc::clone(&next_id),
+        caps: Arc::clone(&caps),
+        cap_calls: cap_tx.clone(),
+        gate: o.gate.take(),
+        close_gate: o.close_gate.take(),
+        cap_gate: o.cap_gate.take(),
+        _events: subscribe(&subscribers, events.clone()),
+    });
+    let (shared_caps, subs, events) = (Arc::clone(&caps), Arc::clone(&subscribers), events.clone());
+    let starter = FakeStarter {
+        make: Box::new(move || FakeNotifier {
+            calls: calls_tx.clone(),
+            next: Arc::new(AtomicU32::new(0)),
+            caps: Arc::clone(&shared_caps),
+            cap_calls: cap_tx.clone(),
+            gate: None,
+            close_gate: None,
+            cap_gate: None,
+            _events: subscribe(&subs, events.clone()),
+        }),
+        starts: Arc::clone(starts),
+    };
+    let ends = NoteEnds {
+        calls,
+        cap_calls,
+        caps,
+        next_id,
+        subscribers,
+    };
+    (first, starter, ends)
+}
+
+fn start(mut o: Options) -> Harness {
     let (out_tx, out) = unbounded();
     let (server_tx, server) = unbounded();
-    let (notes_tx, notes) = unbounded();
+    let (notes_tx, notes) = if o.rendezvous {
+        bounded(0)
+    } else {
+        unbounded()
+    };
     let (tray_tx, tray) = unbounded();
     let (settings_tx, settings) = unbounded();
     let (check_tx, check) = unbounded();
     let (enabled_tx, enabled) = unbounded();
-    let (nc_tx, note_calls) = unbounded();
-    let (cc_tx, cap_calls) = unbounded();
     let (ic_tx, icon_calls) = unbounded();
     let (l_tx, launches) = unbounded();
     let (w_tx, writes) = unbounded();
     let saved_hints = Arc::new(Mutex::new(Vec::new()));
     let t0 = Instant::now();
     let now = Arc::new(Mutex::new(t0));
-    let (caps, nc) = (Arc::new(Mutex::new(o.caps)), nc_tx.clone());
-    let (next_id, shared_caps, cc) = (
-        Arc::new(AtomicU32::new(0)),
-        Arc::clone(&caps),
-        cc_tx.clone(),
-    );
-    let notifier = o.notifier.then(|| FakeNotifier {
-        calls: nc_tx,
-        next: Arc::clone(&next_id),
-        caps: Arc::clone(&caps),
-        cap_calls: cc_tx,
-        gate: o.gate,
-    });
-    let icon = o.tray.then(|| FakeIcon(ic_tx.clone()));
     let note_starts = Arc::new(AtomicUsize::new(0));
     let tray_starts = Arc::new(AtomicUsize::new(0));
-    let note_starter = FakeStarter {
-        make: Box::new(move || FakeNotifier {
-            calls: nc.clone(),
-            next: Arc::new(AtomicU32::new(0)),
-            caps: Arc::clone(&shared_caps),
-            cap_calls: cc.clone(),
-            gate: None,
-        }),
-        starts: Arc::clone(&note_starts),
-    };
+    let (notifier, note_starter, ends) = notifiers(&mut o, &notes_tx, &note_starts);
+    let icon = o.tray.then(|| FakeIcon(ic_tx.clone()));
     let tray_starter = FakeStarter {
         make: Box::new(move || FakeIcon(ic_tx.clone())),
         starts: Arc::clone(&tray_starts),
@@ -233,7 +315,10 @@ fn start(o: Options) -> Harness {
     let service = TrayService::new(
         notifier,
         icon,
-        FakeLauncher(l_tx),
+        FakeLauncher {
+            launches: l_tx,
+            park: o.park,
+        },
         FakeWriter(w_tx),
         o.settings,
         o.hints,
@@ -266,17 +351,16 @@ fn start(o: Options) -> Harness {
     Harness {
         out,
         server: Some(server_tx),
-        notes: notes_tx,
         tray: tray_tx,
         settings: settings_tx,
         enabled: enabled_tx,
         note_starts,
         tray_starts,
         check: check_tx,
-        note_calls,
-        cap_calls,
-        caps,
-        next_id,
+        note_calls: ends.calls,
+        cap_calls: ends.cap_calls,
+        caps: ends.caps,
+        next_id: ends.next_id,
         icon_calls,
         launches,
         writes,
@@ -284,10 +368,25 @@ fn start(o: Options) -> Harness {
         ended,
         bus_closed: Some(bus_tx),
         saved_hints,
+        subscribers: ends.subscribers,
     }
 }
 
 impl Harness {
+    /// The notification server's signal `e` as the bus delivers it: to every notification client still
+    /// subscribed. Panics when no client takes it.
+    fn broadcast(&self, e: &NotificationEvent) {
+        let live: Vec<_> = self
+            .subscribers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let taken = live.iter().filter(|tx| tx.send(e.clone()).is_ok()).count();
+        assert!(taken > 0, "no notification client took {e:?}");
+    }
+
     fn send(&self, m: ServerMsg) {
         self.server.as_ref().unwrap().send(m).unwrap();
     }
@@ -383,12 +482,10 @@ fn click_reveals_with_the_token() {
     prime_then(&h, StatusView::NeedsYou);
     let n = h.next_note();
     assert_eq!(notified(&n).summary, "t1");
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("tok".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("tok".into()),
+    });
     assert_eq!(
         h.next_out(),
         ClientMsg::Reveal {
@@ -408,12 +505,10 @@ fn a_click_that_overtakes_its_id_still_reveals() {
     prime_then(&h, StatusView::NeedsYou);
     // The notification is on its way; its id is not back yet when the click comes.
     h.next_note();
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("early".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("early".into()),
+    });
     gate_tx.send(()).unwrap();
     assert_eq!(
         h.next_out(),
@@ -1139,9 +1234,7 @@ fn in_flight_at_switch_off(after_on: bool) {
     h.view(v.clone());
     assert_eq!(notified(&h.next_note()).summary, "t1");
     // The service knows it: a click on it reveals the terminal.
-    h.notes
-        .send(NotificationEvent::Clicked { id: 1, token: None })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked { id: 1, token: None });
     assert_eq!(
         h.next_out(),
         ClientMsg::Reveal {
@@ -1179,9 +1272,7 @@ fn shows_decided_without_a_client_doom_nothing_later() {
     h.taken(&away, false);
     h.view(one(vec![term(1, StatusView::Done)]));
     assert_eq!(notified(&h.next_note()).summary, "t1");
-    h.notes
-        .send(NotificationEvent::Clicked { id: 1, token: None })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked { id: 1, token: None });
     assert_eq!(
         h.next_out(),
         ClientMsg::Reveal {
@@ -1212,20 +1303,16 @@ fn a_restarted_notification_server_forgets_what_was_on_screen() {
 
     // A click waits for an id (7) the service does not know yet; then the server restarts and numbers again
     // from 7. The service has handled the change once it asks for the capabilities again.
-    h.notes
-        .send(NotificationEvent::Clicked { id: 7, token: None })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked { id: 7, token: None });
     h.next_id.store(6, Ordering::SeqCst);
-    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.broadcast(&NotificationEvent::ServerChanged);
     h.cap_calls.recv_timeout(WAIT).unwrap();
 
     // A click on the old server's id 1 reveals nothing.
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("old".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("old".into()),
+    });
     // Clear All Notifications closes nothing (a pause and a resume order it before what follows).
     h.menu(&v, false, &TrayAction::ClearNotifications, None);
     h.menu(&v, false, &TrayAction::PauseHour, None);
@@ -1245,12 +1332,10 @@ fn a_restarted_notification_server_forgets_what_was_on_screen() {
     again.looking = true;
     h.view(one(vec![again, term(2, StatusView::NeedsYou)]));
     assert_eq!(notified(&h.next_note()).summary, "t2");
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 7,
-            token: Some("new".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 7,
+        token: Some("new".into()),
+    });
     assert_eq!(
         h.next_out(),
         ClientMsg::Reveal {
@@ -1270,15 +1355,13 @@ fn a_restarted_notification_server_is_asked_for_its_capabilities_again() {
     h.view(one(vec![term(1, StatusView::Idle)]));
     // The new server renders no markup.
     *h.caps.lock().unwrap() = Some(false);
-    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.broadcast(&NotificationEvent::ServerChanged);
     h.cap_calls.recv_timeout(WAIT).unwrap();
     // The worker has the answer by the time it shows the first notification. A click on that notification is
     // answered only after the loop has taken the worker's results in order (the answer, then the id).
     h.send(program_note(1, "first"));
     h.next_note();
-    h.notes
-        .send(NotificationEvent::Clicked { id: 1, token: None })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked { id: 1, token: None });
     assert!(matches!(h.next_out(), ClientMsg::Reveal { .. }));
     h.send(program_note(1, "a <b>"));
     assert_eq!(notified(&h.next_note()).body, "a <b>\nw");
@@ -1304,19 +1387,17 @@ fn a_new_server_that_numbers_from_1_again_reveals_only_its_own() {
     assert_eq!(notified(&h.next_note()).summary, "t1"); // id 1, on screen for t1
     // The server restarts and numbers from 1 again.
     h.next_id.store(0, Ordering::SeqCst);
-    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.broadcast(&NotificationEvent::ServerChanged);
     h.cap_calls.recv_timeout(WAIT).unwrap();
     h.view(one(vec![
         term(1, StatusView::NeedsYou),
         term(2, StatusView::NeedsYou),
     ]));
     assert_eq!(notified(&h.next_note()).summary, "t2"); // id 1 again, for t2
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("new".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("new".into()),
+    });
     assert_eq!(
         h.next_out(),
         ClientMsg::Reveal {
@@ -1334,25 +1415,21 @@ fn a_click_buffered_before_the_restart_does_not_replay_into_the_new_id() {
     });
     h.cap_calls.recv_timeout(WAIT).unwrap();
     // Nothing is on screen: a click on id 1 waits for its id.
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("old".into()),
-        })
-        .unwrap();
-    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("old".into()),
+    });
+    h.broadcast(&NotificationEvent::ServerChanged);
     h.cap_calls.recv_timeout(WAIT).unwrap();
     h.view(one(vec![term(1, StatusView::Idle)]));
     let v = one(vec![term(1, StatusView::NeedsYou)]);
     h.view(v.clone());
     h.taken(&v, false);
     assert_eq!(notified(&h.next_note()).summary, "t1"); // the new server's id 1
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("new".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("new".into()),
+    });
     // The first message is the new click's: the buffered one did not replay.
     assert_eq!(
         h.next_out(),
@@ -1383,7 +1460,7 @@ fn a_notification_answered_across_a_server_change_is_not_tracked() {
     h.view(v.clone());
     h.taken(&v, false);
     assert_eq!(notified(&h.next_note()).summary, "t1"); // held inside `notify`
-    h.notes.send(NotificationEvent::ServerChanged).unwrap();
+    h.broadcast(&NotificationEvent::ServerChanged);
     // A view the loop takes after the change (a terminal appears), then the held answer comes: an id of
     // either server.
     let w = one(vec![
@@ -1403,18 +1480,14 @@ fn a_notification_answered_across_a_server_change_is_not_tracked() {
     assert_eq!(notified(&h.next_note()).summary, "t2"); // id 2
     // A click on the held answer's id (1) reveals nothing, and nothing was closed: the first message is the
     // click on t2's own.
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 1,
-            token: Some("stale".into()),
-        })
-        .unwrap();
-    h.notes
-        .send(NotificationEvent::Clicked {
-            id: 2,
-            token: Some("new".into()),
-        })
-        .unwrap();
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 1,
+        token: Some("stale".into()),
+    });
+    h.broadcast(&NotificationEvent::Clicked {
+        id: 2,
+        token: Some("new".into()),
+    });
     assert_eq!(
         h.next_out(),
         ClientMsg::Reveal {
@@ -1532,4 +1605,53 @@ fn a_goodbye_from_the_settings_waits_for_the_notification_worker() {
     assert!(sent.elapsed() >= wait, "returned without waiting");
     gate_tx.send(()).unwrap();
     assert_eq!(h.next_note(), NoteCall::Close(1));
+}
+
+#[test]
+fn a_worker_result_taken_with_a_settings_goodbye_is_still_closed() {
+    // A show's answer and a switch-off are both ready at one `select!`, which picks one at random: in 40 runs
+    // the order that once dropped the answer (8d7e4f0) is missed with probability 2^-40.
+    for _ in 0..40 {
+        answer_and_goodbye_together();
+    }
+}
+
+/// The loop is held in a launch while a show is answered (id 1) and both settings are switched off; when it
+/// goes on, the answer and the switch-off are ready together. The id is closed before the loop returns.
+fn answer_and_goodbye_together() {
+    let (gate_tx, gate) = unbounded();
+    let (entered_tx, entered) = unbounded();
+    let (release_tx, release) = unbounded();
+    let h = start(Options {
+        gate: Some(gate),
+        park: Some((entered_tx, release)),
+        ..Options::default()
+    });
+    two_shows_in_flight(&h);
+    h.send(ServerMsg::OpenWindow {
+        workspace: WorkspaceId::from(1),
+    });
+    entered.recv_timeout(WAIT).unwrap();
+    // t1's show is answered; once t2's has started, t1's answer waits in the loop's channel.
+    gate_tx.send(()).unwrap();
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
+    h.enabled.send((false, false)).unwrap();
+    release_tx.send(()).unwrap();
+    gate_tx.send(()).unwrap();
+    assert_eq!(h.ended(), Ended::Goodbye);
+    let calls: Vec<_> = h.note_calls.try_iter().collect();
+    assert!(calls.contains(&NoteCall::Close(1)), "{calls:?}");
+}
+
+/// Shows for terminals 1 and 2 are decided; returns once t1's is held inside `notify`, t2's queued behind it.
+fn two_shows_in_flight(h: &Harness) {
+    h.view(one(vec![
+        term(1, StatusView::Idle),
+        term(2, StatusView::Idle),
+    ]));
+    h.view(one(vec![
+        term(1, StatusView::NeedsYou),
+        term(2, StatusView::NeedsYou),
+    ]));
+    assert!(matches!(h.next_note(), NoteCall::Notify(_)));
 }

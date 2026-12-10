@@ -279,6 +279,8 @@ enum Event {
     Tray(TrayEvent),
     Check(ServiceCheck),
     Done(NoteDone),
+    /// `([notifications] enabled, [tray] enabled)` changed.
+    Enabled((bool, bool)),
 }
 
 /// Whether the loop goes on.
@@ -348,11 +350,7 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 },
                 recv(enabled) -> e => {
                     let Ok(e) = e else { enabled = never(); continue; };
-                    if let Next::Stop(why) = self.follow(e, clock()) {
-                        return why;
-                    }
-                    done = self.notes.as_ref().map_or_else(never, |w| w.done.clone());
-                    continue;
+                    Event::Enabled(e)
                 },
                 recv(settings) -> s => {
                     match s {
@@ -371,8 +369,13 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
                 self.settings = s;
             }
             // So does a pending enable change: a notifier the user just turned on exists before the event that
-            // needs it. Only the last value counts.
-            if let Some(e) = enabled.try_iter().last() {
+            // needs it. Only the last value counts. An enable change is never handled before the check above: a
+            // goodbye it says must not beat a lost bus.
+            let taken = match event.take_if(|v| matches!(v, Event::Enabled(_))) {
+                Some(Event::Enabled(e)) => Some(e),
+                _ => None,
+            };
+            if let Some(e) = enabled.try_iter().last().or(taken) {
                 // A worker result this iteration already took from its channel is applied before the change: it
                 // is nowhere else once the loop stops, and the withdrawal below closes what it reports.
                 if let Some(Event::Done(d)) = event.take_if(|v| matches!(v, Event::Done(_))) {
@@ -417,6 +420,8 @@ impl<L: Launcher, W: ConfigWriter> Loop<'_, L, W> {
             Event::Tray(TrayEvent::Menu { id, token }) => self.menu(id, token, now),
             Event::Check(c) => self.desktop_services(c),
             Event::Done(d) => self.worker_done(d, now),
+            // Taken out of the event before it is handled (`serve_events`).
+            Event::Enabled(_) => {}
         }
         Next::Continue
     }
