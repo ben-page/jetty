@@ -9,7 +9,7 @@ use crate::spec::SpecCase;
 
 pub use ratchet::{
     KNOWN_FAILURES_FILE, KnownFailure, NOT_ENGINE_FILE, audit, load_known_failures,
-    load_not_engine, uncovered_in, uncovered_v1,
+    load_not_engine, require_exact, uncovered_in, uncovered_v1,
 };
 
 /// An engine a case runs on. The runner, the measurements and the ratchet know engines only by this.

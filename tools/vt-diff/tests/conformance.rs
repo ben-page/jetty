@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use vt_diff::conformance::{
     EngineUnderTest, KNOWN_FAILURES_FILE, NOT_ENGINE_FILE, audit, load_known_failures,
-    load_not_engine, run, uncovered_v1,
+    load_not_engine, require_exact, run, uncovered_v1,
 };
 use vt_diff::engine::JettyVtUnderTest;
 use vt_diff::inventory::{INVENTORY, Tier, parse};
@@ -56,7 +56,8 @@ fn failures_match_known_failures() -> anyhow::Result<()> {
     let known = load_known_failures(&text)?;
     let engines: Vec<Box<dyn EngineUnderTest>> = vec![Box::new(JettyVtUnderTest)];
     let names: Vec<&str> = engines.iter().map(|e| e.name()).collect();
-    let problems = audit(&known, &run(&cases, &engines), &names);
+    let mut problems = require_exact(&known);
+    problems.extend(audit(&known, &run(&cases, &engines), &names));
     assert!(
         problems.is_empty(),
         "{} problem(s):\n  {}",

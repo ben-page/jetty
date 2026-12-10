@@ -135,6 +135,18 @@ pub fn audit(known: &[KnownFailure], results: &[CaseResult], engines: &[&str]) -
     problems
 }
 
+/// The entries of `known` that do not list their `mismatches`, one line each. A list that must stay exact
+/// (vt-diff's own) fails on any such entry, since it would excuse the whole case and hide a later
+/// mismatch; `tools/vt-reference`'s foreign list does not call this and keeps the coarse rule.
+#[must_use]
+pub fn require_exact(known: &[KnownFailure]) -> Vec<String> {
+    known
+        .iter()
+        .filter(|f| f.mismatches.is_none())
+        .map(|f| format!("{} {}: no mismatches listed", f.engine, f.case))
+        .collect()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NotEngineRow {
@@ -364,5 +376,20 @@ reason = "does something else"
         let doc =
             "[[failure]]\nengine = \"rio\"\ncase = \"c\"\nreason = \"r\"\nmismatches = [\"m1\"]\n";
         assert_eq!(load_known_failures(doc).unwrap(), [exact(&["m1"])]);
+    }
+
+    #[test]
+    fn an_exact_list_rejects_an_entry_without_mismatches() {
+        let listed = KnownFailure {
+            mismatches: Some(vec!["m1".to_owned()]),
+            ..known("jetty-vt", "a", "r")
+        };
+        let bare = known("jetty-vt", "b", "r");
+        assert_eq!(
+            require_exact(&[listed.clone(), bare]),
+            ["jetty-vt b: no mismatches listed"]
+        );
+        let none: Vec<String> = Vec::new();
+        assert_eq!(require_exact(&[listed]), none);
     }
 }

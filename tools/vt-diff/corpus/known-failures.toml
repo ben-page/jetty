@@ -1,9 +1,10 @@
 # The conformance cases jetty-vt is known to fail (tests/conformance.rs keeps this list exact: a failure it does not
-# name, or an entry whose case now passes, fails the gate). None today. The reference engines' known failures are in
+# name, an entry whose case now passes, an entry without `mismatches`, a mismatch an entry does not list, or a listed
+# one that no longer occurs, fails the gate). None today. The reference engines' known failures are in
 # tools/vt-reference/known-failures.toml.
 #
 # [[failure]]
 # engine = "jetty-vt"
 # case   = "<case name>"
 # reason = "<one line: what the engine does instead>"
-# mismatches = ["<each mismatch line as the runner prints it>"]   # exact: another mismatch, or one gone, fails the gate
+# mismatches = ["<each mismatch line as the runner prints it>"]   # required here
