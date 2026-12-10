@@ -187,6 +187,7 @@ const fn ground_and_escape(t: &mut Table) {
     set(t, S::EscapeIntermediate, (0x00, 0x1F), A::Execute,     S::EscapeIntermediate);
     set(t, S::EscapeIntermediate, (0x20, 0x2F), A::Collect,     S::EscapeIntermediate);
     set(t, S::EscapeIntermediate, (0x30, 0x7E), A::EscDispatch, S::Ground);
+    set(t, S::EscapeIntermediate, (0x80, 0xFF), A::Utf8,        S::Ground);
 }
 
 /// The states of a CSI or DCS header and what its final byte does.
@@ -197,6 +198,9 @@ struct Header {
     intermediate: State,
     ignore: State,
     dispatch: (Action, State),
+    /// What a byte at or above 0x80 does: a CSI abandons the sequence and the byte is text; a DCS header goes to
+    /// `dcs_ignore`, which swallows the string up to its ST.
+    non_ascii: (Action, State),
 }
 
 impl Header {
@@ -206,6 +210,7 @@ impl Header {
         intermediate: State::CsiIntermediate,
         ignore: State::CsiIgnore,
         dispatch: (Action::CsiDispatch, State::Ground),
+        non_ascii: (Action::Utf8, State::Ground),
     };
     const DCS: Self = Self {
         entry: State::DcsEntry,
@@ -213,16 +218,18 @@ impl Header {
         intermediate: State::DcsIntermediate,
         ignore: State::DcsIgnore,
         dispatch: (Action::Hook, State::DcsPassthrough),
+        non_ascii: (Action::Ignore, State::DcsIgnore),
     };
 }
 
 /// CSI and DCS headers read parameters the same way. A parameter byte after an intermediate, or a marker after a
-/// parameter, sends the sequence to its ignore state, which swallows it up to the final byte.
+/// parameter, sends the sequence to its ignore state, which swallows it up to the final byte. A byte at or above 0x80
+/// ends the header as `non_ascii` says.
 #[rustfmt::skip]
 const fn header(t: &mut Table, h: Header) {
     use Action as A;
 
-    let Header { entry, param, intermediate, ignore, dispatch: (fin, after) } = h;
+    let Header { entry, param, intermediate, ignore, dispatch: (fin, after), non_ascii: (text, abandon) } = h;
 
     set(t, entry, (0x00, 0x1F), A::Execute,      entry);
     set(t, entry, (0x20, 0x2F), A::Collect,      intermediate);
@@ -244,9 +251,14 @@ const fn header(t: &mut Table, h: Header) {
     set(t, intermediate, (0x20, 0x2F), A::Collect, intermediate);
     set(t, intermediate, (0x30, 0x3F), A::Ignore,  ignore);
     set(t, intermediate, (0x40, 0x7E), fin,        after);
+
+    set(t, entry,        (0x80, 0xFF), text, abandon);
+    set(t, param,        (0x80, 0xFF), text, abandon);
+    set(t, intermediate, (0x80, 0xFF), text, abandon);
 }
 
-/// An ignored CSI still runs C0 controls and ends at its final byte; an ignored DCS runs to its ST.
+/// An ignored CSI still runs C0 controls and ends at its final byte, or, like a CSI header, at a byte at or above
+/// 0x80, which is text; an ignored DCS runs to its ST.
 #[rustfmt::skip]
 const fn csi_ignore(t: &mut Table) {
     use Action as A;
@@ -254,6 +266,7 @@ const fn csi_ignore(t: &mut Table) {
 
     set(t, S::CsiIgnore, (0x00, 0x1F), A::Execute, S::CsiIgnore);
     set(t, S::CsiIgnore, (0x40, 0x7E), A::Ignore,  S::Ground);
+    set(t, S::CsiIgnore, (0x80, 0xFF), A::Utf8,    S::Ground);
 }
 
 #[rustfmt::skip]

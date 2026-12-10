@@ -322,6 +322,11 @@ reason = "ignores mode 1048: nothing is saved, so the restore does not move the 
 
 [[failure]]
 engine = "alacritty"
+case = "non_ascii_in_an_escape_intermediate_or_csi_header_abandons_it"
+reason = "ignores the bytes of U+0101 inside the CSI and the ESC ( sequence, so CSI 1 m and ESC ( c dispatch and the row reads \"ab\""
+
+[[failure]]
+engine = "alacritty"
 case = "osc_title_keeps_every_semicolon"
 reason = "cuts the title after the 16th parameter: it ends at \"o\""
 
@@ -699,6 +704,11 @@ reason = "stores LNM but LF ignores it: LF keeps the column, so cd starts at col
 engine = "rio"
 case = "mode_1048_saves_and_restores_the_cursor"
 reason = "ignores mode 1048: nothing is saved, so the restore does not move the cursor and X lands at (2, 4)"
+
+[[failure]]
+engine = "rio"
+case = "non_ascii_in_an_escape_intermediate_or_csi_header_abandons_it"
+reason = "ignores the bytes of U+0101 inside the CSI and the ESC ( sequence, so CSI 1 m and ESC ( c dispatch and the row reads \"ab\""
 
 [[failure]]
 engine = "rio"

@@ -101,9 +101,15 @@ The table follows Paul Williams' DEC parser (`vt100.net/emu/dec_ansi_parser`). I
   next ASCII byte then becomes the ESC final.
 - **C0 controls run in the DCS header states** (`DcsEntry`, `DcsParam`, `DcsIntermediate`), as in the CSI header
   states; the Williams table ignores them there.
-- **Bytes `0x80`-`0xFF` are ignored in `EscapeIntermediate`, CSI and DCS headers**, not decoded as text: a
-  multi-byte character inside a header is dropped, and the final byte after it dispatches. Unlike `Escape`, these
-  states do not abort to Ground; #313 covers `EscapeIntermediate`.
+- **A byte at or above `0x80` in `EscapeIntermediate` or a CSI header** (`CsiEntry`, `CsiParam`,
+  `CsiIntermediate`, `CsiIgnore`) abandons the sequence as in `Escape`: nothing is dispatched and the byte is decoded
+  as text, so `ESC [ 1 é m` prints `é` and `m`. The Williams table reads GR codes as their GL counterparts (so does
+  xterm for U+00A0-U+00FF), but in a UTF-8 stream such a byte starts or continues a character; xterm, which decodes
+  first, abandons the sequence on a character above U+00FF and drops it.
+- **A byte at or above `0x80` in a DCS header** (`DcsEntry`, `DcsParam`, `DcsIntermediate`) sends the string to
+  `DcsIgnore`: nothing is hooked and the string is consumed to its ST. A DCS ends at ST, not at its final byte, so
+  decoding the rest as text would print its data (sixel, tmux); xterm likewise reads the header as part of the string
+  and keeps it to ST.
 - **A third intermediate** makes the sequence ignored: `Intermediates` keeps two; once a third arrives the final
   byte dispatches nothing for ESC and CSI, and a DCS goes to `dcs_ignore`.
 - **BEL inside DCS passthrough** is both put and executed, as in xterm: the consumer sees the byte and the bell

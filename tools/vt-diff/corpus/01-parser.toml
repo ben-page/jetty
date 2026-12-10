@@ -269,3 +269,37 @@ sources = [
 [case.expect]
 screen = ["éabc"]
 cursor = [0, 4]
+
+[[case]]
+name = "non_ascii_in_an_escape_intermediate_or_csi_header_abandons_it"
+covers = ["Parser state machine"]
+size = [10, 1]
+steps = [ { bytes = '\e[1\xc4\x81mab\e(\xc4\x81c' } ]
+principle = 3
+sources = [
+  "xterm charproc.c, doparsing() (line 3271): 'if (c > 255) { ... if (sp->parsestate == sp->groundtable) { ... } else if (sp->parsestate == sos_table) { ... } else { sp->nextstate = CASE_GROUND_STATE; }', so a decoded character above U+00FF (here U+0101) inside an escape or control sequence leaves it",
+  "xterm charproc.c, case CASE_GROUND_STATE (line 3660): 'TRACE((\"CASE_GROUND_STATE - exit ignore mode\\n\")); ResetState(sp);', so the sequence is abandoned with no dispatch (xterm then drops the character; Jetty decodes it, as for Escape in #228)",
+  "Jetty issue #228 (github.com/ben-page/jetty/issues/228), ruling: \"a byte at or above 0x80 in Escape aborts to Ground and is decoded.\"",
+  "The Unicode Standard 3.9.6 (https://www.unicode.org/versions/latest/core-spec/chapter-3/): the two bytes C4 81 are one well-formed character, U+0101, and the text after it is read normally",
+  "vt100.net/emu/dec_ansi_parser, on GR codes: \"In all states, these codes are treated identically to GL codes 20-7F.\"; in a UTF-8 stream a byte at or above 0x80 is part of a character, not a GR code, so Jetty does not read it as a final byte (xterm does for U+00A0-U+00FF: VTPrsTbl.c, csi_table (line 771, under the 'egrave eacute' comment row at 769) gives 'eacute' 'CASE_MC', the entry of 'i')",
+]
+[case.expect]
+screen = ["āmabāc"]
+cursor = [0, 6]
+
+[[case]]
+name = "non_ascii_in_a_dcs_header_consumes_the_string_to_st"
+covers = ["Parser state machine", "`DCS = 1 s` · `DCS = 2 s`"]
+size = [10, 1]
+steps = [ { bytes = '\eP=1\xc4\x81s\e\\ab' } ]
+principle = 1
+sources = [
+  "xterm charproc.c, case CASE_DCS (line 5406): 'BeginString2(ANSI_DCS);', and BeginString2 (line 2267) sets 'sp->parsestate = sos_table;' (line 2271), so xterm reads the DCS header as part of the string",
+  "xterm charproc.c, doparsing() (line 3443), in sos_table: 'We cannot display codes above 255, but let's try to accommodate the application a little by not aborting the string.'",
+  "xterm charproc.c, case CASE_ST (line 5368): 'do_dcs(xw, sp->string_area, sp->string_used);', so the string, header included, is consumed to ST and handed to do_dcs, never printed",
+  "iTerm2 synchronized updates spec (https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec), Control Sequence: \"`ESC P = 1 s ESC \\`\"; a header with U+0101 before the s is not that sequence, so no update begins",
+]
+[case.expect]
+screen = ["ab"]
+cursor = [0, 2]
+modes = { reset = ["?2026"] }

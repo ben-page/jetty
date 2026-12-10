@@ -320,7 +320,7 @@ fn utf8_inside_osc_is_data() {
 
 #[test]
 fn split_at_every_offset_matches_one_feed() {
-    let input: &[u8] = b"ab\xc3\xa9\xf0\x9f\x98\x80\x1b[38:2::1:2:3m\x1b]2;t\x1b\\\x1bP=1s\x1b\\\x1b_x\x1b\\\x1b[2\x18x\xe4\xb8\xad\x1b\xc3\xa9abc";
+    let input: &[u8] = b"ab\xc3\xa9\xf0\x9f\x98\x80\x1b[38:2::1:2:3m\x1b]2;t\x1b\\\x1bP=1s\x1b\\\x1b_x\x1b\\\x1b[2\x18x\xe4\xb8\xad\x1b\xc3\xa9abc\x1b \xc3\xa9\x1b[1\xe4\xb8\xadm\x1bP1\xc3\xa9qd\x1b\\e";
     let whole = log(input);
     assert!(whole.len() > 10, "{whole:?}");
     for at in 0..=input.len() {
@@ -347,17 +347,44 @@ fn esc_then_a_non_ascii_byte_prints_it() {
 }
 
 #[test]
-fn esc_space_then_a_non_ascii_byte_ignores_the_byte() {
-    // Deliberately unchanged from the table (#313): the byte is ignored in EscapeIntermediate.
-    assert_eq!(log(b"\x1b \xc3\xa9abc"), [esc(" ", 'a'), ascii("bc")]);
+fn esc_with_an_intermediate_then_a_non_ascii_byte_prints_it() {
+    assert_eq!(
+        log(b"\x1b \xc3\xa9abc"),
+        [Event::Print('\u{e9}'), ascii("abc")]
+    );
+    assert_eq!(
+        log(b"\x1b(\x80abc"),
+        [Event::Print(char::REPLACEMENT_CHARACTER), ascii("abc")]
+    );
 }
 
 #[test]
-fn a_csi_header_ignores_a_byte_at_or_above_0x80() {
-    assert_eq!(
-        log(b"\x1b[1\xc3\xa9mabc"),
-        [Event::Csi(header(None, &[&[1]], "", 'm')), ascii("abc")]
-    );
+fn a_csi_header_abandons_at_a_byte_at_or_above_0x80() {
+    // CsiEntry, CsiParam, CsiIntermediate and CsiIgnore: no dispatch, and the byte starts the text.
+    for input in [
+        &b"\x1b[\xc3\xa9mabc"[..],
+        b"\x1b[1\xc3\xa9mabc",
+        b"\x1b[1 \xc3\xa9mabc",
+        b"\x1b[1?\xc3\xa9mabc",
+    ] {
+        assert_eq!(
+            log(input),
+            [Event::Print('\u{e9}'), ascii("mabc")],
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dcs_header_with_a_byte_at_or_above_0x80_is_consumed_to_its_st() {
+    // DcsEntry, DcsParam and DcsIntermediate: nothing is hooked, and the string is swallowed up to ST.
+    for input in [
+        &b"\x1bP\xc3\xa9qdata\x1b\\abc"[..],
+        b"\x1bP1\xc3\xa9qdata\x1b\\abc",
+        b"\x1bP1$\xc3\xa9qdata\x1b\\abc",
+    ] {
+        assert_eq!(log(input), [esc("", '\\'), ascii("abc")], "{input:?}");
+    }
 }
 
 #[test]
