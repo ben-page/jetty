@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::FileExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::panic::panic_any;
@@ -2150,9 +2151,23 @@ fn a_rewrite_that_kept_the_inode_size_and_mtime_is_not_overwritten() {
     let theirs: &[u8] = b"{\"theme\":\"mono\"}";
     let p = path.clone();
     let scripted = Scripted::new("s1").offering(&path).racing(move || {
-        let modified = fs::metadata(&p).unwrap().modified().unwrap();
-        let mut f = fs::OpenOptions::new().write(true).open(&p).unwrap();
-        f.write_all(theirs).unwrap();
+        let meta = fs::metadata(&p).unwrap();
+        let (modified, before) = (
+            meta.modified().unwrap(),
+            jetty_platform::file_change_time(&meta),
+        );
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        // Rewrite until the change time moves: on a tick-granular clock the first write can land
+        // in the tick the stamp was taken in (spins, no sleep).
+        let start = Instant::now();
+        loop {
+            f.write_all_at(theirs, 0).unwrap();
+            let now = jetty_platform::file_change_time(&f.metadata().unwrap());
+            assert!(start.elapsed() < WAIT, "the change time never moved");
+            if now != before {
+                break;
+            }
+        }
         f.set_times(fs::FileTimes::new().set_modified(modified))
             .unwrap();
     });
