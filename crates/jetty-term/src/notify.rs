@@ -207,8 +207,9 @@ impl Osc99 {
         );
         let decoded;
         let data = if chunk.base64 {
-            // Cut to the base64 that decodes to at most `room` bytes, a whole number of quads.
-            let keep = (room / 3 * 4).min(data.len());
+            // Cut to whole quads that decode to at least `room` bytes (at most two more), so a
+            // character that fits is never split; the character cap then trims the rest.
+            let keep = (room.div_ceil(3) * 4).min(data.len());
             decoded = base64_decode(&data[..keep])?;
             &decoded[..]
         } else {
@@ -321,5 +322,29 @@ mod tests {
         assert_eq!(title, "hi");
         // An ignored type decodes nothing, so even invalid base64 is harmless.
         assert_eq!(osc99.feed(b"e=1:p=icon", b"!!!!"), None);
+    }
+
+    #[test]
+    fn a_four_byte_character_at_the_cut_survives() {
+        use base64::Engine as _;
+        let encode = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        // Room for the title is 4 * 256 = 1024 bytes, not a multiple of 3: a cut that rounds down
+        // to whole quads would split the last character.
+        assert_ne!(MAX_NOTIFY_TITLE * 4 % 3, 0);
+        let crab = '\u{1f980}';
+        assert_eq!(crab.len_utf8(), 4);
+        let mut osc99 = Osc99::default();
+        let long = crab.to_string().repeat(MAX_NOTIFY_TITLE + 10);
+        let (title, _) = text_of(osc99.feed(b"e=1", encode(&long).as_bytes()));
+        assert_eq!(title, crab.to_string().repeat(MAX_NOTIFY_TITLE));
+        // The same for a body (room 4 * 2048 bytes), in a later chunk of a pending id.
+        assert_ne!(MAX_NOTIFY_BODY * 4 % 3, 0);
+        assert_eq!(osc99.feed(b"i=c:d=0:p=body", b"a"), None);
+        let long = crab.to_string().repeat(MAX_NOTIFY_BODY);
+        let (_, body) = text_of(osc99.feed(b"i=c:e=1:p=body", encode(&long).as_bytes()));
+        let want: String = std::iter::once('a')
+            .chain(std::iter::repeat_n(crab, MAX_NOTIFY_BODY - 1))
+            .collect();
+        assert_eq!(body, want);
     }
 }
