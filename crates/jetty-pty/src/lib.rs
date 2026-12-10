@@ -18,5 +18,8 @@ mod spawn;
 pub use integration::{
     Injected, IntegrationDir, ShellKind, install_shell_integration, prepare_shell, wrap_in_shell,
 };
-pub use io::{KILL_GRACE, PtySpawner, TerminalHandle};
+// Public only so the integration tests (`tests/pty.rs`) can wait out the grace period.
+#[doc(hidden)]
+pub use io::KILL_GRACE;
+pub use io::{PtySpawner, TerminalHandle};
 pub use spawn::{PtyError, SpawnSpec, TerminalIo, TerminalSink, TerminalSpawner};

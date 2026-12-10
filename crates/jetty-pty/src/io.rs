@@ -580,8 +580,9 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_wait_after_the_child_exited_kills_harmlessly() {
-        // The kill is a pidfd signal: ESRCH on an exited child is ignored.
+    fn a_failed_wait_calls_kill_once() {
+        // Once, even if the child already exited: the kill is a pidfd signal, and ESRCH on an
+        // exited child is ignored.
         let end = End::WaitFailed(io::Error::other("poll"));
         let mut attempts = 0;
         assert!(end_child(TerminalId::from(7), &end, || attempts += 1));

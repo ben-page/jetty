@@ -185,12 +185,7 @@ impl Feeder {
     /// parse; reading everything first left the parser idle while the reader
     /// paced itself to the kernel's PTY delivery (Plan A gate diagnosis).
     /// The lock is taken per read, so a session snapshot can come in between.
-    pub(crate) fn batch(
-        &self,
-        src: &mut impl Source,
-        buf: &mut [u8],
-        events: &mut EventBatch,
-    ) -> Batch {
+    fn batch(&self, src: &mut impl Source, buf: &mut [u8], events: &mut EventBatch) -> Batch {
         events.clear();
         let mut out = Batch {
             bytes: 0,
@@ -229,7 +224,9 @@ impl Feeder {
     }
 
     /// Sends the batch's replies to the writer as one message and its events
-    /// to the sink, and logs once what the bounds dropped.
+    /// to the sink, and logs once what the bounds dropped. The count includes
+    /// a bell, title or working directory replaced by a later one of its kind
+    /// ([`EventBatch::dropped`]).
     fn route(&self, batch: &mut EventBatch) {
         let queue_full = !batch.replies().is_empty() && !self.queue_replies(batch.replies());
         let events: Vec<TermEvent> = batch.drain_events().collect();
@@ -241,7 +238,8 @@ impl Feeder {
                 terminal = self.id.get(),
                 dropped = batch.dropped(),
                 queue_full,
-                "dropped terminal events or replies over their bounds"
+                "dropped terminal events or replies over their bounds \
+                 (a bell, title or working directory replaced by a later one counts)"
             );
         }
     }
@@ -696,6 +694,28 @@ mod tests {
     }
 
     #[test]
+    fn output_after_the_exit_is_drained_across_batches_up_to_the_limit() {
+        let f = fixture();
+        // One batch per wait: each chunk is a whole batch.
+        let full: &'static [u8] = vec![b'x'; BATCH].leak();
+        let mut src = f.waits(vec![
+            step(0, Answer::Output(b"before")),
+            step(10, Answer::Exited(full)),
+            step(10, Answer::Exited(full)),
+            step(10, Answer::Exited(full)),
+            step(10, Answer::Exited(full)),
+            // The limit is reached: this output is never read.
+            step(10, Answer::Exited(b"after")),
+        ]);
+        assert_eq!(EXIT_DRAIN_LIMIT, 4 * BATCH);
+        assert!(matches!(f.run(&mut src), End::ChildExited));
+        assert_eq!(src.reads, 1 + 4, "one read per batch, none past the limit");
+        assert_eq!(src.chunks, [b"after".to_vec()]);
+        assert_eq!(src.rechecks, 0, "readable output never asks for a recheck");
+        assert_eq!(f.damaged(), 1 + 4);
+    }
+
+    #[test]
     fn exit_with_late_output_is_drained() {
         assert!(matches!(after_exit(false, 0, || true), AfterExit::Drain));
     }
@@ -874,5 +894,13 @@ mod tests {
         ]);
         assert!(matches!(f.run(&mut src), End::WaitFailed(_)));
         assert_eq!(src.timeouts.len(), 2);
+        // The reader does not release the update on its way out: the held content stays held
+        // (a session's take shows nothing new) until its deadline passes or the terminal ends.
+        assert!(f.feeder.state.lock().sync_deadline().is_some());
+        assert_eq!(
+            f.take(src.start + Duration::from_millis(10)),
+            DamageKind::None
+        );
+        assert_eq!(f.damaged(), 1, "only the batch signalled damage");
     }
 }

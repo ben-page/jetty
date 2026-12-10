@@ -315,7 +315,9 @@ fn reply_flood_is_bounded() {
         max = max.max(h.pending_reply_bytes());
         max > 0
     });
-    // Only now sample the bound, for a window in which the flood keeps going.
+    // Only now sample the bound, for a window in which the flood keeps going. The 1 s window is
+    // time-based on purpose: "the bound is never passed" is a negative property, so no event can
+    // end the sampling; a longer window only makes the check stronger.
     let end = Instant::now() + Duration::from_secs(1);
     wait_until("the sampling window", Duration::from_secs(10), || {
         max = max.max(h.pending_reply_bytes());
