@@ -18,9 +18,9 @@
 //!   regular file or folder answer `FileMissing`: reads never follow a symlink in the last
 //!   component nor wait on a FIFO (the path is opened once, `O_NOFOLLOW | O_NONBLOCK`, and
 //!   checked by `fstat`).
-//! - Reads and watches are confined to the adapter's `file_roots` (read and normalised once at registration, compared
-//!   lexically by component): outside them a `Read` answers `FileMissing` and a `Watch` is not
-//!   started.
+//! - Reads and watches are confined to the adapter's `file_roots` (read and normalised once at
+//!   registration, compared lexically by component): outside them a `Read` answers `FileMissing`
+//!   and a `Watch` is not started.
 //! - `Watch` of a file that does not exist yet keeps watching: the host delivers its bytes once it
 //!   appears (Claude Code writes a new session's transcript only after the first message).
 //!   Watched files are opened without following a symlink and checked every poll interval

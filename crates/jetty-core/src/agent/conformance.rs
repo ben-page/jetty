@@ -150,16 +150,18 @@ fn integration_conformance(i: &dyn AgentIntegration) {
     );
     let mut current: Option<Vec<u8>> = None;
     // An adapter with no global integration to offer may refuse to apply it.
-    for _ in 0..(if first.is_some() { 2 } else { 0 }) {
-        // Absent, then the integration's own output applied again.
-        let applied = i.apply_integration(current.as_deref()).unwrap_or_else(|e| {
-            panic!("apply_integration must accept an absent file and its own output: {e}")
-        });
-        assert!(
-            i.integration_present(Some(&applied)),
-            "the output of apply_integration must satisfy integration_present"
-        );
-        current = Some(applied);
+    if first.is_some() {
+        for _ in 0..2 {
+            // Absent, then the integration's own output applied again.
+            let applied = i.apply_integration(current.as_deref()).unwrap_or_else(|e| {
+                panic!("apply_integration must accept an absent file and its own output: {e}")
+            });
+            assert!(
+                i.integration_present(Some(&applied)),
+                "the output of apply_integration must satisfy integration_present"
+            );
+            current = Some(applied);
+        }
     }
     let _ = i.integration_present(None);
     let _ = i.integration_present(Some(b"not json"));

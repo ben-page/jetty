@@ -127,7 +127,8 @@ pub(crate) struct Registered {
     pub(crate) adapter: Arc<dyn AgentAdapter>,
     pub(crate) id: AdapterId,
     pub(crate) name: String,
-    /// The folders its monitors may read and watch (ADR-0019); none if reading them panicked.
+    /// The folders its monitors may read and watch (ADR-0019), normalised and absolute; a root that is relative, holds
+    /// a NUL or climbs above `/` is dropped. None if reading them panicked.
     pub(crate) roots: Arc<[PathBuf]>,
 }
 
@@ -139,7 +140,11 @@ fn normalise_roots(id: &AdapterId, roots: Vec<String>) -> Arc<[PathBuf]> {
         .filter_map(|root| {
             let norm = lexical(&root);
             if norm.is_none() {
-                tracing::warn!(adapter = %id, root = %root.escape_debug(), "file root is not an absolute folder; ignored");
+                tracing::warn!(
+                    adapter = %id,
+                    root = %root.escape_debug(),
+                    "file root is not a usable absolute folder; ignored"
+                );
             }
             norm
         })

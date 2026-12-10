@@ -58,10 +58,10 @@ pub(crate) fn read_regular(path: &Path, symlink: Symlink) -> io::Result<Vec<u8>>
 }
 
 /// `path` normalised ([`lexical`]) if it is one of `roots` (already normalised) or inside one,
-/// compared by path components (`projects-evil` is not inside `projects`). A relative path, or one whose `..`
-/// climbs above `/`, is outside every root; with no roots nothing is inside. The caller opens
-/// the returned path, never the raw one, so the check and the open name the same file. A
-/// symlink is not resolved here: the open refuses one in the last component.
+/// compared by path components (`projects-evil` is not inside `projects`). A relative path, or
+/// one whose `..` climbs above `/`, is outside every root; with no roots nothing is inside. The
+/// caller opens the returned path, never the raw one, so the check and the open name the same
+/// file. A symlink is not resolved here: the open refuses one in the last component.
 pub(crate) fn confine(roots: &[PathBuf], path: &str) -> Option<PathBuf> {
     let norm = lexical(path)?;
     roots.iter().any(|r| norm.starts_with(r)).then_some(norm)
