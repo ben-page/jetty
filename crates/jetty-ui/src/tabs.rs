@@ -5,9 +5,9 @@
 //! half hit, or last when dropped beside every row (see
 //! [`crate::tab_drag::insert_index`]), right-click opens the tab menu,
 //! "+ New" opens a new tab with the default profile, and "▾" beside it
-//! lists the profiles (see [`crate::new_button`]; Wrap style pins a "+" and
-//! a "▾" at the right end of the bottom row instead, the only row that
-//! leaves room for them).
+//! lists the profiles (see [`crate::new_button`]; Wrap style draws a "+"
+//! and a "▾" after the last tab instead, on the bottom row, the only row
+//! that leaves room for them).
 //! While a tab is dragged over the bar, it follows the pointer and the bar
 //! opens an empty slot at the gap a drop would put it in (see
 //! [`crate::tab_drag::flow`] and the `drag` module); over the bar's empty
@@ -385,7 +385,15 @@ fn draw_rows(
                 m.colors,
             )
         };
-        wrap_rows(ui, rows, m.max_height, place, &pinned, m.colors.bg)
+        let rows = WrapRows {
+            rows,
+            max_height: m.max_height,
+            // Wrap style's buttons wait at the bar's right end while a tab
+            // is dragged.
+            follow: drag::dragged_tab(ui.ctx(), m.tabs).is_none(),
+            fill: m.colors.bg,
+        };
+        wrap_rows(ui, &rows, place, &pinned)
     } else {
         let new = |ui: &mut Ui| {
             new_button(
@@ -461,22 +469,35 @@ fn scroll_row(
     .inner
 }
 
-/// Wrap style's rows: they take at most `max_height` and scroll beyond.
-/// The "+" and "▾" buttons (`pinned`) stay outside them, at the bar's right
-/// end on the bottom row's line, or on the bottom line in view when the
-/// rows are scrolled away from it; under them, the bar's `fill` hides any
-/// tab that runs there.
+/// What Wrap style's rows are drawn with, besides the tabs.
+struct WrapRows<'a> {
+    /// The rows: ranges of the tab order.
+    rows: &'a [std::ops::Range<usize>],
+    /// The most height the rows take; they scroll beyond.
+    max_height: f32,
+    /// The new-tab buttons follow the last tab (else they sit at the bar's
+    /// right end: while a tab is dragged, the reflowed rows keep room for
+    /// them there, see [`crate::tab_drag::flow`]).
+    follow: bool,
+    /// The bar's colour, painted under the buttons.
+    fill: Color32,
+}
+
+/// Wrap style's rows (`w`): they take at most `w.max_height` and scroll
+/// beyond. The "+" and "▾" buttons (`pinned`) stay outside the scrolling
+/// part. With the bottom row in view they follow its last tab (with
+/// `w.follow`) or sit at the bar's right end on its line; with the rows
+/// scrolled away from it, at the bar's right end on the bottom line in
+/// view, where the bar's `w.fill` under them hides any tab that runs there.
 fn wrap_rows(
     ui: &mut Ui,
-    rows: &[std::ops::Range<usize>],
-    max_height: f32,
+    w: &WrapRows<'_>,
     tabs: &mut RowFn<'_>,
     pinned: &dyn Fn(&mut Ui) -> Option<Command>,
-    fill: Color32,
 ) -> Drawn {
     // The panel around the bar offers only the height it had: the least
     // height when scrolling is the most too, or the rows would stop short.
-    let max_height = max_height.max(0.0);
+    let max_height = w.max_height.max(0.0);
     let out = egui::ScrollArea::vertical()
         .max_height(max_height)
         .min_scrolled_height(max_height)
@@ -484,29 +505,35 @@ fn wrap_rows(
         .show(ui, |ui| {
             let mut picked = None;
             let mut bottom = None;
-            for row in rows {
+            for row in w.rows {
                 let r = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     tabs(ui, row)
                 });
                 picked = r.inner.or(picked);
-                bottom = Some(r.response.rect.top());
+                bottom = Some(r.response.rect);
             }
             (picked, bottom)
         });
     let (picked, bottom) = out.inner;
     let view = out.inner_rect;
     let top = bottom
-        .map_or(view.top(), |b| b.min(view.bottom() - TAB_H))
+        .map_or(view.top(), |b| b.top().min(view.bottom() - TAB_H))
         .max(view.top());
-    let at = Rect::from_min_size(
-        pos2(ui.max_rect().right() - PINNED_W, top),
-        vec2(PINNED_W, TAB_H),
-    );
+    let right_end = ui.max_rect().right() - PINNED_W;
+    // The bottom row is in view when the buttons sit on its line; it ends
+    // with its last tab's gap.
+    let left = match bottom {
+        Some(b) if w.follow && b.top() <= view.bottom() - TAB_H && b.top() >= view.top() => {
+            b.right().min(right_end)
+        }
+        _ => right_end,
+    };
+    let at = Rect::from_min_size(pos2(left, top), vec2(PINNED_W, TAB_H));
     let picked = ui
         .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
             ui.painter()
-                .rect_filled(at.expand2(vec2(GAP, 0.0)), 0.0, fill);
+                .rect_filled(at.expand2(vec2(GAP, 0.0)), 0.0, w.fill);
             pinned(ui)
         })
         .inner

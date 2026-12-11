@@ -6,8 +6,10 @@
 //! either half, then one rounded fill under both with a faint divider
 //! between them (a hover affordance, not a line in the chrome).
 //!
-//! Wrap style pins a square "+" (a quiet pill) and a narrow "▾" at the tab
-//! bar's right end instead ([`pinned_new_buttons`]); they do the same.
+//! Wrap style draws a square "+" (a quiet pill) and a narrow "▾" instead
+//! ([`pinned_new_buttons`]); they do the same. They follow the last tab, and
+//! wait at the tab bar's right end while a tab is dragged or the bottom row
+//! is scrolled out of view (see `tabs::wrap_rows`).
 
 use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, TextStyle, Ui, pos2, vec2};
 use jetty_config::{Action, Chord, WindowMode};

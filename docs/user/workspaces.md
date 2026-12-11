@@ -29,7 +29,8 @@ applies to every open window. An unknown value or key is an error, like every ot
 
 - **The New button** sits after the last tab. **+ New** opens a tab with the default profile. **▾** lists the
   profiles, then New Window, Split Right and Split Down. The splits act on the focused terminal; with no focused
-  terminal they are disabled.
+  terminal they are disabled. With the Scroll tab style the tabs scroll and the button stays put at their right;
+  with Wrap (the default) it is a **+** and a **▾** after the last tab, on the bottom row.
 
 ## Splits
 

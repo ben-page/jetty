@@ -1260,7 +1260,7 @@ fn a_drop_on_the_new_button_lands_beside_a_tab_in_view() {
 }
 
 #[test]
-fn wrap_style_keeps_the_new_buttons_on_the_bottom_row() {
+fn wrap_style_puts_the_new_buttons_after_the_last_tab() {
     let all = numbered(10);
     let mut bar = Bar::new(TabStyle::Wrap, &[]);
     // Narrow enough that the first row holds one tab more at the bar's
@@ -1299,12 +1299,12 @@ fn wrap_style_keeps_the_new_buttons_on_the_bottom_row() {
         "{list:?}"
     );
     assert!(
-        (list.right() - bar.window.x).abs() < 0.5,
-        "right-aligned: {list:?}"
+        (plus.left() - (bottom.right() + GAP)).abs() < 0.5,
+        "+ follows the last tab: {plus:?} after {bottom:?}"
     );
     assert!(
-        bottom.right() <= plus.left(),
-        "the bottom row ends before +"
+        list.right() < bar.window.x - 10.0,
+        "not at the bar's right end: {list:?}"
     );
     // The + is drawn as two strokes, inside the button.
     let strokes = bar
@@ -1326,6 +1326,37 @@ fn wrap_style_keeps_the_new_buttons_on_the_bottom_row() {
     assert!(
         bar.text_rect("New Window").is_some(),
         "the ▾ opens the profile list"
+    );
+}
+
+/// While a tab is dragged, Wrap style's buttons wait at the bar's right
+/// end, where the reflowed rows leave room (`Bounds::last_width`), and come
+/// back after the last tab once it is dropped.
+#[test]
+fn a_wrap_style_drag_moves_the_new_buttons_to_the_right_end() {
+    let all = numbered(3);
+    let mut bar = bar_of(&all);
+    let rest = bar.labeled("New tab").expect("the + button is named");
+    assert!(
+        rest.right() < bar.window.x - PINNED_W,
+        "+ follows the tabs at rest: {rest:?}"
+    );
+    let at = front(bar.rects[0]);
+    let mut picked = start_drag(&mut bar, &all, 2, at);
+    let list = bar
+        .labeled("New tab from a profile")
+        .expect("the ▾ button is named");
+    assert!(
+        (list.right() - bar.window.x).abs() < 0.5,
+        "right-aligned while dragging: {list:?}"
+    );
+    picked.extend(release(&mut bar, &all, at));
+    assert_eq!(commands(picked), vec![Command::MoveTab { from: 2, to: 0 }]);
+    settle(&mut bar, &all);
+    let plus = bar.labeled("New tab").expect("the + button is named");
+    assert!(
+        (plus.left() - rest.left()).abs() < 0.5,
+        "+ is back after the last tab: {plus:?}"
     );
 }
 
