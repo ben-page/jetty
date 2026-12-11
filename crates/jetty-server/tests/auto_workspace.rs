@@ -301,6 +301,34 @@ fn lone_terminal_entering_a_repo_with_a_workspace_gets_nothing() {
 }
 
 #[test]
+fn lone_terminal_entering_another_repo_takes_its_workspace_along() {
+    // A workspace adopted `a`; its only terminal enters `b`, which has no
+    // workspace: the workspace follows it to `b` (#370), with no offer.
+    // Leaving every repo then keeps `b`.
+    let rig = rig(true);
+    let (mut c, t, before) = adopted_window(&rig, WindowModeView::Window);
+    assert_eq!(before.name, "a");
+
+    c.type_str(t, &osc7(&rig.b));
+    let b_repo = repo_id(&rig.b);
+    let view = c.wait_workspace(|w| w.repo.as_deref() == Some(b_repo.as_str()));
+    assert_eq!(view.id, before.id);
+    assert_eq!(view.name, "b");
+    wait_entry(&mut c, view.id, |s| {
+        s.name == "b" && s.repo.as_deref() == Some(b_repo.as_str())
+    });
+
+    c.type_str(t, &osc7(&rig.c));
+    c.wait_workspace(|w| repo_of(w, t).is_none());
+    sync(&mut c, t, "left");
+    c.drain_quiet(QUIET);
+    let view = c.workspace.clone().expect("view");
+    assert_eq!(view.repo.as_deref(), Some(b_repo.as_str()));
+    assert_eq!(view.name, "b");
+    assert!(c.repo_offers.is_empty(), "{:?}", c.repo_offers);
+}
+
+#[test]
 fn long_git_names_reach_the_window_within_the_caps() {
     let rig = rig(true);
     rig.map.insert(&rig.c, long_named(&rig.c));
@@ -368,8 +396,11 @@ fn new_tab_in_another_repo_goes_to_that_repos_workspace() {
 fn new_tab_in_a_terminals_folder_with_known_context_is_placed_at_once() {
     // Probes go unanswered: only the source terminal's known context can
     // send the tab to `b`'s workspace.
+    // A split keeps `t` from being alone, so its workspace stays `a`'s
+    // rather than following it into `b`.
     let rig = rig(false);
     let (mut c, t, view) = adopted_window(&rig, WindowModeView::Switcher);
+    split_in(&mut c, t, &rig.a);
     let b_repo = repo_id(&rig.b);
     c.type_str(t, &osc7(&rig.b));
     c.wait_workspace(|w| repo_of(w, t).as_deref() == Some(b_repo.as_str()));

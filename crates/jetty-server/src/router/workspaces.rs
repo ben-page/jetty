@@ -145,7 +145,8 @@ impl Router {
 
     /// Makes `ws` its only terminal's repo's workspace, when the window
     /// showing it has auto workspace per repo on (the model decides whether
-    /// it can: no repo yet, one terminal, no other workspace for that repo).
+    /// it can: one terminal, in a repo no workspace has yet; a workspace
+    /// that has a repo follows its lone terminal into another).
     /// Called when auto turns on and whenever a terminal's repo changes,
     /// including a repo it entered after its first context.
     pub(super) fn maybe_adopt(&mut self, ws: WorkspaceId) {

@@ -1,6 +1,6 @@
 # 0028. Git context from the git CLI on a context thread; free-form workspaces placed by repo
 
-- Status: Accepted; amended 2026-12-09: the server now follows `config.toml` live, so the Context's "reads `config.toml` once at start" no longer holds; amended 2026-12-09: a new workspace is named with a generated adjective-noun pair (`brave-otter`) in place of `workspace-N`; repo-adopted and per-repo workspaces still take the repo's name, and a renamed workspace keeps its name
+- Status: Accepted; amended 2026-12-09: the server now follows `config.toml` live, so the Context's "reads `config.toml` once at start" no longer holds; amended 2026-12-09: a new workspace is named with a generated adjective-noun pair (`brave-otter`) in place of `workspace-N`; repo-adopted and per-repo workspaces still take the repo's name, and a renamed workspace keeps its name; amended 2026-12-10 (#370): a workspace with a repo re-adopts when its lone terminal enters another repo, so adoption is no longer once only
 - Date: 2026-12-07
 - Deciders: owner, Claude session
 
@@ -86,8 +86,9 @@ on 2026-12-07.
 - **Offers and adoption.** The server offers a move (`ServerMsg::RepoOffer`, shown as an 8 s toast) when a terminal's
   repo changes to a repo `R` that is not its workspace's own, and only to a client whose prefs have auto on. No offer
   for a branch change, a move between worktrees of one repo, leaving a repo, or the scratch terminal. A workspace
-  without a repo *adopts* its only terminal's repo (takes it as its own and, unless the user renamed it, the repo's
-  name, `-2`, `-3`, … when taken) when no other workspace has that repo.
+  *adopts* its only terminal's repo (takes it as its own, replacing any repo it had, and, unless the user renamed it,
+  the repo's name, `-2`, `-3`, … when taken) when no other workspace has that repo. A terminal outside every repo
+  leaves the workspace's repo as it is.
   - **Lone terminal (Ruling R7, confirmed by the owner 2026-12-07):** no offer for a terminal alone in its workspace (one tab
     holding only it; the scratch terminal does not count), because the move it offers would be refused. Adoption runs
     on a lone terminal's every repo change, not only its first context, so a window opened in `~` that `cd`s into a

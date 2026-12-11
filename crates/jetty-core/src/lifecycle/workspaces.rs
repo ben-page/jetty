@@ -90,16 +90,15 @@ impl Model {
         })
     }
 
-    /// Makes `ws` the workspace of its only terminal's repo. Changes nothing unless `ws` has no repo, exactly one
-    /// terminal in a git repo, and no workspace already belongs to that repo. Unless renamed, it takes the repo's name.
+    /// Makes `ws` the workspace of its only terminal's repo, replacing any repo it had, so a workspace follows its
+    /// lone terminal from repo to repo. Changes nothing unless `ws` has exactly one terminal, that terminal is in a
+    /// git repo, and no workspace (`ws` included) already belongs to that repo; a terminal outside every repo leaves
+    /// the repo as it is. Unless renamed, it takes the repo's name.
     pub fn adopt_repo(&mut self, ws: WorkspaceId) -> Vec<Effect> {
         checked!(self, {
             let Some(wk) = self.workspaces.get(&ws) else {
                 return Vec::new();
             };
-            if wk.repo.is_some() {
-                return Vec::new();
-            }
             let terminals = wk.terminals();
             let [only] = terminals.as_slice() else {
                 return Vec::new();
@@ -482,6 +481,66 @@ mod tests {
         let wk = m.workspace(b).unwrap();
         assert_eq!(wk.name, "mine");
         assert_eq!(wk.repo, Some(rid("/r/jetty")));
+    }
+
+    #[test]
+    fn adopt_repo_follows_a_lone_terminal_into_another_repo() {
+        let (mut m, _a, b) = two_windows();
+        let t = first_terminal(&m, b);
+        m.set_context(t, ctx("/r/jetty"));
+        m.adopt_repo(b);
+        m.set_context(t, ctx("/r/other"));
+        assert_eq!(m.adopt_repo(b), vec![Effect::WorkspaceChanged(b)]);
+        let wk = m.workspace(b).unwrap();
+        assert_eq!(wk.name, "other");
+        assert_eq!(wk.repo, Some(rid("/r/other")));
+        assert!(!wk.renamed);
+        // Back again: it follows back, and takes its old name.
+        m.set_context(t, ctx("/r/jetty"));
+        assert_ne!(m.adopt_repo(b), NONE);
+        assert_eq!(m.workspace(b).unwrap().name, "jetty");
+    }
+
+    #[test]
+    fn adopt_repo_keeps_the_repo_when_the_lone_terminal_leaves_every_repo() {
+        let (mut m, _a, b) = two_windows();
+        let t = first_terminal(&m, b);
+        m.set_context(t, ctx("/r/jetty"));
+        m.adopt_repo(b);
+        m.set_context(t, TerminalContext { git: None });
+        let before = m.workspace(b).unwrap().clone();
+        assert_eq!(m.adopt_repo(b), NONE);
+        assert_eq!(m.workspace(b), Some(&before));
+    }
+
+    #[test]
+    fn adopt_repo_does_not_follow_into_a_repo_with_a_workspace() {
+        let (mut m, _a, b) = two_windows();
+        let (c, _) = m.attach_window(w(3)).unwrap();
+        let tc = first_terminal(&m, c);
+        m.set_context(tc, ctx("/r/other"));
+        assert_ne!(m.adopt_repo(c), NONE);
+        let t = first_terminal(&m, b);
+        m.set_context(t, ctx("/r/jetty"));
+        m.adopt_repo(b);
+        m.set_context(t, ctx("/r/other"));
+        let before = m.workspace(b).unwrap().clone();
+        assert_eq!(m.adopt_repo(b), NONE);
+        assert_eq!(m.workspace(b), Some(&before));
+    }
+
+    #[test]
+    fn adopt_repo_follows_but_keeps_a_renamed_name() {
+        let (mut m, _a, b) = two_windows();
+        let t = first_terminal(&m, b);
+        m.set_context(t, ctx("/r/jetty"));
+        m.adopt_repo(b);
+        m.rename_workspace(b, "mine".into());
+        m.set_context(t, ctx("/r/other"));
+        assert_ne!(m.adopt_repo(b), NONE);
+        let wk = m.workspace(b).unwrap();
+        assert_eq!(wk.name, "mine");
+        assert_eq!(wk.repo, Some(rid("/r/other")));
     }
 
     #[test]

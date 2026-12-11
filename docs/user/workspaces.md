@@ -224,7 +224,8 @@ With `auto_per_repo = true`:
 - **A window's workspace adopts its repository.** A workspace with a single terminal and no repository of its own
   takes that terminal's repository when the terminal's repository becomes known or changes, if no other workspace
   belongs to that repository. It is renamed after the repository (`jetty`, or `jetty-2` when the name is taken),
-  unless you renamed it. A workspace adopts a repository at most once.
+  unless you renamed it. When that terminal moves into another repository, the workspace follows it under the
+  same rules; leaving every repository keeps the last one.
 
 ### The move offer
 
