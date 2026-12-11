@@ -16,7 +16,7 @@ use crate::menus::Command;
 /// exhaustive match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuId {
-    /// The palette, settings, closing the window and quitting.
+    /// A new window, the palette, settings, closing the window and quitting.
     File,
     /// Copy, paste, find, select mode and the font size.
     Edit,
@@ -24,10 +24,9 @@ pub enum MenuId {
     Pane,
     /// Tabs: new, rename, close, move, reopen, the tab bar's look.
     Tab,
-    /// The workspace: switching, moving tabs, the scratch terminal.
+    /// The workspace: switching, the Overview, moving tabs, the scratch
+    /// terminal.
     Workspace,
-    /// Windows: new, and the Overview.
-    Window,
     /// Keyboard shortcuts, the user guides, About.
     Help,
 }
@@ -44,7 +43,7 @@ pub struct TopMenu {
 }
 
 /// The bar, in order: File `f`, Edit `e`, Pane `p`, Tab `t`,
-/// Workspace `w`, Window `n`, Help `h`.
+/// Workspace `w`, Help `h`.
 pub const TOP_MENUS: &[TopMenu] = &[
     TopMenu {
         id: MenuId::File,
@@ -70,11 +69,6 @@ pub const TOP_MENUS: &[TopMenu] = &[
         id: MenuId::Workspace,
         title: "Workspace",
         letter: 'w',
-    },
-    TopMenu {
-        id: MenuId::Window,
-        title: "Window",
-        letter: 'n',
     },
     TopMenu {
         id: MenuId::Help,

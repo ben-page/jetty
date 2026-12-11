@@ -88,7 +88,7 @@ impl ClientApp {
         self.ctx.request_repaint();
     }
 
-    /// The Overview's command (`Command::OpenOverview`: Window menu,
+    /// The Overview's command (`Command::OpenOverview`: Workspace menu,
     /// palette, shortcut): opens or closes the overlay here, with no round
     /// trip to the server. Closing it in a window with no workspace closes
     /// the window.

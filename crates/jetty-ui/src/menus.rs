@@ -3,7 +3,7 @@
 //! the app carries it out.
 //!
 //! The bar's menus are arranged by noun: File, Edit, Pane, Tab,
-//! Workspace, Window, Help. Each is built as [`Entry`] data by [`menu_entries`], with
+//! Workspace, Help. Each is built as [`Entry`] data by [`menu_entries`], with
 //! chord letters from [`crate::menu_tree`], and drawn from that data. Menu
 //! mode ([`crate::menu_keys`]) draws the same entries with key badges.
 
@@ -466,7 +466,6 @@ pub fn menu_entries(menu: &TopMenu, cx: &MenuContext<'_>) -> Vec<Entry> {
         MenuId::Pane => entries::pane_entries(cx),
         MenuId::Tab => entries::tab_entries(cx),
         MenuId::Workspace => entries::workspace_entries(cx),
-        MenuId::Window => entries::window_entries(cx),
         MenuId::Help => entries::help_entries(),
     };
     assign_letters(&mut entries);

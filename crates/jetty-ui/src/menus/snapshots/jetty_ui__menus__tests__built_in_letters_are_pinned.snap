@@ -3,6 +3,8 @@ source: crates/jetty-ui/src/menus/tests.rs
 expression: out
 ---
 File (f)
+  n New Window [Ctrl+Shift+N]
+  ---
   c Command Palette… [Ctrl+Shift+P]
   s Settings…
   ---
@@ -71,6 +73,7 @@ Workspace (w)
   w Switch to Workspace ›
     1 jetty (selected)
     2 notes (in another window)
+  o Open Overview [Ctrl+Shift+O]
   ---
   m Move Tab to Workspace ›
     1 notes (in another window)
@@ -79,9 +82,6 @@ Workspace (w)
   ---
   s Scratch Terminal [F12]
   p Promote Scratch to Tab
-Window (n)
-  n New Window [Ctrl+Shift+N]
-  o Open Overview [Ctrl+Shift+O]
 Help (h)
   k Keyboard Shortcuts
   u User Guides

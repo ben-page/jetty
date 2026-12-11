@@ -158,9 +158,9 @@ mod tests {
         Event::Text(t.to_owned())
     }
 
-    fn window_menu(path: &[usize]) -> Vec<Entry> {
+    fn file_menu(path: &[usize]) -> Vec<Entry> {
         let mut v = match path {
-            [5] => vec![Entry::command("New Window", Command::NewWindow)],
+            [0] => vec![Entry::command("New Window", Command::NewWindow)],
             _ => Vec::new(),
         };
         crate::menu_tree::assign_letters(&mut v);
@@ -172,7 +172,7 @@ mod tests {
         let outside = |_: Pos2| false;
         let input = MenuInput {
             tops: TOP_MENUS,
-            open_entries: &window_menu,
+            open_entries: &file_menu,
             bindings: &bindings,
             alt_tap: true,
             alt_letters: false,
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn the_text_of_the_key_that_runs_an_entry_is_swallowed() {
         let mut nav = bar();
-        let events = [key(Key::N), text("n"), key(Key::N), text("n")];
+        let events = [key(Key::F), text("f"), key(Key::N), text("n")];
         assert_eq!(
             route(&mut nav, &events),
             (vec![Command::NewWindow], events.len())

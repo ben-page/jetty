@@ -66,9 +66,20 @@ fn go_to_action(index: usize) -> Option<Action> {
     })
 }
 
-/// The palette and settings; closing the window and quitting.
+/// New Window (not in single window mode); the palette and settings;
+/// closing the window and quitting.
 pub(super) fn file_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    vec![
+    let mut v = Vec::with_capacity(7);
+    if opens_windows(cx.window_mode) {
+        v.push(bound(
+            cx,
+            "New Window",
+            Command::NewWindow,
+            Action::NewWindow,
+        ));
+        v.push(Entry::separator());
+    }
+    v.extend([
         bound(
             cx,
             "Command Palette…",
@@ -89,7 +100,8 @@ pub(super) fn file_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
             Command::QuitAll,
             Action::QuitAll,
         ),
-    ]
+    ]);
+    v
 }
 
 /// Copy, Paste, Select All, Find, Select Mode; the font size.
@@ -288,8 +300,8 @@ fn tab_bar_look(cx: &MenuContext<'_>) -> [Entry; 2] {
     ]
 }
 
-/// New, rename and switch workspaces; move the active tab to another; the
-/// scratch terminal, which belongs to the workspace (ADR-0014).
+/// New, rename and switch workspaces; the Overview; move the active tab to
+/// another; the scratch terminal, which belongs to the workspace (ADR-0014).
 pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     let switch = if cx.workspaces.is_empty() {
         vec![Entry::note("No workspaces")]
@@ -325,6 +337,12 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
         .enabled(cx.has_workspace),
         end_workspace_entry(cx),
         Entry::submenu("Switch to Workspace", switch).key('w'),
+        bound(
+            cx,
+            "Open Overview",
+            Command::OpenOverview,
+            Action::OpenOverview,
+        ),
         Entry::separator(),
         Entry::submenu("Move Tab to Workspace", move_tab),
         Entry::separator(),
@@ -369,26 +387,6 @@ fn move_choices(
         v.push(Entry::separator());
     }
     v.push(Entry::command("New Workspace", make(WorkspaceChoice::New)).key('n'));
-    v
-}
-
-/// New Window (not in single window mode) and Open Overview.
-pub(super) fn window_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
-    let mut v = Vec::with_capacity(2);
-    if opens_windows(cx.window_mode) {
-        v.push(bound(
-            cx,
-            "New Window",
-            Command::NewWindow,
-            Action::NewWindow,
-        ));
-    }
-    v.push(bound(
-        cx,
-        "Open Overview",
-        Command::OpenOverview,
-        Action::OpenOverview,
-    ));
     v
 }
 

@@ -7,7 +7,7 @@ use crate::Hints;
 
 /// What the hint says when no tray host was found.
 const TRAY_HINT: &str = "No system tray was found, so Jetty shows no tray icon. On GNOME, install the \
-AppIndicator extension; on a tiling window manager, use a bar with a tray, such as waybar. Window → Open Overview \
+AppIndicator extension; on a tiling window manager, use a bar with a tray, such as waybar. Workspace → Open Overview \
 (Ctrl+Shift+O) reaches everything the tray does.";
 /// What the hint says when no notification service was found.
 const NOTIFICATIONS_HINT: &str = "No notification service was found, so Jetty shows no desktop notifications. \

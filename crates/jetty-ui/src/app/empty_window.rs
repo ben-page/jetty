@@ -33,7 +33,7 @@ pub(super) enum CloseStep {
     WhenAttached,
 }
 
-/// What the Overview's command (Window menu, palette, shortcut) does here:
+/// What the Overview's command (Workspace menu, palette, shortcut) does here:
 /// it toggles the overlay in this window, with no message to the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Toggle {

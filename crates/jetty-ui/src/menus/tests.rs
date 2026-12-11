@@ -247,7 +247,7 @@ fn built_in_letters_do_not_depend_on_window_state() {
 }
 
 #[test]
-fn top_menus_read_file_edit_pane_tab_workspace_window_help() {
+fn top_menus_read_file_edit_pane_tab_workspace_help() {
     let got: Vec<(&str, char)> = TOP_MENUS.iter().map(|m| (m.title, m.letter)).collect();
     assert_eq!(
         got,
@@ -257,7 +257,6 @@ fn top_menus_read_file_edit_pane_tab_workspace_window_help() {
             ("Pane", 'p'),
             ("Tab", 't'),
             ("Workspace", 'w'),
-            ("Window", 'n'),
             ("Help", 'h')
         ]
     );
@@ -274,7 +273,6 @@ fn top_letters_are_unique() {
             MenuId::Pane,
             MenuId::Tab,
             MenuId::Workspace,
-            MenuId::Window,
             MenuId::Help
         ]
     );
@@ -285,16 +283,22 @@ fn top_letters_are_unique() {
     }
 }
 
-/// The Window menu opens the Overview, showing its configured
+/// There is no Window menu: File starts with New Window (left out in single
+/// window mode) and Workspace has Open Overview, each with its configured
 /// shortcut.
 #[test]
-fn window_menu_has_open_overview_with_its_shortcut() {
+fn new_window_is_in_file_and_open_overview_in_workspace() {
     let f = fixture();
     let cx = full(&f);
-    let window = menu_entries(top("Window"), &cx);
-    let labels: Vec<&str> = window.iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(labels, ["New Window", "Open Overview"]);
-    let open = &window[1];
+    assert!(TOP_MENUS.iter().all(|m| m.title != "Window"));
+    let file = menu_entries(top("File"), &cx);
+    assert_eq!(file[0].label, "New Window");
+    assert_eq!(command_of(&file[0]), Some(Command::NewWindow));
+    let workspace = menu_entries(top("Workspace"), &cx);
+    let open = workspace
+        .iter()
+        .find(|e| e.label == "Open Overview")
+        .expect("Workspace has Open Overview");
     assert_eq!(command_of(open), Some(Command::OpenOverview));
     assert!(enabled(open));
     assert_eq!(open.shortcut.as_deref(), Some("Ctrl+Shift+O"));
@@ -307,8 +311,9 @@ fn window_menu_has_open_overview_with_its_shortcut() {
         parse_chord("ctrl+alt+o").unwrap(),
         jetty_config::Action::OpenOverview,
     ));
-    let window = menu_entries(top("Window"), &full(&rebound));
-    assert_eq!(window[1].shortcut.as_deref(), Some("Ctrl+Alt+O"));
+    let workspace = menu_entries(top("Workspace"), &full(&rebound));
+    let open = workspace.iter().find(|e| e.label == "Open Overview");
+    assert_eq!(open.and_then(|e| e.shortcut.as_deref()), Some("Ctrl+Alt+O"));
 }
 
 /// Every item the File, Edit, View and Window menus offered at a7174c9,
@@ -513,8 +518,8 @@ fn items_sit_in_their_noun_menus() {
         ("Pane", Command::PromotePane(t)),
         ("Workspace", Command::ToggleScratch),
         ("Workspace", Command::PromoteScratch),
-        ("Window", Command::NewWindow),
-        ("Window", Command::OpenOverview),
+        ("File", Command::NewWindow),
+        ("Workspace", Command::OpenOverview),
     ] {
         let (found, _) = find(&cx, command).unwrap_or_else(|| panic!("{command:?} is missing"));
         assert_eq!(found, menu, "{command:?}");

@@ -1,5 +1,5 @@
-//! Tests for menu mode's keys, over the real bar order (Terminal 0, Tab 1,
-//! Workspace 2, Window 3, View 4) with test entries.
+//! Tests for menu mode's keys, over the real bar order (File 0, Edit 1,
+//! Pane 2, Tab 3, Workspace 4, Help 5) with test entries.
 
 use super::*;
 use crate::menu_tree::{TOP_MENUS, assign_letters};
@@ -12,7 +12,8 @@ fn term() -> TerminalId {
 
 /// The entries of one top menu: Terminal has a disabled Copy, a submenu
 /// at index 1, a separator and Paste; Tab has New Tab with Profile (two
-/// profiles keyed 1 and 2); Window has New Window.
+/// profiles keyed 1 and 2); Workspace has New Window keyed w (the letter
+/// that opens Workspace).
 fn menu(top: usize) -> Vec<Entry> {
     let mut v = match top {
         0 => vec![
@@ -34,8 +35,8 @@ fn menu(top: usize) -> Vec<Entry> {
                 ],
             ),
         ],
-        5 => vec![
-            Entry::command("New Window", Command::NewWindow),
+        4 => vec![
+            Entry::command("New Window", Command::NewWindow).key('w'),
             Entry::separator(),
             Entry::command("Close Window", Command::CloseWindow),
         ],
@@ -96,9 +97,9 @@ fn opened(path: &[usize]) -> MenuBarMode {
 #[test]
 fn letter_opens_then_runs() {
     let mut n = nav(MenuBarMode::Bar);
-    assert_eq!(press(&mut n, Key::N), MenuKey::Consumed);
-    assert_eq!(n.mode, opened(&[5]));
-    let new_window = key_of(letter(&[5], "New Window"));
+    assert_eq!(press(&mut n, Key::W), MenuKey::Consumed);
+    assert_eq!(n.mode, opened(&[4]));
+    let new_window = key_of(letter(&[4], "New Window"));
     assert_eq!(press(&mut n, new_window), MenuKey::Run(Command::NewWindow));
     assert_eq!(n.mode, MenuBarMode::Off);
 }
@@ -107,10 +108,10 @@ fn letter_opens_then_runs() {
 fn shift_letter_picks_too() {
     let mut n = nav(MenuBarMode::Bar);
     assert_eq!(
-        menu_key(&mut n, TOP_MENUS, &open, Key::N, Modifiers::SHIFT),
+        menu_key(&mut n, TOP_MENUS, &open, Key::W, Modifiers::SHIFT),
         MenuKey::Consumed
     );
-    assert_eq!(n.mode, opened(&[5]));
+    assert_eq!(n.mode, opened(&[4]));
 }
 
 #[test]
@@ -144,14 +145,14 @@ fn unknown_key_is_consumed_and_changes_nothing() {
     let cases: &[(MenuBarMode, Key, Modifiers)] = &[
         // No top menu has q.
         (MenuBarMode::Bar, Key::Q, none()),
-        // Nothing in Window has z.
-        (opened(&[5]), Key::Z, none()),
+        // Nothing in Workspace has z.
+        (opened(&[4]), Key::Z, none()),
         // A letter with Ctrl or Alt is not a pick.
-        (opened(&[5]), Key::N, Modifiers::CTRL),
-        (MenuBarMode::Bar, Key::N, Modifiers::ALT),
-        (opened(&[5]), Key::F5, none()),
-        (opened(&[5]), Key::Space, none()),
-        (opened(&[5]), Key::Backspace, none()),
+        (opened(&[4]), Key::W, Modifiers::CTRL),
+        (MenuBarMode::Bar, Key::W, Modifiers::ALT),
+        (opened(&[4]), Key::F5, none()),
+        (opened(&[4]), Key::Space, none()),
+        (opened(&[4]), Key::Backspace, none()),
     ];
     for (mode, key, mods) in cases {
         let mut n = nav(mode.clone());
@@ -210,9 +211,9 @@ fn arrows_and_enter_navigate() {
     assert_eq!(n.mode, MenuBarMode::Off);
 
     // Left and Right switch top menus, wrapping.
-    let mut n = nav(opened(&[5]));
+    let mut n = nav(opened(&[4]));
     press(&mut n, Key::ArrowRight);
-    assert_eq!(n.mode, opened(&[6]));
+    assert_eq!(n.mode, opened(&[5]));
     press(&mut n, Key::ArrowRight);
     assert_eq!(n.mode, opened(&[0]));
     press(&mut n, Key::ArrowRight);
@@ -223,7 +224,7 @@ fn arrows_and_enter_navigate() {
     // In the bar, Left and Right move the highlight; Enter opens it.
     let mut n = nav(MenuBarMode::Bar);
     press(&mut n, Key::ArrowLeft);
-    assert_eq!(n.highlight, Some(6));
+    assert_eq!(n.highlight, Some(5));
     press(&mut n, Key::ArrowRight);
     assert_eq!(n.highlight, Some(0));
     press(&mut n, Key::ArrowRight);
@@ -390,16 +391,16 @@ fn held_letters_and_enter_do_not_repeat_but_arrows_do() {
     };
     let mut n = nav(MenuBarMode::Bar);
     assert_eq!(
-        menu_event(&mut n, &inp, &key_ev(Key::N, true, none())),
+        menu_event(&mut n, &inp, &key_ev(Key::W, true, none())),
         Some(MenuKey::Consumed)
     );
-    assert_eq!(n.mode, opened(&[5]));
-    // The repeat of the N that opened Window must not pick New Window (n).
+    assert_eq!(n.mode, opened(&[4]));
+    // The repeat of the W that opened Workspace must not pick New Window (w).
     assert_eq!(
-        menu_event(&mut n, &inp, &repeat(Key::N)),
+        menu_event(&mut n, &inp, &repeat(Key::W)),
         Some(MenuKey::Consumed)
     );
-    assert_eq!(n.mode, opened(&[5]));
+    assert_eq!(n.mode, opened(&[4]));
     // Arrows repeat; Enter and Esc do not.
     assert_eq!(
         menu_event(&mut n, &inp, &repeat(Key::ArrowDown)),
@@ -414,7 +415,7 @@ fn held_letters_and_enter_do_not_repeat_but_arrows_do() {
         menu_event(&mut n, &inp, &repeat(Key::Escape)),
         Some(MenuKey::Consumed)
     );
-    assert_eq!((n.mode.clone(), n.highlight), (opened(&[5]), Some(0)));
+    assert_eq!((n.mode.clone(), n.highlight), (opened(&[4]), Some(0)));
 }
 
 #[test]
@@ -472,7 +473,8 @@ fn alt_tab_away_is_not_a_tap() {
 #[test]
 fn alt_letter_opens_only_top_letters() {
     assert_eq!(alt_letter_opens(TOP_MENUS, Key::T, Modifiers::ALT), Some(3));
-    assert_eq!(alt_letter_opens(TOP_MENUS, Key::N, Modifiers::ALT), Some(5));
+    assert_eq!(alt_letter_opens(TOP_MENUS, Key::W, Modifiers::ALT), Some(4));
+    assert_eq!(alt_letter_opens(TOP_MENUS, Key::N, Modifiers::ALT), None);
     assert_eq!(alt_letter_opens(TOP_MENUS, Key::Q, Modifiers::ALT), None);
     assert_eq!(
         alt_letter_opens(TOP_MENUS, Key::T, Modifiers::ALT | Modifiers::SHIFT),

@@ -250,7 +250,7 @@ how to run it: `docs/rules/process/releasing.md`.
 - **No "jump to next" shortcut** (owner's decision); the Overview and tray cover it.
 - Desktop notifications, configurable per state, with "only when the terminal isn't visible and focused" as the default.
 - **As built (ADR-0021; user guide `docs/user/notifications-and-tray.md`):**
-  - The Overview is an overlay inside the window it is opened from (Ctrl+Shift+O, Window → Open Overview, the palette), not a separate window. Opened from the tray with no window open, a new window shows only the Overview and attaches whatever you pick in place. There is no pop-out window.
+  - The Overview is an overlay inside the window it is opened from (Ctrl+Shift+O, Workspace → Open Overview, the palette), not a separate window. Opened from the tray with no window open, a new window shows only the Overview and attaches whatever you pick in place. There is no pop-out window.
   - A small helper, `jetty-tray`, owns the tray icon and the desktop notifications, so both work with no window open. The server starts it and restarts it a bounded number of times.
   - **Mute** silences a terminal and drops it from the tray count; **Watch** notifies on every change into a state other than Idle.
   - Notifications stack (one per event) and are withdrawn when someone looks at the terminal or it ends. A Needs you
