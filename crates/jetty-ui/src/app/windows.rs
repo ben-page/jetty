@@ -179,12 +179,16 @@ impl ClientApp {
                 to: AttachTo::Workspace(id),
                 launch: None,
             }),
-            WindowTarget::NewWorkspace { cwd_from, profile } => {
+            WindowTarget::NewWorkspace {
+                cwd_from,
+                profile,
+                name,
+            } => {
                 let launch = self
                     .profiles
                     .first_launch(&self.settings, profile.as_deref());
                 if let WorkspaceOutcome::Send(msg) =
-                    new_workspace(WindowMode::Single, cwd_from, launch)
+                    new_workspace(WindowMode::Single, cwd_from, launch, name)
                 {
                     self.send(msg);
                 }
@@ -202,7 +206,11 @@ impl ClientApp {
     /// New Window: a window on a new workspace whose tab starts in
     /// `cwd_from`'s folder and runs `profile` (`None`: the default).
     pub(super) fn new_window(&mut self, cwd_from: Option<TerminalId>, profile: Option<String>) {
-        self.queue_launch(WindowTarget::NewWorkspace { cwd_from, profile });
+        self.queue_launch(WindowTarget::NewWorkspace {
+            cwd_from,
+            profile,
+            name: None,
+        });
     }
 
     /// The server asked for a window on `workspace`.
@@ -340,6 +348,7 @@ mod tests {
             target: WindowTarget::NewWorkspace {
                 cwd_from: None,
                 profile: None,
+                name: None,
             },
             activation_token: None,
         };
@@ -364,6 +373,7 @@ mod tests {
         w.queue(WindowTarget::NewWorkspace {
             cwd_from: Some(TerminalId::from(4)),
             profile: None,
+            name: None,
         });
         assert!(w.launches.token_request(t), "asks for an activation token");
         let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
@@ -372,6 +382,7 @@ mod tests {
             WindowTarget::NewWorkspace {
                 cwd_from: Some(TerminalId::from(4)),
                 profile: None,
+                name: None,
             }
         );
         assert!(w.launches.is_empty());
@@ -384,6 +395,7 @@ mod tests {
         w.queue(WindowTarget::NewWorkspace {
             cwd_from: None,
             profile: Some("Claude Code here".into()),
+            name: None,
         });
         assert!(w.launches.token_request(t));
         let l = w.launches.next(None, t + TOKEN_WAIT).expect("a launch");
@@ -392,6 +404,7 @@ mod tests {
             WindowTarget::NewWorkspace {
                 cwd_from: None,
                 profile: Some("Claude Code here".into()),
+                name: None,
             }
         );
     }
@@ -433,10 +446,12 @@ mod tests {
         w.queue(WindowTarget::NewWorkspace {
             cwd_from: Some(TerminalId::from(4)),
             profile: None,
+            name: None,
         });
         w.queue(WindowTarget::NewWorkspace {
             cwd_from: None,
             profile: None,
+            name: None,
         });
         assert!(w.launches.token_request(t), "the first launch asks");
         assert!(
@@ -451,6 +466,7 @@ mod tests {
                 WindowTarget::NewWorkspace {
                     cwd_from: Some(TerminalId::from(4)),
                     profile: None,
+                    name: None,
                 },
                 Some("tok-1".to_owned())
             ))
@@ -465,6 +481,7 @@ mod tests {
                 WindowTarget::NewWorkspace {
                     cwd_from: None,
                     profile: None,
+                    name: None,
                 },
                 Some("tok-2".to_owned())
             ))
@@ -480,6 +497,7 @@ mod tests {
         q.push(WindowTarget::NewWorkspace {
             cwd_from: None,
             profile: None,
+            name: None,
         });
         q.push(ws(2));
         assert!(q.token_request(t), "the first is waiting for its token");
@@ -498,6 +516,7 @@ mod tests {
                     WindowTarget::NewWorkspace {
                         cwd_from: None,
                         profile: None,
+                        name: None,
                     },
                     None
                 ),
@@ -533,7 +552,10 @@ mod tests {
             app.take_sent(),
             vec![
                 ClientMsg::SwitchWorkspace {
-                    to: AttachTo::NewWorkspace { cwd_from: None },
+                    to: AttachTo::NewWorkspace {
+                        cwd_from: None,
+                        name: None
+                    },
                     launch,
                 },
                 ClientMsg::SwitchWorkspace {
@@ -551,13 +573,15 @@ mod tests {
         app.queue_launch(WindowTarget::NewWorkspace {
             cwd_from: Some(TerminalId::from(4)),
             profile: Some(name.clone()),
+            name: None,
         });
         let launch = app.profiles.first_launch(&app.settings, Some(&name));
         assert_eq!(
             app.take_sent(),
             vec![ClientMsg::SwitchWorkspace {
                 to: AttachTo::NewWorkspace {
-                    cwd_from: Some(TerminalId::from(4))
+                    cwd_from: Some(TerminalId::from(4)),
+                    name: None,
                 },
                 launch,
             }]
@@ -591,7 +615,8 @@ mod tests {
                 [
                     Some(WindowTarget::NewWorkspace {
                         cwd_from: None,
-                        profile: None
+                        profile: None,
+                        name: None,
                     }),
                     Some(ws(7))
                 ],
@@ -638,7 +663,10 @@ mod tests {
         assert_eq!(
             app.take_sent(),
             vec![ClientMsg::SwitchWorkspace {
-                to: AttachTo::NewWorkspace { cwd_from: Some(t) },
+                to: AttachTo::NewWorkspace {
+                    cwd_from: Some(t),
+                    name: None,
+                },
                 launch,
             }]
         );

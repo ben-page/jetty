@@ -37,8 +37,8 @@ fn assert_bytes<T: serde::Serialize>(msg: &T, want: &str) {
 }
 
 #[test]
-fn proto_version_is_22() {
-    assert_eq!(PROTO_VERSION, 22);
+fn proto_version_is_23() {
+    assert_eq!(PROTO_VERSION, 23);
 }
 
 /// The handshake's bytes never change shape (ADR-0029): a newer or older
@@ -80,13 +80,52 @@ fn handshake_messages_are_frozen() {
 }
 
 #[test]
+fn new_workspace_attach_is_pinned() {
+    // AttachTo::NewWorkspace is AttachTo variant 2, its `cwd_from` an
+    // Option, then (PROTO_VERSION 23) its `name` an Option.
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::NewWorkspace {
+                cwd_from: Some(TerminalId::from(9)),
+                name: None,
+            },
+            launch: None,
+            env: Box::default(),
+        },
+        "0a 00 00 00 16 02 01 09 00 00 00 00 00 00",
+    );
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None,
+            },
+            launch: None,
+            env: Box::default(),
+        },
+        "09 00 00 00 16 02 00 00 00 00 00 00 00",
+    );
+    assert_bytes(
+        &ClientMsg::Attach {
+            to: AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: Some("ab".into()),
+            },
+            launch: None,
+            env: Box::default(),
+        },
+        "0c 00 00 00 16 02 00 01 02 61 62 00 00 00 00 00",
+    );
+}
+
+#[test]
 fn client_messages_are_pinned() {
     assert_bytes(
         &ClientMsg::Hello {
             proto: PROTO_VERSION,
             client_version: "jetty".into(),
         },
-        "08 00 00 00 00 16 05 6a 65 74 74 79",
+        "08 00 00 00 00 17 05 6a 65 74 74 79",
     );
     assert_bytes(
         &ClientMsg::Input {
@@ -114,25 +153,6 @@ fn client_messages_are_pinned() {
             env: Box::default(),
         },
         "08 00 00 00 16 01 07 00 00 00 00 00",
-    );
-    // AttachTo::NewWorkspace is AttachTo variant 2, its `cwd_from` an Option.
-    assert_bytes(
-        &ClientMsg::Attach {
-            to: AttachTo::NewWorkspace {
-                cwd_from: Some(TerminalId::from(9)),
-            },
-            launch: None,
-            env: Box::default(),
-        },
-        "09 00 00 00 16 02 01 09 00 00 00 00 00",
-    );
-    assert_bytes(
-        &ClientMsg::Attach {
-            to: AttachTo::NewWorkspace { cwd_from: None },
-            launch: None,
-            env: Box::default(),
-        },
-        "08 00 00 00 16 02 00 00 00 00 00 00",
     );
     assert_bytes(
         &ClientMsg::ClaimDroppedTab {

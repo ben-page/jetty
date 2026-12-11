@@ -176,6 +176,7 @@ fn switch_to_new_workspace_starts_one_tab() {
         &a,
         AttachTo::NewWorkspace {
             cwd_from: Some(TerminalId::from(a_term)),
+            name: None,
         },
     );
     let view = a.wait_workspace(|w| w.id != old && !w.tabs.is_empty());
@@ -186,6 +187,56 @@ fn switch_to_new_workspace_starts_one_tab() {
     let t = active_terms(&view)[0];
     a.type_str(t, "pwd\n");
     a.wait_screen(t, &dir);
+}
+
+/// A new workspace asked for with a name has it, trimmed, from its first
+/// view; a blank name leaves it the generated one.
+#[test]
+fn switch_to_a_named_new_workspace() {
+    let server = TestServer::start();
+    let (mut a, _) = attach(&server);
+    let old = shown_id(&a);
+    switch(
+        &a,
+        AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: Some("  release prep ".into()),
+        },
+    );
+    let view = a.wait_workspace(|w| w.id != old);
+    assert_eq!(view.name, "release prep");
+    wait_entry(&mut a, view.id, |s| s.name == "release prep" && s.shown);
+
+    let named = view.id;
+    switch(
+        &a,
+        AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: Some("   ".into()),
+        },
+    );
+    let view = a.wait_workspace(|w| w.id != named);
+    assert!(
+        !view.name.trim().is_empty() && view.name != "release prep",
+        "a generated name: {:?}",
+        view.name
+    );
+}
+
+/// A new window asked for with a name (New Workspace in window mode) shows a
+/// workspace of that name.
+#[test]
+fn attach_to_a_named_new_workspace() {
+    let server = TestServer::start();
+    let mut c = attach_with(
+        &server,
+        AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: Some("docs".into()),
+        },
+    );
+    let view = c.wait_workspace(|w| !w.tabs.is_empty());
+    assert_eq!(view.name, "docs");
 }
 
 #[test]
@@ -473,7 +524,13 @@ fn single_mode_new_workspace_switches_this_window() {
     let old = shown_id(&a);
     set_mode(&a, WindowModeView::Single);
 
-    switch(&a, AttachTo::NewWorkspace { cwd_from: None });
+    switch(
+        &a,
+        AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
+    );
     let view = a.wait_workspace(|w| w.id != old && !w.tabs.is_empty());
     assert_eq!(view.tabs.len(), 1);
     wait_entry(&mut a, old, |s| !s.shown);

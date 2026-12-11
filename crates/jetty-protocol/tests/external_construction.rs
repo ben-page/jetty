@@ -64,12 +64,14 @@ fn server_can_build_scratch_and_attach_types() {
     assert_eq!(AttachTo::default(), AttachTo::Default);
     let fresh = AttachTo::NewWorkspace {
         cwd_from: Some(TerminalId::from(9)),
+        name: Some("release prep".into()),
     };
     assert!(matches!(
         fresh,
         AttachTo::NewWorkspace {
-            cwd_from: Some(t)
-        } if t == TerminalId::from(9)
+            cwd_from: Some(t),
+            name: Some(ref n),
+        } if t == TerminalId::from(9) && n == "release prep"
     ));
 }
 

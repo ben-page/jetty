@@ -45,6 +45,7 @@ fn new_terminal_target(
     Some(WindowTarget::NewWorkspace {
         cwd_from: keys,
         profile: Some(profile.name.clone()),
+        name: None,
     })
 }
 
@@ -202,9 +203,12 @@ impl ClientApp {
     pub(super) fn run_workspace_command(&mut self, cmd: Command) {
         let mode = self.settings.workspaces.window_mode;
         match cmd {
+            // Asks for a name first: the dialog's Create runs
+            // `start_new_workspace`.
             Command::NewWorkspace => {
-                let launch = self.profiles.default_launch(&self.settings);
-                self.carry_out(new_workspace(mode, self.focused, launch));
+                self.open_dialog(Dialog::NewWorkspace {
+                    text: String::new(),
+                });
             }
             Command::RenameWorkspace => {
                 if let Some(ws) = &self.ws {
@@ -243,11 +247,31 @@ impl ClientApp {
         }
     }
 
+    /// Starts a new workspace named `name` (`None`: a generated name), its
+    /// tab running the default profile: in switcher and single window mode
+    /// this window shows it, in window mode a new window opens on it, and a
+    /// window with no workspace attaches it in place. New Workspace, once
+    /// named; New Window's shortcut in single window mode, unnamed.
+    pub(super) fn start_new_workspace(&mut self, name: Option<String>) {
+        if !self.has_workspace() {
+            self.attach_new_here(self.settings.default_profile_index(), name);
+            return;
+        }
+        let mode = self.settings.workspaces.window_mode;
+        let launch = self.profiles.default_launch(&self.settings);
+        self.carry_out(new_workspace(mode, self.focused, launch, name));
+    }
+
     fn carry_out(&mut self, outcome: WorkspaceOutcome) {
         match outcome {
             WorkspaceOutcome::Send(msg) => self.send(msg),
             WorkspaceOutcome::OpenWindow(id) => self.queue_window(id),
-            WorkspaceOutcome::NewWindow => self.run(Command::NewWindow),
+            // As New Window: its tab in the keyboard's terminal's folder.
+            WorkspaceOutcome::NewWindow(name) => self.queue_launch(WindowTarget::NewWorkspace {
+                cwd_from: self.key_target(),
+                profile: None,
+                name,
+            }),
             WorkspaceOutcome::Notice(text) => self.show_notice(text),
             WorkspaceOutcome::Nothing => {}
         }
@@ -301,6 +325,7 @@ mod tests {
             Some(WindowTarget::NewWorkspace {
                 cwd_from: focused,
                 profile: Some(p),
+                name: None,
             })
         };
         let (default, second) = (name(s.default_profile_index()), name(1));

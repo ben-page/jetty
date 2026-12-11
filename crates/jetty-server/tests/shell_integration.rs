@@ -390,7 +390,10 @@ fn launch_split_of_a_terminal_the_client_does_not_own_is_refused() {
     let (_home, server) = server_with_home(|_| {});
     let (mut mine, _) = attach(&server);
     let mut other = server.connect_with(ClientOptions {
-        attach: AttachTo::NewWorkspace { cwd_from: None },
+        attach: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
         ..ClientOptions::default()
     });
     let theirs = active_terms(&other.wait_workspace(|w| !w.tabs.is_empty()))[0];
@@ -471,7 +474,10 @@ fn new_window_attach_starts_the_launched_profile() {
     let (_home, server) = server_with_home(|_| {});
     let (_first, _) = attach(&server);
     let mut launched = server.connect_with(ClientOptions {
-        attach: AttachTo::NewWorkspace { cwd_from: None },
+        attach: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
         launch: Some(spec(
             &["sh", "-c", "echo NW=$PROF; sleep 30"],
             &[("PROF", "yes")],
@@ -484,7 +490,10 @@ fn new_window_attach_starts_the_launched_profile() {
     launched.wait_screen(t, "NW=yes");
 
     let mut plain = server.connect_with(ClientOptions {
-        attach: AttachTo::NewWorkspace { cwd_from: None },
+        attach: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
         ..ClientOptions::default()
     });
     let ws = plain.wait_workspace(|w| !w.tabs.is_empty());
@@ -526,7 +535,10 @@ fn new_window_attach_uses_the_profile_path_cwd() {
     first.wait_screen(active_terms(&ws)[0], &path);
 
     let mut second = server.connect_with(ClientOptions {
-        attach: AttachTo::NewWorkspace { cwd_from: None },
+        attach: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
         launch: in_path(),
         ..ClientOptions::default()
     });
@@ -539,7 +551,10 @@ fn a_broken_first_tab_profile_leaves_its_window_open_with_a_shell() {
     let (_home, server) = server_with_home(|_| {});
     let (_first, _) = attach(&server);
     let mut c = server.connect_with(ClientOptions {
-        attach: AttachTo::NewWorkspace { cwd_from: None },
+        attach: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
         launch: Some(spec(&["/nonexistent/prog"], &[], LaunchCwd::Default)),
         ..ClientOptions::default()
     });

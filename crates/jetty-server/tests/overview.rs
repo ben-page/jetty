@@ -835,13 +835,17 @@ fn empty_window_attaches_a_chosen_workspace() {
     round_trip(&mut e2);
     assert!(e2.workspace.is_none() && !e2.eof, "still an empty window");
 
-    // A new workspace.
+    // A new workspace, with the name the user gave it.
     e2.send(&ClientMsg::SwitchWorkspace {
-        to: AttachTo::NewWorkspace { cwd_from: None },
+        to: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: Some("from the overview".into()),
+        },
         launch: None,
     });
     let ws = e2.wait_workspace(|w| w.tabs.len() == 1);
     assert!(ws.id != d && ws.id != ws_of(&a));
+    assert_eq!(ws.name, "from the overview");
 }
 
 #[test]

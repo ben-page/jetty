@@ -711,8 +711,13 @@ mod tests {
             let spawner = Arc::new(test_support::CwdPanicSpawner::default());
             let mut r = test_support::router_with(spawner, crate::ExitWaits::default());
             let (la, ga) = test_support::link(WindowId::from(1), AttachTo::Default);
-            let (lb, gb) =
-                test_support::link(WindowId::from(2), AttachTo::NewWorkspace { cwd_from: None });
+            let (lb, gb) = test_support::link(
+                WindowId::from(2),
+                AttachTo::NewWorkspace {
+                    cwd_from: None,
+                    name: None,
+                },
+            );
             r.attach(la);
             r.attach(lb);
             let term = r.clients[&WindowId::from(2)]
@@ -742,8 +747,13 @@ mod tests {
         let spawner = Arc::new(test_support::CwdPanicSpawner::default());
         let mut r = test_support::router_with(spawner, crate::ExitWaits::default());
         let (la, _ga) = test_support::link(WindowId::from(1), AttachTo::Default);
-        let (lb, _gb) =
-            test_support::link(WindowId::from(2), AttachTo::NewWorkspace { cwd_from: None });
+        let (lb, _gb) = test_support::link(
+            WindowId::from(2),
+            AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None,
+            },
+        );
         r.attach(la);
         r.attach(lb);
         let term = r.clients[&WindowId::from(2)]

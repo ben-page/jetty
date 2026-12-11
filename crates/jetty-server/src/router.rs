@@ -655,9 +655,11 @@ impl Router {
                 let id = WorkspaceId::from(id.0);
                 self.model.attach_window_to(w, id).map(|fx| (id, fx))
             }
-            AttachTo::NewWorkspace { cwd_from } => {
+            AttachTo::NewWorkspace { cwd_from, name } => {
                 let cwd = self.new_workspace_cwd(link.launch.as_deref(), *cwd_from);
-                self.model.attach_window_to_new(w, cwd, launch)
+                self.new_named_workspace(name.as_deref(), |m| {
+                    m.attach_window_to_new(w, cwd, launch)
+                })
             }
             AttachTo::Overview | AttachTo::Tray => {
                 self.attach_observer(link);

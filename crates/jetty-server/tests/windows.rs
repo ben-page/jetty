@@ -159,6 +159,7 @@ fn attach_to_a_new_workspace_starts_in_the_given_folder_and_skips_detached() {
     let mut fresh = server.connect_with(ClientOptions {
         attach: AttachTo::NewWorkspace {
             cwd_from: Some(TerminalId::from(t)),
+            name: None,
         },
         ..ClientOptions::default()
     });
@@ -646,7 +647,13 @@ fn focus_single(c: &mut TestClient) {
 
 /// A new detached workspace: a window attaches to a new one, then detaches.
 fn detached_workspace(server: &TestServer) -> WorkspaceId {
-    let mut d = attach_with(server, AttachTo::NewWorkspace { cwd_from: None });
+    let mut d = attach_with(
+        server,
+        AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
+    );
     let id = d.wait_workspace(|w| !w.tabs.is_empty()).id;
     d.send(&ClientMsg::Detach);
     // The server ends the connection once the router has detached it.

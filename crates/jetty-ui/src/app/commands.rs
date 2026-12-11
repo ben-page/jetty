@@ -27,7 +27,7 @@ impl ClientApp {
             && let Some(index) = attach_new_profile(&cmd, self.settings.default_profile_index())
         {
             // No workspace here: a new one attaches in place.
-            self.attach_new_here(index);
+            self.attach_new_here(index, None);
             return;
         }
         // With `new_terminal = "window"` this opens a window instead.

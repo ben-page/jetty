@@ -7,9 +7,10 @@
 //! another window (Move Tab to New Window, a tab dropped outside every
 //! window), this executable starts itself again with the hidden option
 //! `--attach-workspace ID`; New Window starts it with the hidden
-//! `--new-workspace [--cwd-from TERMINAL]` (a new workspace whose tab starts
-//! in that terminal's folder). One process per window; the two options
-//! exclude each other.
+//! `--new-workspace [--cwd-from TERMINAL] [--name NAME]` (a new workspace
+//! whose tab starts in that terminal's folder; New Workspace in window mode
+//! passes the name the user gave it). One process per window; the two
+//! options exclude each other. A single window mode handoff carries no name.
 //!
 //! In single window mode (`[workspaces] window_mode = "single"`) a launch
 //! first hands its request to a running server (`jetty_ui::hand_off`): with
@@ -133,6 +134,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     let mut new_workspace = false;
     let mut cwd_from = None;
     let mut profile = None;
+    let mut name = None;
     let mut overview = false;
     let mut confirm_quit_all = false;
     while let Some(arg) = it.next() {
@@ -162,6 +164,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             "--new-workspace" => new_workspace = true,
             "--cwd-from" => cwd_from = Some(parse_id(&arg, "TERMINAL", it.next())?),
             "--profile" => profile = Some(it.next().context("--profile needs NAME")?),
+            "--name" => name = Some(it.next().context("--name needs NAME")?),
             "--overview" => overview = true,
             "--confirm-quit-all" => confirm_quit_all = true,
             "-h" | "--help" => args.help = true,
@@ -184,11 +187,16 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Args> {
         (Some(id), false, None) => AttachTo::Workspace(id.into()),
         (None, true, cwd_from) => AttachTo::NewWorkspace {
             cwd_from: cwd_from.map(Into::into),
+            name: name.take(),
         },
         (None, false, None) => AttachTo::Default,
     };
     if profile.is_some() && !new_workspace {
         bail!("--profile needs --new-workspace");
+    }
+    // Taken by a new workspace's attach above.
+    if name.is_some() {
+        bail!("--name needs --new-workspace");
     }
     args.profile = profile;
     args.overview = overview.then_some(if confirm_quit_all {
@@ -393,7 +401,8 @@ fn start_error_text(stderr: &str) -> Option<String> {
 
 /// The command that opens a window on `launch`'s target: this executable
 /// with `--attach-workspace ID` (a detached workspace), `--new-workspace`
-/// and, if known, `--cwd-from TERMINAL` (New Window), or `--overview` (and
+/// and, if known, `--cwd-from TERMINAL`, `--profile NAME` and `--name NAME`
+/// (New Window, New Workspace in window mode), or `--overview` (and
 /// `--confirm-quit-all`, as the tray starts it), stdin closed, and the
 /// activation token (Wayland's `XDG_ACTIVATION_TOKEN`, X11's
 /// `DESKTOP_STARTUP_ID`) so the new window gets focus. With no token both are
@@ -405,13 +414,20 @@ fn window_command(exe: &Path, launch: &WindowLaunch) -> Command {
         WindowTarget::Workspace(ws) => {
             cmd.arg("--attach-workspace").arg(ws.0.to_string());
         }
-        WindowTarget::NewWorkspace { cwd_from, profile } => {
+        WindowTarget::NewWorkspace {
+            cwd_from,
+            profile,
+            name,
+        } => {
             cmd.arg("--new-workspace");
             if let Some(t) = cwd_from {
                 cmd.arg("--cwd-from").arg(t.0.to_string());
             }
-            if let Some(name) = profile {
-                cmd.arg("--profile").arg(name);
+            if let Some(profile) = profile {
+                cmd.arg("--profile").arg(profile);
+            }
+            if let Some(name) = name {
+                cmd.arg("--name").arg(name);
             }
         }
         WindowTarget::Overview { request } => {
@@ -716,14 +732,18 @@ mod tests {
     fn parses_new_workspace() {
         assert_eq!(
             parse(&["--new-workspace"]).unwrap().attach,
-            AttachTo::NewWorkspace { cwd_from: None }
+            AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None
+            }
         );
         assert_eq!(
             parse(&["--new-workspace", "--cwd-from", "9"])
                 .unwrap()
                 .attach,
             AttachTo::NewWorkspace {
-                cwd_from: Some(9.into())
+                cwd_from: Some(9.into()),
+                name: None,
             }
         );
         assert_eq!(
@@ -731,7 +751,8 @@ mod tests {
                 .unwrap()
                 .attach,
             AttachTo::NewWorkspace {
-                cwd_from: Some(9.into())
+                cwd_from: Some(9.into()),
+                name: None,
             }
         );
         for bad in ["0", "x", "-1", ""] {
@@ -822,6 +843,7 @@ mod tests {
             target: WindowTarget::NewWorkspace {
                 cwd_from,
                 profile: None,
+                name: None,
             },
             activation_token: Some("tok-2".into()),
         };
@@ -836,14 +858,18 @@ mod tests {
         assert_eq!(
             parse_args(args_of(&with).into_iter()).unwrap().attach,
             AttachTo::NewWorkspace {
-                cwd_from: Some(9.into())
+                cwd_from: Some(9.into()),
+                name: None,
             }
         );
         let without = launch(None);
         assert_eq!(args_of(&without), ["--new-workspace"]);
         assert_eq!(
             parse_args(args_of(&without).into_iter()).unwrap().attach,
-            AttachTo::NewWorkspace { cwd_from: None }
+            AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None
+            }
         );
         let cmd = window_command(Path::new("jetty"), &with);
         assert!(
@@ -851,6 +877,51 @@ mod tests {
                 .iter()
                 .all(|(_, v)| v.as_deref() == Some("tok-2")),
             "the token goes to the new window"
+        );
+    }
+
+    #[test]
+    fn parses_and_passes_the_workspace_name() {
+        assert_eq!(
+            parse(&["--new-workspace", "--name", "release prep"])
+                .unwrap()
+                .attach,
+            AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: Some("release prep".into())
+            }
+        );
+        assert!(parse(&["--name", "x"]).is_err(), "needs --new-workspace");
+        assert!(parse(&["--new-workspace", "--name"]).is_err());
+        assert!(parse(&["--overview", "--name", "x"]).is_err());
+        let l = WindowLaunch {
+            target: WindowTarget::NewWorkspace {
+                cwd_from: Some(9.into()),
+                profile: None,
+                name: Some("release prep".into()),
+            },
+            activation_token: None,
+        };
+        let args: Vec<String> = window_command(Path::new("jetty"), &l)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--new-workspace",
+                "--cwd-from",
+                "9",
+                "--name",
+                "release prep"
+            ]
+        );
+        assert_eq!(
+            parse_args(args.into_iter()).unwrap().attach,
+            AttachTo::NewWorkspace {
+                cwd_from: Some(9.into()),
+                name: Some("release prep".into())
+            }
         );
     }
 
@@ -869,6 +940,7 @@ mod tests {
             target: WindowTarget::NewWorkspace {
                 cwd_from: Some(9.into()),
                 profile: Some("Claude Code here".into()),
+                name: None,
             },
             activation_token: None,
         };

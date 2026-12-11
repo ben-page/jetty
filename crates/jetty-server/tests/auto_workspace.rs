@@ -460,7 +460,10 @@ fn fallback_placement_does_not_pull_the_window_back() {
     let (mut c, _t, view) = adopted_window(&rig, WindowModeView::Switcher);
     launch_tab_in(&c, &rig.b);
     c.send(&ClientMsg::SwitchWorkspace {
-        to: AttachTo::NewWorkspace { cwd_from: None },
+        to: AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        },
         launch: None,
     });
     let other = c.wait_workspace(|w| w.id != view.id && !w.tabs.is_empty());

@@ -36,7 +36,9 @@ pub fn handoff_request(mode: WindowMode, attach: &AttachTo) -> Option<HandoffReq
     }
     match attach {
         AttachTo::Default => Some(HandoffRequest::Raise),
-        AttachTo::NewWorkspace { cwd_from } => Some(HandoffRequest::NewWorkspace {
+        // A handoff carries no name: only a window's New Workspace names one,
+        // and in single window mode that starts no process.
+        AttachTo::NewWorkspace { cwd_from, .. } => Some(HandoffRequest::NewWorkspace {
             cwd_from: *cwd_from,
         }),
         AttachTo::Workspace(id) => Some(HandoffRequest::Workspace(*id)),
@@ -185,7 +187,10 @@ mod tests {
     #[test]
     fn only_single_mode_launches_hand_off() {
         let ws = AttachTo::Workspace(WorkspaceId::from(7));
-        let new = AttachTo::NewWorkspace { cwd_from: None };
+        let new = AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: None,
+        };
         assert_eq!(
             handoff_request(WindowMode::Single, &AttachTo::Default),
             Some(HandoffRequest::Raise)

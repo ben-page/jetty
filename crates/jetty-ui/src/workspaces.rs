@@ -96,8 +96,9 @@ pub enum WorkspaceOutcome {
     Send(ClientMsg),
     /// Open a window on this workspace.
     OpenWindow(WorkspaceId),
-    /// Open a window on a new workspace (as New Window does).
-    NewWindow,
+    /// Open a window on a new workspace (as New Window does), named this
+    /// (`None`: a generated name).
+    NewWindow(Option<String>),
     /// Show this notice.
     Notice(&'static str),
     /// Nothing to do.
@@ -134,22 +135,32 @@ pub fn open_workspace(
 }
 
 /// What New Workspace does: switcher and single window mode show a new
-/// workspace here, its tab running `launch` in `cwd_from`'s folder; window
-/// mode opens a new window (as New Window does).
+/// workspace named `name` here (`None`: a generated name), its tab running
+/// `launch` in `cwd_from`'s folder; window mode opens a new window on it (as
+/// New Window does).
 #[must_use]
 pub fn new_workspace(
     mode: WindowMode,
     cwd_from: Option<TerminalId>,
     launch: Option<LaunchSpec>,
+    name: Option<String>,
 ) -> WorkspaceOutcome {
     if mode.switches() {
         WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
-            to: AttachTo::NewWorkspace { cwd_from },
+            to: AttachTo::NewWorkspace { cwd_from, name },
             launch,
         })
     } else {
-        WorkspaceOutcome::NewWindow
+        WorkspaceOutcome::NewWindow(name)
     }
+}
+
+/// The name the New Workspace dialog's `text` gives (see [`cut_name`]);
+/// `None` when it is blank: the server then generates one.
+#[must_use]
+pub fn new_workspace_name(text: &str) -> Option<String> {
+    let name = cut_name(text);
+    (!name.is_empty()).then_some(name)
 }
 
 /// The rename for the dialog's `text` (see [`cut_name`]). Empty text, or
@@ -193,7 +204,7 @@ pub fn workspace_switcher(
                     }
                 }
                 ui.separator();
-                if ui.selectable_label(false, "New Workspace").clicked() {
+                if ui.selectable_label(false, "New Workspace…").clicked() {
                     picked = Some(Command::NewWorkspace);
                 }
                 if let Some(here) = entries.iter().find(|e| e.here)
@@ -362,15 +373,49 @@ mod tests {
         let mut launch = LaunchSpec::default();
         launch.cwd = LaunchCwd::FromTerminal(t);
         assert_eq!(
-            new_workspace(WindowMode::Switcher, Some(t), Some(launch.clone())),
+            new_workspace(WindowMode::Switcher, Some(t), Some(launch.clone()), None),
             WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
-                to: AttachTo::NewWorkspace { cwd_from: Some(t) },
+                to: AttachTo::NewWorkspace {
+                    cwd_from: Some(t),
+                    name: None
+                },
                 launch: Some(launch.clone()),
             })
         );
         assert_eq!(
-            new_workspace(WindowMode::Window, Some(t), Some(launch)),
-            WorkspaceOutcome::NewWindow
+            new_workspace(
+                WindowMode::Switcher,
+                None,
+                None,
+                Some("release prep".into())
+            ),
+            WorkspaceOutcome::Send(ClientMsg::SwitchWorkspace {
+                to: AttachTo::NewWorkspace {
+                    cwd_from: None,
+                    name: Some("release prep".into())
+                },
+                launch: None,
+            })
+        );
+        assert_eq!(
+            new_workspace(
+                WindowMode::Window,
+                Some(t),
+                Some(launch),
+                Some("docs".into())
+            ),
+            WorkspaceOutcome::NewWindow(Some("docs".into()))
+        );
+    }
+
+    #[test]
+    fn a_blank_new_workspace_name_is_none() {
+        assert_eq!(new_workspace_name("  docs  "), Some("docs".to_owned()));
+        assert_eq!(new_workspace_name("   "), None);
+        assert_eq!(new_workspace_name(""), None);
+        assert_eq!(
+            new_workspace_name(&"é".repeat(300)).map(|n| n.chars().count()),
+            Some(MAX_TITLE)
         );
     }
 
@@ -383,8 +428,8 @@ mod tests {
             );
         }
         assert_eq!(
-            new_workspace(WindowMode::Single, None, None),
-            new_workspace(WindowMode::Switcher, None, None)
+            new_workspace(WindowMode::Single, None, None, None),
+            new_workspace(WindowMode::Switcher, None, None, None)
         );
     }
 

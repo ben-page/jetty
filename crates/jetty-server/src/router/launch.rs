@@ -177,6 +177,27 @@ impl Router {
             .or_else(|| cwd_from.and_then(|t| self.known_cwd(t.into())))
     }
 
+    /// Shows a new workspace in `w` for `AttachTo::NewWorkspace` (`create`
+    /// asks the model for it), then names it `name` as a rename would
+    /// (trimmed and cut; blank or `None` keeps the generated name), in the
+    /// same step: no view goes out with the generated name. The model's
+    /// answer, with the rename's effects added.
+    pub(super) fn new_named_workspace(
+        &mut self,
+        name: Option<&str>,
+        create: impl FnOnce(&mut jetty_core::Model) -> Option<(WorkspaceId, Vec<Effect>)>,
+    ) -> Option<(WorkspaceId, Vec<Effect>)> {
+        let (ws, mut fx) = create(&mut self.model)?;
+        if let Some(name) = name {
+            for e in self.model.rename_workspace(ws, name.to_owned()) {
+                if !fx.contains(&e) {
+                    fx.push(e);
+                }
+            }
+        }
+        Some((ws, fx))
+    }
+
     /// The context a launch's folder is known to have: that of the terminal
     /// it takes its folder from (`cwd` is that terminal's known folder,
     /// [`launch_cwd`](Self::launch_cwd)), when it has a folder and a context.

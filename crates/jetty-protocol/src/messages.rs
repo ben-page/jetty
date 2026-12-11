@@ -681,12 +681,17 @@ pub enum AttachTo {
     Default,
     /// This workspace, if it exists and is detached.
     Workspace(WorkspaceId),
-    /// A new workspace with one tab (New Window); never a detached one.
+    /// A new workspace with one tab (New Window, New Workspace); never a
+    /// detached one.
     NewWorkspace {
         /// The tab starts in this terminal's folder (it may belong to
         /// another window; only its folder is read). `None` or unknown: the
         /// default folder.
         cwd_from: Option<TerminalId>,
+        /// The name the user gave it, taken as a rename takes one (trimmed
+        /// and cut; it is then never named after its repo). `None` or blank:
+        /// a generated name. Appended in `PROTO_VERSION` 23.
+        name: Option<String>,
     },
     /// A window with no workspace yet, showing only the Overview. Appended in
     /// `PROTO_VERSION` 9; only `Attach` takes it. The window then picks a workspace with
@@ -733,7 +738,10 @@ impl HandoffRequest {
     pub fn attach_to(self) -> AttachTo {
         match self {
             Self::Raise => AttachTo::Default,
-            Self::NewWorkspace { cwd_from } => AttachTo::NewWorkspace { cwd_from },
+            Self::NewWorkspace { cwd_from } => AttachTo::NewWorkspace {
+                cwd_from,
+                name: None,
+            },
             Self::Workspace(id) => AttachTo::Workspace(id),
         }
     }
@@ -1893,7 +1901,10 @@ mod tests {
                 env: Box::default(),
             },
             ClientMsg::Attach {
-                to: AttachTo::NewWorkspace { cwd_from: None },
+                to: AttachTo::NewWorkspace {
+                    cwd_from: None,
+                    name: None,
+                },
                 launch: Some(full_spec()),
                 env: Box::default(),
             },
@@ -1905,6 +1916,7 @@ mod tests {
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace {
                     cwd_from: Some(t(3)),
+                    name: Some("w".repeat(256)),
                 },
                 launch: None,
                 env: Box::default(),
@@ -1949,7 +1961,10 @@ mod tests {
                 launch: None,
             },
             ClientMsg::SwitchWorkspace {
-                to: AttachTo::NewWorkspace { cwd_from: None },
+                to: AttachTo::NewWorkspace {
+                    cwd_from: None,
+                    name: None,
+                },
                 launch: Some(full_spec()),
             },
             ClientMsg::RenameWorkspace {
@@ -2385,13 +2400,21 @@ mod tests {
     }
 
     #[test]
-    fn attach_to_new_workspace_roundtrips_both_forms() {
-        let attach = |cwd_from| ClientMsg::Attach {
-            to: AttachTo::NewWorkspace { cwd_from },
+    fn attach_to_new_workspace_roundtrips_every_form() {
+        let attach = |cwd_from, name: Option<&str>| ClientMsg::Attach {
+            to: AttachTo::NewWorkspace {
+                cwd_from,
+                name: name.map(str::to_owned),
+            },
             launch: None,
             env: Box::default(),
         };
-        roundtrip(vec![attach(None), attach(Some(t(7)))]);
+        roundtrip(vec![
+            attach(None, None),
+            attach(Some(t(7)), None),
+            attach(None, Some("release prep")),
+            attach(Some(t(7)), Some("")),
+        ]);
     }
 
     fn sample_core() -> jetty_core::Layout {

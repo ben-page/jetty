@@ -132,11 +132,14 @@ about 2 seconds of a branch switch made elsewhere, for example in another termin
 
 The **Workspace** menu holds:
 
-- **New Workspace**, **Rename Workspace…** and **End Workspace…** (see [Ending a workspace](#ending-a-workspace)).
-  A new workspace gets a two-word name such as `brave-otter`; a workspace made for a repository takes the
-  repository's name, and a workspace you renamed keeps its name.
+- **New Workspace…**, **Rename Workspace…** and **End Workspace…** (see [Ending a workspace](#ending-a-workspace)).
+  New Workspace first asks for a name (from the menu, the workspace dropdown, the command palette or its shortcut);
+  Cancel creates nothing. Left empty, or for a workspace made another way (New Window, a moved tab), it gets a two-word
+  name such as `brave-otter`; a workspace made for a repository takes the repository's name, and a workspace you named
+  or renamed keeps its name.
 - **Switch to Workspace:** every workspace, the current one checked. One shown in another window is marked
   "(in another window)".
+- **Open Overview**.
 - **Move Tab to Workspace:** the other workspaces, then New Workspace.
 - **Scratch Terminal** and **Promote Scratch to Tab**, as before.
 
@@ -196,7 +199,8 @@ switcher, the menus and the Overview.
   showed stays in the list. Picking one that another window shows swaps them: that window now shows the workspace this
   one was showing. New Workspace replaces this window's workspace with a new one, in the focused terminal's folder.
 - **`"single"`: as `"switcher"`, and nothing opens a second window.** New Window, the Overview's Move to New Window and Move Tab to
-  New Window are not in the menus or the command palette. New Window's shortcut starts a new workspace in this window; Move
+  New Window are not in the menus or the command palette. New Window's shortcut starts a new workspace in this window
+  without asking for a name; Move
   Tab to New Window's does nothing. Opening a detached workspace shows it here, and a tab dragged out of the window
   moves to a new workspace of its own. Where a moved tab or pane ends up follows the switcher column of the table above:
   moved from a menu (Move Tab to Workspace, Move Pane to Workspace), it leaves the window where it is.

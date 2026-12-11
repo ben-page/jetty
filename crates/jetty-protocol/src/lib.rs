@@ -80,4 +80,5 @@ pub use version::{SUPPORTED_PROTOS, accepts, pick_proto};
 /// - 20: a restored terminal's held command (`TerminalView::held_command`) and `AnswerHeld` (ADR-0034).
 /// - 21: `MoveTerminalToNewWindow`.
 /// - 22: `LinkAt` with `ServerMsg::Link`, the link under a position.
-pub const PROTO_VERSION: u32 = 22;
+/// - 23: `AttachTo::NewWorkspace::name`, a new workspace named by the user.
+pub const PROTO_VERSION: u32 = 23;

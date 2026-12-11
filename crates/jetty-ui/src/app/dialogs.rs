@@ -1,5 +1,6 @@
 //! The modal dialogs: showing the open one (the command palette, a
-//! confirmation, the re-run dialog, renaming a tab or a workspace) and
+//! confirmation, the re-run dialog, renaming a tab or a workspace, naming a
+//! new workspace) and
 //! carrying out its choice; building the Quit and End Everything
 //! confirmation and the re-run dialog for Reopen and for a restored
 //! terminal's held command.
@@ -19,7 +20,7 @@ use super::{ClientApp, Confirmed, Dialog, help};
 use crate::consent::{self, ConsentPick};
 use crate::menus::{cut_name, session_label};
 use crate::palette::{self, PaletteOutcome, PaletteTarget};
-use crate::workspaces::rename_message;
+use crate::workspaces::{new_workspace_name, rename_message};
 
 /// The tallest the re-run dialog's command box and the consent dialog's
 /// addition get, in points (a longer text scrolls).
@@ -157,6 +158,8 @@ impl ClientApp {
         let mut notice = None;
         let mut quit_all = false;
         let mut restart_server = false;
+        // New Workspace's Create: the name (`None`: a generated one).
+        let mut create_workspace = None;
         let ctx = self.ctx.clone();
         match dialog {
             Dialog::Confirm { text, ok, then } => {
@@ -206,23 +209,14 @@ impl ClientApp {
                     answered = true;
                 }
             },
-            Dialog::Rename { tab, text } => {
-                let prompt = "Rename tab (leave empty to use the program's title)";
-                if let Some(title) = rename_dialog(&ctx, prompt, text, &mut close) {
-                    send.push(ClientMsg::RenameTab {
-                        tab: *tab,
-                        title: (!title.is_empty()).then_some(title),
-                    });
-                    answered = true;
-                }
-            }
-            Dialog::RenameWorkspace {
-                workspace,
-                current,
-                text,
-            } => {
-                if let Some(name) = rename_dialog(&ctx, "Rename workspace", text, &mut close) {
-                    send.extend(rename_message(*workspace, current, &name));
+            Dialog::Rename { .. }
+            | Dialog::RenameWorkspace { .. }
+            | Dialog::NewWorkspace { .. } => {
+                if let Some(named) = name_dialog(&ctx, dialog, &mut close) {
+                    match named {
+                        Named::Send(msg) => send.extend(msg),
+                        Named::CreateWorkspace(name) => create_workspace = Some(name),
+                    }
                     answered = true;
                 }
             }
@@ -244,6 +238,9 @@ impl ClientApp {
         if restart_server {
             self.restart_server();
         }
+        if let Some(name) = create_workspace {
+            self.start_new_workspace(name);
+        }
     }
 }
 
@@ -257,13 +254,52 @@ fn safe_button(ui: &mut Ui, label: &str, focus: bool) -> egui::Response {
     button
 }
 
-/// A rename dialog for one frame: `prompt`, the text field (focused), then
-/// Rename (or Enter in the field) and Cancel (or Escape). Sets `close` when
-/// the user is done; returns the confirmed name, cut by [`cut_name`] (empty
-/// when the field was left empty).
+/// What a confirmed name dialog does.
+enum Named {
+    /// Send this, if anything (an unchanged workspace name sends nothing).
+    Send(Option<ClientMsg>),
+    /// Start a new workspace with this name (`None`: a generated one).
+    CreateWorkspace(Option<String>),
+}
+
+/// The open rename or New Workspace dialog for one frame: its answer once
+/// confirmed; `None` while it is open or when it closed unanswered (`close`
+/// set). Any other dialog: `None`.
+fn name_dialog(ctx: &Context, dialog: &mut Dialog, close: &mut bool) -> Option<Named> {
+    match dialog {
+        Dialog::Rename { tab, text } => {
+            let prompt = "Rename tab (leave empty to use the program's title)";
+            let title = rename_dialog(ctx, prompt, "Rename", text, close)?;
+            Some(Named::Send(Some(ClientMsg::RenameTab {
+                tab: *tab,
+                title: (!title.is_empty()).then_some(title),
+            })))
+        }
+        Dialog::RenameWorkspace {
+            workspace,
+            current,
+            text,
+        } => {
+            let name = rename_dialog(ctx, "Rename workspace", "Rename", text, close)?;
+            Some(Named::Send(rename_message(*workspace, current, &name)))
+        }
+        Dialog::NewWorkspace { text } => {
+            let prompt = "Name the new workspace (leave empty for a generated name)";
+            let name = rename_dialog(ctx, prompt, "Create", text, close)?;
+            Some(Named::CreateWorkspace(new_workspace_name(&name)))
+        }
+        _ => None,
+    }
+}
+
+/// A name dialog for one frame: `prompt`, the text field (focused), then
+/// the `ok` button (Rename, Create; or Enter in the field) and Cancel (or
+/// Escape). Sets `close` when the user is done; returns the confirmed name,
+/// cut by [`cut_name`] (empty when the field was left empty).
 fn rename_dialog(
     ctx: &Context,
     prompt: &str,
+    ok: &str,
     text: &mut String,
     close: &mut bool,
 ) -> Option<String> {
@@ -281,7 +317,7 @@ fn rename_dialog(
         enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     };
     let (rename, cancel) = dialog_frame::dialog(ctx, NARROW, body, |ui| {
-        let rename = ui.button("Rename").clicked();
+        let rename = ui.button(ok).clicked();
         (rename, ui.button("Cancel").clicked())
     });
     if rename || enter {
@@ -1722,6 +1758,99 @@ mod tests {
         assert!(!app.dialog.is_open());
     }
 
+    /// New Workspace asks for a name first: Create (or Enter) starts the
+    /// workspace with it, a blank name leaves the server to generate one,
+    /// and Cancel (or Escape) starts nothing.
+    #[test]
+    fn new_workspace_asks_for_a_name_first() {
+        use super::super::test_support::AREA;
+        use crate::menus::Command;
+        use jetty_config::WindowMode;
+        use jetty_protocol::AttachTo;
+        let typed = |t: &str| vec![egui::Event::Text(t.into())];
+        let asked = |mode: WindowMode| {
+            let mut app = with_workspace();
+            app.settings.workspaces.window_mode = mode;
+            app.focused = Some(super::super::test_support::term(1));
+            app.run(Command::NewWorkspace);
+            assert!(
+                matches!(app.dialog.as_ref(), Some(Dialog::NewWorkspace { .. })),
+                "{mode:?}: the dialog opens"
+            );
+            assert_eq!(app.take_sent(), vec![], "{mode:?}: nothing yet");
+            app.show_dialog(AREA, 3, Vec::new());
+            app
+        };
+        let switch = |name: Option<&str>, app: &ClientApp| ClientMsg::SwitchWorkspace {
+            to: AttachTo::NewWorkspace {
+                cwd_from: Some(super::super::test_support::term(1)),
+                name: name.map(str::to_owned),
+            },
+            launch: app.profiles.default_launch(&app.settings),
+        };
+
+        // Switcher mode: Enter in the field creates it here, named.
+        let mut app = asked(WindowMode::Switcher);
+        app.show_dialog(AREA, 1, typed(" release prep "));
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(app.take_sent(), vec![switch(Some("release prep"), &app)]);
+        assert!(!app.dialog.is_open());
+
+        // Left empty: a generated name.
+        let mut app = asked(WindowMode::Single);
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(app.take_sent(), vec![switch(None, &app)]);
+
+        // Escape starts nothing.
+        let mut app = asked(WindowMode::Switcher);
+        app.show_dialog(AREA, 1, typed("docs"));
+        app.show_dialog(AREA, 1, press(Key::Escape));
+        assert!(!app.dialog.is_open());
+        assert_eq!(app.take_sent(), vec![]);
+        assert!(app.windows.next_launch_for_test(Some("t".into())).is_none());
+
+        // Window mode: a window opens on it, named.
+        let mut app = asked(WindowMode::Window);
+        app.show_dialog(AREA, 1, typed("docs"));
+        app.show_dialog(AREA, 1, enter());
+        assert_eq!(app.take_sent(), vec![]);
+        let launch = app
+            .windows
+            .next_launch_for_test(Some("t".into()))
+            .expect("a window");
+        assert_eq!(
+            launch.target,
+            crate::WindowTarget::NewWorkspace {
+                cwd_from: app.key_target(),
+                profile: None,
+                name: Some("docs".into()),
+            }
+        );
+
+        // A window with no workspace asks too, then attaches it in place.
+        let mut app = ClientApp::for_test();
+        app.empty = super::super::empty_window::EmptyWindow::new(&AttachTo::Overview);
+        app.run(Command::NewWorkspace);
+        assert!(matches!(
+            app.dialog.as_ref(),
+            Some(Dialog::NewWorkspace { .. })
+        ));
+        app.show_dialog(AREA, 3, Vec::new());
+        app.show_dialog(AREA, 1, typed("docs"));
+        app.show_dialog(AREA, 1, enter());
+        let sent = app.take_sent();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ClientMsg::SwitchWorkspace {
+                    to: AttachTo::NewWorkspace { cwd_from: None, name: Some(n) },
+                    launch: Some(_),
+                }] if n == "docs"
+            ),
+            "{sent:?}"
+        );
+    }
+
     #[test]
     fn quit_all_always_asks_first() {
         let Dialog::Confirm { text, ok, then } = quit_all_dialog() else {
@@ -1786,10 +1915,33 @@ mod tests {
     /// Whether the dialog is the one an opener opens.
     type Opened = fn(&Dialog) -> bool;
 
-    /// Every way the user opens a dialog, by name, with the dialog it opens.
-    fn openers() -> [(&'static str, Opener, Opened); 12] {
+    /// The ways the user opens a name dialog (renaming, naming a new
+    /// workspace), by name, with the dialog each opens.
+    fn name_openers() -> [(&'static str, Opener, Opened); 3] {
         use crate::menus::Command;
         [
+            (
+                "Rename Tab",
+                |a| a.run(Command::RenameTab(0)),
+                |d| matches!(d, Dialog::Rename { .. }),
+            ),
+            (
+                "Rename Workspace",
+                |a| a.run(Command::RenameWorkspace),
+                |d| matches!(d, Dialog::RenameWorkspace { .. }),
+            ),
+            (
+                "New Workspace",
+                |a| a.run(Command::NewWorkspace),
+                |d| matches!(d, Dialog::NewWorkspace { .. }),
+            ),
+        ]
+    }
+
+    /// Every way the user opens a dialog, by name, with the dialog it opens.
+    fn openers() -> impl Iterator<Item = (&'static str, Opener, Opened)> {
+        use crate::menus::Command;
+        let all: [(&'static str, Opener, Opened); 10] = [
             (
                 "Quit All",
                 |a| a.run(Command::QuitAll),
@@ -1822,16 +1974,6 @@ mod tests {
                         }
                     )
                 },
-            ),
-            (
-                "Rename Tab",
-                |a| a.run(Command::RenameTab(0)),
-                |d| matches!(d, Dialog::Rename { .. }),
-            ),
-            (
-                "Rename Workspace",
-                |a| a.run(Command::RenameWorkspace),
-                |d| matches!(d, Dialog::RenameWorkspace { .. }),
             ),
             (
                 "End Workspace",
@@ -1884,7 +2026,8 @@ mod tests {
                     }
                 )
             }),
-        ]
+        ];
+        all.into_iter().chain(name_openers())
     }
 
     /// The Overview's Quit and End Everything, as a click on it leaves it:

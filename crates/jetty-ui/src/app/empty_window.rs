@@ -70,11 +70,15 @@ impl EmptyWindow {
         ClientMsg::SwitchWorkspace { to, launch: None }
     }
 
-    /// The message that attaches a new workspace here, its one tab running
-    /// `launch` (`SwitchWorkspace` from a window with no workspace).
-    pub(super) fn attach_new(launch: LaunchSpec) -> ClientMsg {
+    /// The message that attaches a new workspace named `name` here (`None`:
+    /// a generated name), its one tab running `launch` (`SwitchWorkspace`
+    /// from a window with no workspace).
+    pub(super) fn attach_new(launch: LaunchSpec, name: Option<String>) -> ClientMsg {
         ClientMsg::SwitchWorkspace {
-            to: AttachTo::NewWorkspace { cwd_from: None },
+            to: AttachTo::NewWorkspace {
+                cwd_from: None,
+                name,
+            },
             launch: Some(launch),
         }
     }
@@ -110,12 +114,12 @@ impl EmptyWindow {
 
 /// The profile a launch command starts in a window with no workspace,
 /// where it attaches a new workspace in place running that profile (never
-/// a stray window or shell): New Window, New Tab and New
-/// Workspace the `default` profile, New Tab with Profile its own. `None`
-/// for every other command.
+/// a stray window or shell): New Window and New Tab the `default` profile,
+/// New Tab with Profile its own. `None` for every other command (New
+/// Workspace asks for a name first, then attaches the same way).
 pub(super) fn attach_new_profile(cmd: &Command, default: usize) -> Option<usize> {
     match cmd {
-        Command::NewWindow | Command::NewTab | Command::NewWorkspace => Some(default),
+        Command::NewWindow | Command::NewTab => Some(default),
         Command::NewTabWith(i) => Some(*i),
         _ => None,
     }
@@ -135,9 +139,10 @@ impl ClientApp {
 
     /// A window with no workspace attaches a new one here running the
     /// profile at `index` (as New Tab builds its launch, in the profile's
-    /// own folder); the overlay closes when its view arrives. An index the
-    /// settings no longer have does nothing.
-    pub(super) fn attach_new_here(&mut self, index: usize) {
+    /// own folder), named `name` (`None`: a generated name); the overlay
+    /// closes when its view arrives. An index the settings no longer have
+    /// does nothing.
+    pub(super) fn attach_new_here(&mut self, index: usize, name: Option<String>) {
         let Some(profile) = self.settings.profiles.get(index) else {
             return;
         };
@@ -147,7 +152,7 @@ impl ClientApp {
             self.profiles.home.as_deref(),
             self.settings.shell_integration.enabled,
         );
-        self.send(EmptyWindow::attach_new(spec));
+        self.send(EmptyWindow::attach_new(spec, name));
         self.close_overlay(true);
     }
 
@@ -201,7 +206,10 @@ mod tests {
         for normal in [
             AttachTo::Default,
             AttachTo::Workspace(WorkspaceId::from(2)),
-            AttachTo::NewWorkspace { cwd_from: None },
+            AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None,
+            },
         ] {
             assert!(!EmptyWindow::new(&normal).is_empty(), "{normal:?}");
         }
@@ -251,7 +259,7 @@ mod tests {
     #[test]
     fn new_window_tab_and_workspace_attach_a_new_workspace_in_place() {
         let default = 2;
-        for cmd in [Command::NewWindow, Command::NewTab, Command::NewWorkspace] {
+        for cmd in [Command::NewWindow, Command::NewTab] {
             assert_eq!(attach_new_profile(&cmd, default), Some(2), "{cmd:?}");
         }
         assert_eq!(
@@ -259,6 +267,7 @@ mod tests {
             Some(4)
         );
         for other in [
+            Command::NewWorkspace,
             Command::Split(TerminalId::from(1), SplitDir::Right),
             Command::ToggleScratch,
             Command::OpenOverview,
@@ -270,9 +279,12 @@ mod tests {
         let mut spec = LaunchSpec::default();
         spec.profile = "Claude".into();
         assert_eq!(
-            EmptyWindow::attach_new(spec.clone()),
+            EmptyWindow::attach_new(spec.clone(), Some("docs".into())),
             ClientMsg::SwitchWorkspace {
-                to: AttachTo::NewWorkspace { cwd_from: None },
+                to: AttachTo::NewWorkspace {
+                    cwd_from: None,
+                    name: Some("docs".into())
+                },
                 launch: Some(spec),
             }
         );

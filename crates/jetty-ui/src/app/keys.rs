@@ -329,9 +329,12 @@ impl ClientApp {
         let cmd = match action {
             Action::NewTab => Some(Command::NewTab),
             // Single window mode opens no second window (ADR-0031): New
-            // Window's shortcut acts as New Workspace, Move Tab to New
-            // Window's does nothing.
-            Action::NewWindow if self.single_window() => Some(Command::NewWorkspace),
+            // Window's shortcut starts a new workspace here (with a
+            // generated name: only New Workspace asks for one), Move Tab to
+            // New Window's does nothing.
+            Action::NewWindow if self.single_window() => {
+                return self.start_new_workspace(None);
+            }
             Action::NewWindow => Some(Command::NewWindow),
             Action::ClosePane => keys.map(Command::CloseTerminal),
             Action::SplitRight => focused.map(|t| Command::Split(t, SplitDir::Right)),

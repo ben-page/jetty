@@ -239,6 +239,20 @@ fn check_name(field: &'static str, s: &str) -> Result<(), CapError> {
     check_len(field, s.chars().count(), MAX_TITLE)
 }
 
+/// Where an attach or a switch goes: a new workspace's name is a workspace
+/// name, a handoff's token a valid token.
+fn check_attach_to(to: &AttachTo) -> Result<(), CapError> {
+    match to {
+        AttachTo::NewWorkspace {
+            name: Some(name), ..
+        } => check_name("workspace name", name),
+        AttachTo::Handoff {
+            activation_token, ..
+        } => check_token(activation_token.as_ref()),
+        _ => Ok(()),
+    }
+}
+
 /// A repo id or worktree path: at most [`MAX_ARG`] bytes.
 fn check_path(field: &'static str, s: &str) -> Result<(), CapError> {
     check_len(field, s.len(), MAX_ARG)
@@ -388,17 +402,15 @@ pub fn validate_client_msg(msg: &ClientMsg) -> Result<(), CapError> {
             if let Some(spec) = launch {
                 check_launch_spec(spec)?;
             }
-            match to {
-                AttachTo::Handoff {
-                    activation_token, ..
-                } => check_token(activation_token.as_ref()),
-                _ => Ok(()),
+            check_attach_to(to)
+        }
+        ClientMsg::SwitchWorkspace { to, launch } => {
+            if let Some(spec) = launch {
+                check_launch_spec(spec)?;
             }
+            check_attach_to(to)
         }
         ClientMsg::Launch { spec, .. }
-        | ClientMsg::SwitchWorkspace {
-            launch: Some(spec), ..
-        }
         | ClientMsg::ReopenClosed {
             launch: Some(spec), ..
         } => check_launch_spec(spec),
@@ -569,6 +581,7 @@ mod tests {
             ClientMsg::Attach {
                 to: AttachTo::NewWorkspace {
                     cwd_from: Some(crate::TerminalId(3)),
+                    name: Some("w".repeat(256)),
                 },
                 launch: None,
                 env: Box::default(),
@@ -609,13 +622,31 @@ mod tests {
 
     #[test]
     fn workspace_caps_enforced() {
-        use crate::{TerminalView, WorkspaceId, WorkspaceSummary, WorkspaceView};
+        use crate::{AttachTo, TerminalView, WorkspaceId, WorkspaceSummary, WorkspaceView};
         let rename = |n: usize| ClientMsg::RenameWorkspace {
             workspace: WorkspaceId(1),
             name: "\u{e9}".repeat(n),
         };
         assert!(validate_client_msg(&rename(256)).is_ok());
         assert!(validate_client_msg(&rename(257)).is_err());
+        // A new workspace's name, by attach or by switch, has the same cap.
+        let new = |n: usize| AttachTo::NewWorkspace {
+            cwd_from: None,
+            name: Some("\u{e9}".repeat(n)),
+        };
+        let attach = |n: usize| ClientMsg::Attach {
+            to: new(n),
+            launch: None,
+            env: Box::default(),
+        };
+        let switch = |n: usize| ClientMsg::SwitchWorkspace {
+            to: new(n),
+            launch: None,
+        };
+        assert!(validate_client_msg(&attach(256)).is_ok());
+        assert!(validate_client_msg(&attach(257)).is_err());
+        assert!(validate_client_msg(&switch(256)).is_ok());
+        assert!(validate_client_msg(&switch(257)).is_err());
         let list = |n: usize| ServerMsg::Workspaces(vec![WorkspaceSummary::default(); n]);
         assert!(validate_server_msg(&list(MAX_WORKSPACES)).is_ok());
         assert!(validate_server_msg(&list(MAX_WORKSPACES + 1)).is_err());

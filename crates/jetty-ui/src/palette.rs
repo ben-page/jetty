@@ -128,7 +128,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::GoToLastTab => "Go to Last Tab",
         Action::MoveTabLeft => "Move Tab Left",
         Action::MoveTabRight => "Move Tab Right",
-        Action::NewWorkspace => "New Workspace",
+        Action::NewWorkspace => "New Workspace…",
         Action::RenameWorkspace => "Rename Workspace",
         Action::EndWorkspace => "End Workspace",
         Action::ToggleActivityPanel => "Toggle Activity Panel",

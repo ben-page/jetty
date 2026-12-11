@@ -34,7 +34,13 @@ impl Fixture {
         let written = Arc::clone(&spawner.written);
         let mut r = test_support::router_with(spawner, crate::ExitWaits::default());
         let (l1, g1) = test_support::link(w(1), AttachTo::Default);
-        let (l2, g2) = test_support::link(w(2), AttachTo::NewWorkspace { cwd_from: None });
+        let (l2, g2) = test_support::link(
+            w(2),
+            AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None,
+            },
+        );
         r.attach(l1);
         r.attach(l2);
         let term = r.clients[&w(1)]
@@ -91,7 +97,10 @@ impl Fixture {
         self.from(
             1,
             ClientMsg::SwitchWorkspace {
-                to: AttachTo::NewWorkspace { cwd_from: None },
+                to: AttachTo::NewWorkspace {
+                    cwd_from: None,
+                    name: None,
+                },
                 launch: None,
             },
         );

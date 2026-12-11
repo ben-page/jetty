@@ -272,10 +272,12 @@ impl Router {
                 };
                 Some((ws, fx))
             }
-            AttachTo::NewWorkspace { cwd_from } => {
+            AttachTo::NewWorkspace { cwd_from, name } => {
                 let cwd = self.new_workspace_cwd(launch, *cwd_from);
                 let launch = launch.map_or_default(launch_of);
-                self.model.attach_window_to_new(w, cwd, launch)
+                self.new_named_workspace(name.as_deref(), |m| {
+                    m.attach_window_to_new(w, cwd, launch)
+                })
             }
             AttachTo::Default => self
                 .attach_default(

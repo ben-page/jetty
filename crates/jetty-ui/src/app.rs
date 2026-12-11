@@ -153,13 +153,17 @@ pub enum WindowTarget {
     /// outside every window).
     Workspace(WorkspaceId),
     /// A new workspace with one tab started in `cwd_from`'s folder (New
-    /// Window); `None` or unknown: the default folder.
+    /// Window, New Workspace in window mode); `None` or unknown: the default
+    /// folder.
     NewWorkspace {
         /// The terminal whose folder the tab starts in.
         cwd_from: Option<TerminalId>,
         /// The profile the first tab runs (New Tab with
         /// `new_terminal = "window"`); `None`: the default profile.
         profile: Option<String>,
+        /// The name the user gave the workspace (New Workspace); `None`: a
+        /// generated name.
+        name: Option<String>,
     },
     /// A window with no workspace showing only the Overview, opened for
     /// `request` (the server's `OpenOverview`: no window to show it in).
@@ -394,6 +398,11 @@ enum Dialog {
         command: String,
         /// The question, naming the tab.
         label: String,
+    },
+    /// Names a new workspace before it is created (New Workspace).
+    NewWorkspace {
+        /// The text being edited.
+        text: String,
     },
     /// Renames a workspace.
     RenameWorkspace {

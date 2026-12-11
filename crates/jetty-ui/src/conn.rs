@@ -946,6 +946,7 @@ mod tests {
     fn attach_carries_the_launch() {
         let to = AttachTo::NewWorkspace {
             cwd_from: Some(3.into()),
+            name: None,
         };
         let mut launch = LaunchSpec::default();
         launch.profile = "Claude Code here".into();

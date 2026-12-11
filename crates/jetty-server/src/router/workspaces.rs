@@ -355,7 +355,7 @@ impl Router {
     /// Shows workspace `to` in window `w`: a detached one replaces `w`'s
     /// workspace (which is detached), one shown in another window is swapped
     /// with `w`'s (ADR-0028), and `NewWorkspace` starts a new one with
-    /// one tab running `launch` (its folder as for `Attach`). `Default`, an
+    /// one tab running `launch` (its folder as for `Attach`), named as asked. `Default`, an
     /// unknown or closed workspace, and `w`'s own change nothing.
     pub(super) fn switch_workspace(
         &mut self,
@@ -379,10 +379,12 @@ impl Router {
                 }
                 (swapped, fx)
             }
-            AttachTo::NewWorkspace { cwd_from } => {
+            AttachTo::NewWorkspace { cwd_from, name } => {
                 let cwd = self.new_workspace_cwd(launch, *cwd_from);
                 let launch = launch.map_or_default(launch_of);
-                let Some((ws, fx)) = self.model.switch_window_to_new(w, cwd, launch, now) else {
+                let Some((ws, fx)) = self.new_named_workspace(name.as_deref(), |m| {
+                    m.switch_window_to_new(w, cwd, launch, now)
+                }) else {
                     return;
                 };
                 self.set_client_workspace(w, ws);

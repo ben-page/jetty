@@ -674,7 +674,10 @@ fn a_window_flooding_queries_without_reading_is_dropped() {
     for (n, (what, flood)) in floods.into_iter().enumerate() {
         let x = f.server.connect_with(ClientOptions {
             read: false,
-            attach: AttachTo::NewWorkspace { cwd_from: None },
+            attach: AttachTo::NewWorkspace {
+                cwd_from: None,
+                name: None,
+            },
             ..ClientOptions::default()
         });
         let ws = x.workspace.as_ref().expect("a workspace").id;

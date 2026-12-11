@@ -33,7 +33,10 @@ impl Router {
     ) {
         match request {
             HandoffRequest::NewWorkspace { cwd_from } => {
-                let to = AttachTo::NewWorkspace { cwd_from };
+                let to = AttachTo::NewWorkspace {
+                    cwd_from,
+                    name: None,
+                };
                 self.show_here(target, &to, link.launch.as_deref());
             }
             HandoffRequest::Workspace(id) => {

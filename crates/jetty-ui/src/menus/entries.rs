@@ -324,7 +324,7 @@ pub(super) fn workspace_entries(cx: &MenuContext<'_>) -> Vec<Entry> {
     vec![
         bound(
             cx,
-            "New Workspace",
+            "New Workspace…",
             Command::NewWorkspace,
             Action::NewWorkspace,
         ),
